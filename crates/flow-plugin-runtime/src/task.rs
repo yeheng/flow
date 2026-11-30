@@ -780,24 +780,41 @@ impl TaskRunner {
         audit: &mut AuditStream,
         logger: flow_engine::NodeLogger,
     ) -> Result<ResultOutcome, TaskError> {
-        if node.plugin_type().is_some() {
-            #[cfg(feature = "plugins")]
-            return self
-                .execute_plugin_node(node, prepared, audit, &logger)
-                .await;
-            #[cfg(not(feature = "plugins"))]
-            return Err(plugins_disabled(if node.is_harness_agent() {
-                "harness agent"
-            } else {
-                &node.node_type
-            }));
+        match node.execution_slot() {
+            flow_domain::ExecutionSlot::Egress if node.kind() == Some(NodeType::Llm) => {
+                #[cfg(feature = "plugins")]
+                return self
+                    .egress_node(node, NodeType::Llm, prepared, inputs, audit, &logger)
+                    .await;
+                #[cfg(not(feature = "plugins"))]
+                return Err(plugins_disabled("llm"));
+            }
+            flow_domain::ExecutionSlot::Egress => {
+                let kind = node.kind().expect("egress node has a builtin kind");
+                return self
+                    .egress_node(node, kind, prepared, inputs, audit, &logger)
+                    .await;
+            }
+            flow_domain::ExecutionSlot::Agent | flow_domain::ExecutionSlot::Plugin => {
+                #[cfg(feature = "plugins")]
+                return self
+                    .execute_plugin_node(node, prepared, audit, &logger)
+                    .await;
+                #[cfg(not(feature = "plugins"))]
+                return Err(plugins_disabled(if node.is_harness_agent() {
+                    "harness agent"
+                } else {
+                    &node.node_type
+                }));
+            }
+            flow_domain::ExecutionSlot::Inline => {}
         }
         match node.kind().expect("built-in node has a kind") {
             NodeType::Start => Ok(ResultOutcome::Success {
                 output: prepared.input.clone(),
                 branch: None,
             }),
-            NodeType::End => {
+            NodeType::End | NodeType::Parallel => {
                 let output = self.join_end_outputs(prepared, audit).await?;
                 Ok(ResultOutcome::Success {
                     output,
@@ -808,11 +825,9 @@ impl TaskRunner {
                 self.compute(node, kind, prepared, inputs, audit, logger)
                     .await
             }
-            kind @ (NodeType::HttpCall | NodeType::Email) => {
-                self.http_node(node, kind, prepared, inputs, audit, &logger)
-                    .await
+            NodeType::HttpCall | NodeType::Email | NodeType::Llm => {
+                unreachable!("egress slot owns the recorded HTTP path")
             }
-            NodeType::Llm => unreachable!("LLM is routed through the plugin host"),
             NodeType::Harness => self.command_node(prepared, audit, &logger).await,
             NodeType::Delay => {
                 let params = materialize_prepared_params(self, prepared).await?;
@@ -1139,7 +1154,7 @@ impl TaskRunner {
     /// # Errors
     /// 业务失败（缺参数、状态码非 2xx）以 `Business` 冒泡；授权后拿不
     /// 到可验证响应以 `Uncertain` 冒泡（副作用可能已发生）。
-    async fn http_node(
+    async fn egress_node(
         &mut self,
         _node: &Node,
         kind: NodeType,
@@ -1299,13 +1314,34 @@ impl TaskRunner {
             flow_dispatcher::execution_protocol::credential_for(&credentials, &name)
                 .map(str::to_owned)
         });
-        // 带凭据重建：密钥值只在授权许可里出现，不进请求指纹与审计。
-        let outbound_request = build_outbound(credential)?;
         // 展示面用的 URL（日志行）：query 里的敏感参数值脱敏，发起请求用的
         // 永远是原始 `url`。
         let url_label = flow_engine::redact_url(&url);
         logger.info(format!("→ {method} {url_label}"));
         let started = std::time::Instant::now();
+        if kind == NodeType::Llm {
+            // 同一条授权与 outcome。字节走 llm 插件：捕获上限和二进制帧留在插件进程。
+            #[cfg(feature = "plugins")]
+            {
+                let timeout_ms = params["timeout_ms"]
+                    .as_u64()
+                    .unwrap_or(flow_engine::exec::DEFAULT_HTTP_TIMEOUT_MS)
+                    .clamp(1, flow_engine::exec::HTTP_TIMEOUT_MAX_MS);
+                let (status, headers, raw) = self
+                    .llm_plugin_exchange(&params, &method, &url, timeout_ms, credential)
+                    .await?;
+                return self
+                    .finish_egress(kind, audit, logger, started, status, headers, raw)
+                    .await;
+            }
+            #[cfg(not(feature = "plugins"))]
+            {
+                let _ = (credential, started, logger);
+                return Err(plugins_disabled("llm"));
+            }
+        }
+        // 带凭据重建：密钥值只在授权许可里出现，不进请求指纹与审计。
+        let outbound_request = build_outbound(credential)?;
         let mut response = match client.execute(outbound_request).await {
             Ok(response) => response,
             Err(error) => {
@@ -1358,7 +1394,29 @@ impl TaskRunner {
             }
             raw.extend_from_slice(&bytes);
         }
-        // 响应元信息一行：状态码、耗时、体量；非 2xx/3xx 升级 warn
+        self.finish_egress(
+            kind,
+            audit,
+            logger,
+            started,
+            status,
+            Value::Object(headers),
+            raw,
+        )
+        .await
+    }
+
+    /// Record one egress outcome and derive the node output. http, email, and llm share this tail.
+    async fn finish_egress(
+        &mut self,
+        kind: NodeType,
+        audit: &mut AuditStream,
+        logger: &flow_engine::NodeLogger,
+        started: std::time::Instant,
+        status: u16,
+        headers: Value,
+        raw: Vec<u8>,
+    ) -> Result<ResultOutcome, TaskError> {
         let response_line = format!(
             "← HTTP {status}（{}ms，body {}B）",
             started.elapsed().as_millis(),
@@ -1370,7 +1428,6 @@ impl TaskRunner {
             logger.info(response_line);
         }
         let raw_stored = store_bytes(audit, &self.journal_id, &raw, ValueCodec::Bytes).await?;
-        // 捕获的原始字节留在本地装配器，供输出派生阶段复用（不重读 journal）。
         let body_ref = match &raw_stored {
             StoredValue::Ref(reference) => serde_json::to_value(reference)?,
             StoredValue::Inline(value) => value.clone(),
@@ -1380,18 +1437,12 @@ impl TaskRunner {
             StoredValue::Inline(_) => String::new(),
         };
         if !body_output_id.is_empty() {
-            // 原始体登记进装配器：派生输出时按 output_id 取回，避免再读
-            // 一次 journal（恢复路径由主进程重传同一 output_id）。
-            self.transfers.insert_ready(
-                TransferKey::OperationBody(body_output_id.clone()).to_wire(),
-                raw,
-            );
+            self.transfers
+                .insert_ready(TransferKey::OperationBody(body_output_id).to_wire(), raw);
         }
         let outcome = StoredValue::inline(
             json!({"status": status, "headers": headers, "body_raw": body_ref}),
         )?;
-        // Outcome 必须先落账（持久）再派生输出：它是「请求确实发生过且
-        // 结果是什么」的权威证据，恢复路径完全依赖它。
         let outcome_seq = audit.push(
             "operation_outcome",
             json!({"outcome": serde_json::to_value(&outcome)?}),
@@ -1957,6 +2008,7 @@ fn narrative_kind(node: &Node) -> Option<&'static str> {
         NodeType::Harness if node.is_harness_agent() => Some("Harness 代理"),
         NodeType::Harness => Some("本地命令"),
         NodeType::Llm => Some("模型调用"),
+        NodeType::Parallel => Some("并行"),
         NodeType::Delay => Some("延时等待"),
         NodeType::HumanTask => Some("人工任务"),
         NodeType::Input => Some("输入收集"),

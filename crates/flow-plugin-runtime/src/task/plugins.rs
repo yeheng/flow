@@ -44,7 +44,9 @@ impl TaskRunner {
         logger: &flow_engine::NodeLogger,
     ) -> Result<ResultOutcome, TaskError> {
         match node.kind() {
-            Some(NodeType::Llm) => self.llm_node(prepared, audit, logger).await,
+            Some(NodeType::Llm) => Err(TaskError::Invalid(
+                "llm uses the recorded egress path".into(),
+            )),
             Some(NodeType::Harness) => self.agent_node(prepared, audit, logger).await,
             _ => self.plugin_node(node, prepared, audit, logger).await,
         }
@@ -84,92 +86,18 @@ impl TaskRunner {
         }
     }
 
-    /// llm 节点（R4 插件化）：授权与审计在本进程，出站执行在插件。
+    /// Send one already-authorized model request through the llm plugin.
     ///
-    /// 与原 http_node 的 Llm 分支逐条对齐的不变量：
-    /// - 请求 JSON（含 `adapter: "llm"`）是**指纹与回归 fixture 的基底**，
-    ///   形状一个字节都不能漂，否则存量 fixture 全部失配；
-    /// - T7：畸形请求（方法/URL/代理）必须在授权前失败——授权即承诺
-    ///   「副作用可能已发生」，永远发不出去的请求不进 uncertain；
-    /// - 重定向/重试禁用、限额流读、多值头合并在插件侧（llm-plugin
-    ///   自测钉住），本侧对返回字节做长度+摘要互验后才落 outcome；
-    /// - 授权后通道失败/出站失败/超限 = Uncertain（副作用状态未知）。
-    pub(super) async fn llm_node(
+    /// The host owns the fingerprint, permit, and outcome. This function only
+    /// moves bytes and checks the declared length and digest.
+    pub(super) async fn llm_plugin_exchange(
         &mut self,
-        prepared: &Prepared,
-        audit: &mut AuditStream,
-        logger: &flow_engine::NodeLogger,
-    ) -> Result<ResultOutcome, TaskError> {
-        // 恢复路径：已有 Outcome 直接派生输出，不重发请求。
-        if let Some(outcome_value) = self
-            .task
-            .previous_outcome
-            .clone()
-            .filter(|_| !self.is_regression())
-        {
-            logger.info("已有捕获的 operation outcome，不重复发起请求（恢复）");
-            let outcome: StoredValue =
-                serde_json::from_value(outcome_value).map_err(TaskError::from)?;
-            let output = self.http_output(&outcome, NodeType::Llm, audit).await?;
-            return Ok(ResultOutcome::Success {
-                output,
-                branch: None,
-            });
-        }
-        let mut budget = INPUT_BUDGET;
-        let mut params = self
-            .materialize_stored(
-                &prepared.params,
-                &TransferKey::PreparedParams.to_wire(),
-                &mut budget,
-            )
-            .await?;
-        // 原生模型节点固定 POST（请求体是供应商 JSON）。
-        params["method"] = json!("POST");
-        let method = "POST";
-        if !HTTP_METHODS.contains(&method) {
-            return Err(TaskError::Invalid("invalid HTTP method".into()));
-        }
-        let url = params["url"]
-            .as_str()
-            .ok_or_else(|| TaskError::Business("HTTP URL missing".into()))?
-            .to_owned();
-        // T7 授权前校验：URL 与代理解析失败是确定性失败。
-        reqwest::Url::parse(&url).map_err(|e| TaskError::Invalid(e.to_string()))?;
-        if let Some(proxy) = params["proxy"].as_str().filter(|s| !s.trim().is_empty()) {
-            reqwest::Proxy::all(proxy)
-                .map_err(|e| TaskError::Business(format!("invalid proxy URL: {e}")))?;
-        }
-        // 请求 JSON：授权指纹与回归 fixture 的基底（形状冻结）。
-        let request = json!({
-            "method": method,
-            "url": url,
-            "headers": params.get("headers").cloned().unwrap_or(json!({})),
-            "body": params.get("body").cloned().unwrap_or(Value::Null),
-            "proxy": params.get("proxy").cloned().unwrap_or(Value::Null),
-            "credential": params.get("credential").cloned().unwrap_or(Value::Null),
-            "adapter": "llm",
-        });
-        if self.is_regression() {
-            // 回归模式：零外部调用，只放行与录制基线逐字节一致的请求。
-            let outcome = self.fixture_outcome(&request)?;
-            let output = self.http_output(&outcome, NodeType::Llm, audit).await?;
-            return Ok(ResultOutcome::Success {
-                output,
-                branch: None,
-            });
-        }
-        // 授权：RequestOperation → OperationPermit（凭据在许可里，不进
-        // 请求指纹与审计）。插件拿到的凭据只经通道过线。
-        let secret_ref = request["credential"]["secret_ref"]
-            .as_str()
-            .map(str::to_owned);
-        let credentials = self.authorize_operation(request).await?;
-        let credential = secret_ref.and_then(|name| {
-            flow_dispatcher::execution_protocol::credential_for(&credentials, &name)
-                .map(str::to_owned)
-        });
-        // 注册表路由：llm → 插件（内置默认注册或 manifest 发现）。
+        params: &Value,
+        method: &str,
+        url: &str,
+        timeout_ms: u64,
+        credential: Option<String>,
+    ) -> Result<(u16, Value, Vec<u8>), TaskError> {
         let plugin = match self.plugins.resolve("llm") {
             Some(plugin) => plugin.clone(),
             None => {
@@ -178,13 +106,6 @@ impl TaskRunner {
                 ))
             }
         };
-        let url_label = flow_engine::redact_url(&url);
-        logger.info(format!("→ {method} {url_label}"));
-        let started = std::time::Instant::now();
-        let timeout_ms = params["timeout_ms"]
-            .as_u64()
-            .unwrap_or(flow_engine::exec::DEFAULT_HTTP_TIMEOUT_MS)
-            .clamp(1, flow_engine::exec::HTTP_TIMEOUT_MAX_MS);
         let invoke_params = json!({
             "method": method,
             "url": url,
@@ -246,51 +167,7 @@ impl TaskRunner {
                 "llm plugin body digest mismatch".into(),
             ));
         }
-        let headers = result["headers"].clone();
-        let raw = outcome.binary;
-        // 响应元信息一行：状态码、耗时、体量；非 2xx/3xx 升级 warn。
-        let response_line = format!(
-            "← HTTP {status}（{}ms，body {}B）",
-            started.elapsed().as_millis(),
-            raw.len()
-        );
-        if status >= 400 {
-            logger.warn(response_line);
-        } else {
-            logger.info(response_line);
-        }
-        // 捕获审计：与 http_node 完全同一套（store_bytes → 本地装配器
-        // 登记 → outcome 先落账再派生输出）。
-        let raw_stored = store_bytes(audit, &self.journal_id, &raw, ValueCodec::Bytes).await?;
-        let body_ref = match &raw_stored {
-            StoredValue::Ref(reference) => serde_json::to_value(reference)?,
-            StoredValue::Inline(value) => value.clone(),
-        };
-        let body_output_id = match &raw_stored {
-            StoredValue::Ref(reference) => reference.output_id.clone(),
-            StoredValue::Inline(_) => String::new(),
-        };
-        if !body_output_id.is_empty() {
-            self.transfers.insert_ready(
-                TransferKey::OperationBody(body_output_id.clone()).to_wire(),
-                raw,
-            );
-        }
-        let outcome_value = StoredValue::inline(
-            json!({"status": status, "headers": headers, "body_raw": body_ref}),
-        )?;
-        let outcome_seq = audit.push(
-            "operation_outcome",
-            json!({"outcome": serde_json::to_value(&outcome_value)?}),
-        )?;
-        audit.await_durable(outcome_seq, &self.cancel).await?;
-        let output = self
-            .http_output(&outcome_value, NodeType::Llm, audit)
-            .await?;
-        Ok(ResultOutcome::Success {
-            output,
-            branch: None,
-        })
+        Ok((status, result["headers"].clone(), outcome.binary))
     }
 
     /// 动态节点类型的通用插件派发：materialize 参数 → invoke（manifest 声明

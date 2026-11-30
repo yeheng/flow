@@ -93,6 +93,8 @@ export function nodeTypeLabel(type: string): string {
       return "输入";
     case "sub_workflow":
       return "子工作流";
+    case "parallel":
+      return "并行";
     default:
       return type;
   }

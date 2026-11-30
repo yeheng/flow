@@ -45,7 +45,7 @@ pub struct RunReport {
     pub nodes: BTreeMap<String, NodeOutcome>,
 }
 
-/// Run an inline JSON workflow with Start, Script, Condition and End nodes.
+/// Run an inline JSON workflow with Start, Parallel, Script, Condition and End nodes.
 pub async fn run(
     definition: &Definition,
     input: Value,
@@ -81,6 +81,12 @@ pub async fn run(
                     match kind {
                         NodeType::Start => {
                             memory.complete_node(node, Ok(memory.input.clone()), None)?;
+                        }
+                        NodeType::Parallel => {
+                            let outcome = join(predecessors)
+                                .and_then(StoredValue::inline)
+                                .map_err(|error| error.to_string());
+                            memory.complete_node(node, outcome, None)?;
                         }
                         NodeType::End => {
                             let outcome = join(predecessors)
@@ -143,7 +149,7 @@ fn validate(definition: &Definition, input: &Value) -> Result<()> {
     }
     for node in &definition.nodes {
         match node.kind() {
-            Some(NodeType::Start | NodeType::End) => {}
+            Some(NodeType::Start | NodeType::End | NodeType::Parallel) => {}
             Some(NodeType::Script | NodeType::Condition) => {
                 if node.retry().max_attempts > 1 {
                     return Err(Error::Invalid(format!(
@@ -320,6 +326,8 @@ mod tests {
             let result = match task.code.as_str() {
                 "return (true);" => json!(true),
                 "return 42;" => json!(42),
+                "return 1;" => json!(1),
+                "return 2;" => json!(2),
                 _ => panic!("the inactive branch must not reach the executor"),
             };
             accept(Ok(result)).unwrap();
@@ -363,6 +371,43 @@ mod tests {
         assert_eq!(report.status, RunStatus::Succeeded);
         assert_eq!(report.output, Some(StoredValue::Inline(json!(42))));
         assert!(matches!(report.nodes["no"], NodeOutcome::Skipped { .. }));
+    }
+
+    #[tokio::test]
+    async fn parallel_forks_both_branches_and_joins_their_outputs() {
+        let definition = serde_json::from_value(json!({
+            "semantics": 2,
+            "nodes": [
+                {"id":"start", "type":"start"},
+                {"id":"fork", "type":"parallel"},
+                {"id":"a", "type":"script", "params":{"code":"return 1;"}},
+                {"id":"b", "type":"script", "params":{"code":"return 2;"}},
+                {"id":"end", "type":"end", "params":{"join":"all"}}
+            ],
+            "edges": [
+                {"from":"start", "to":"fork"},
+                {"from":"fork", "to":"a"},
+                {"from":"fork", "to":"b"},
+                {"from":"a", "to":"end"},
+                {"from":"b", "to":"end"}
+            ]
+        }))
+        .unwrap();
+        let report = run(
+            &definition,
+            json!({"seed": true}),
+            &Executor {
+                cancel_in_flight: false,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(
+            report.output,
+            Some(StoredValue::Inline(json!({"a": 1, "b": 2})))
+        );
     }
 
     #[tokio::test]

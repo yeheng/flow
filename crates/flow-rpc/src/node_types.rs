@@ -145,5 +145,6 @@ fn presentation(kind: NodeType) -> (&'static str, &'static str, Value) {
                 "url": {"x-label": "模型 API 地址"},
             }),
         ),
+        NodeType::Parallel => ("并行", "control", json!({})),
     }
 }

@@ -50,6 +50,22 @@ pub enum NodeType {
     Email,
     /// One recorded model request. Tool effects remain separate workflow nodes.
     Llm,
+    /// Fork. Passes the joined predecessor value to every outgoing edge.
+    /// Downstream nodes still use their own `join` rule. This node does not wait.
+    Parallel,
+}
+
+/// Where a node runs. Mode is read only here; callers match the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionSlot {
+    /// In-process control, compute, and harness command.
+    Inline,
+    /// One recorded HTTP call: `http_call`, `email`, and `llm`.
+    Egress,
+    /// Harness agent turn in the agent plugin.
+    Agent,
+    /// A node type owned by an installed manifest.
+    Plugin,
 }
 
 /// 节点类型与其字符串名的对应表：**变体清单的唯一来源**。
@@ -60,7 +76,7 @@ pub enum NodeType {
 ///
 /// 表用 `(变体, 字符串)` 而不是靠 `as_str` 反推：字符串是 wire 格式与落库内容，
 /// 让它显式出现在表里，改名时编译器与快照测试一起响。
-const NODE_TYPE_TABLE: [(NodeType, &str); 12] = [
+const NODE_TYPE_TABLE: [(NodeType, &str); 13] = [
     (NodeType::Start, "start"),
     (NodeType::End, "end"),
     (NodeType::Script, "script"),
@@ -73,11 +89,12 @@ const NODE_TYPE_TABLE: [(NodeType, &str); 12] = [
     (NodeType::Harness, "harness"),
     (NodeType::Email, "email"),
     (NodeType::Llm, "llm"),
+    (NodeType::Parallel, "parallel"),
 ];
 
 impl NodeType {
     /// 全部节点类型，顺序 = 表的顺序 = `nodetypes.list` 响应顺序 = 前端面板顺序。
-    pub const ALL: [NodeType; 12] = [
+    pub const ALL: [NodeType; 13] = [
         NodeType::Start,
         NodeType::End,
         NodeType::Script,
@@ -90,6 +107,7 @@ impl NodeType {
         NodeType::Harness,
         NodeType::Email,
         NodeType::Llm,
+        NodeType::Parallel,
     ];
 
     /// 节点类型 → wire 字符串名（落库与线协议里的样子）。
@@ -265,6 +283,10 @@ impl NodeType {
                 "supports_retry": true,
                 "side_effect": true
             }),
+            NodeType::Parallel => serde_json::json!({
+                "ports": [{"id": "in"}, {"id": "out"}],
+                "params_schema": {"type": "object", "properties": {}}
+            }),
         }
     }
 
@@ -279,7 +301,7 @@ impl NodeType {
     /// [`NODE_TYPE_TABLE`] 的顺序与 enum 声明共同决定，
     /// `node_type_table_is_exhaustive` 钉住这条。
     pub fn descriptor(self) -> &'static Value {
-        static DESCRIPTORS: LazyLock<[Value; 12]> = LazyLock::new(|| {
+        static DESCRIPTORS: LazyLock<[Value; 13]> = LazyLock::new(|| {
             std::array::from_fn(|i| {
                 let kind = NodeType::ALL[i];
                 let mut body = kind.descriptor_body();
@@ -430,18 +452,38 @@ impl Node {
         NodeType::parse(&self.node_type)
     }
 
-    /// Agent mode is a validated literal, so scheduling never evaluates user JS.
-    pub fn is_harness_agent(&self) -> bool {
-        self.kind() == Some(NodeType::Harness)
-            && self
-                .param_str("mode")
-                .is_some_and(|mode| mode.trim() == "agent")
+    /// The only place that reads harness `mode`.
+    pub fn execution_slot(&self) -> ExecutionSlot {
+        match self.kind() {
+            Some(NodeType::HttpCall | NodeType::Email | NodeType::Llm) => ExecutionSlot::Egress,
+            Some(NodeType::Harness)
+                if self
+                    .param_str("mode")
+                    .is_some_and(|mode| mode.trim() == "agent") =>
+            {
+                ExecutionSlot::Agent
+            }
+            Some(_) => ExecutionSlot::Inline,
+            None => ExecutionSlot::Plugin,
+        }
     }
 
-    /// Node types that require a plugin host in the managed runtime.
+    /// Agent mode is a validated literal, so scheduling never evaluates user JS.
+    pub fn is_harness_agent(&self) -> bool {
+        self.execution_slot() == ExecutionSlot::Agent
+    }
+
+    /// Plugin identity to freeze. `llm` stays here because its bytes move
+    /// through the bundled egress plugin; the authorize/outcome path is still
+    /// the shared recorded HTTP call.
     pub fn plugin_type(&self) -> Option<&str> {
-        (self.kind().is_none() || self.kind() == Some(NodeType::Llm) || self.is_harness_agent())
-            .then_some(self.node_type.as_str())
+        match self.execution_slot() {
+            ExecutionSlot::Agent | ExecutionSlot::Plugin => Some(self.node_type.as_str()),
+            ExecutionSlot::Egress if self.kind() == Some(NodeType::Llm) => {
+                Some(self.node_type.as_str())
+            }
+            _ => None,
+        }
     }
 
     /// 读一个字符串参数；缺省或类型不符返回 `None`。
@@ -1783,11 +1825,12 @@ mod tests {
             "sub_workflow",
             "harness",
             "email",
+            "parallel",
         ] {
             let parsed = NodeType::parse(kind).unwrap_or_else(|| panic!("{kind} 应可解析"));
             assert_eq!(parsed.as_str(), kind, "{kind} 应原样往返");
         }
-        assert_eq!(NodeType::ALL.len(), 12, "新类型必须登记进 ALL");
+        assert_eq!(NodeType::ALL.len(), 13, "新类型必须登记进 ALL");
         for kind in NodeType::ALL {
             assert_eq!(
                 kind.descriptor()["type"],
@@ -1812,9 +1855,43 @@ mod tests {
             NodeType::End,
             NodeType::Script,
             NodeType::Delay,
+            NodeType::Parallel,
         ] {
             assert!(!kind.has_side_effect(), "{kind:?} 不该有副作用");
         }
+    }
+
+    #[test]
+    fn execution_slot_routes_egress_agent_and_parallel_without_a_second_table() {
+        let node = |kind: &str, params: serde_json::Value| -> Node {
+            serde_json::from_value(json!({"id":"n","type":kind,"params":params})).unwrap()
+        };
+        assert_eq!(
+            node("http_call", json!({})).execution_slot(),
+            ExecutionSlot::Egress
+        );
+        assert_eq!(
+            node("email", json!({})).execution_slot(),
+            ExecutionSlot::Egress
+        );
+        let llm = node("llm", json!({}));
+        assert_eq!(llm.execution_slot(), ExecutionSlot::Egress);
+        assert_eq!(llm.plugin_type(), Some("llm"));
+        let command = node("harness", json!({"mode":"command"}));
+        assert_eq!(command.execution_slot(), ExecutionSlot::Inline);
+        assert_eq!(command.plugin_type(), None);
+        assert!(!command.is_harness_agent());
+        let agent = node("harness", json!({"mode":"agent"}));
+        assert_eq!(agent.execution_slot(), ExecutionSlot::Agent);
+        assert_eq!(agent.plugin_type(), Some("harness"));
+        assert!(agent.is_harness_agent());
+        let parallel = node("parallel", json!({}));
+        assert_eq!(parallel.execution_slot(), ExecutionSlot::Inline);
+        assert_eq!(parallel.plugin_type(), None);
+        assert!(!parallel.kind().unwrap().has_side_effect());
+        let dynamic = node("playwright", json!({}));
+        assert_eq!(dynamic.execution_slot(), ExecutionSlot::Plugin);
+        assert_eq!(dynamic.plugin_type(), Some("playwright"));
     }
 
     /// x-secret 参数只在 email 与 harness 上，键名都是 `api_key`。
