@@ -41,8 +41,8 @@ impl RunEvents {
     fn at(b: &JournalBackend, run_id: String, upper: u64) -> Self {
         Self {
             run_id,
-            journal_id: b.journal.id().to_owned(),
-            root: b.journal.root().to_path_buf(),
+            journal_id: b.journal().id().to_owned(),
+            root: b.journal().root().to_path_buf(),
             upper,
         }
     }
@@ -166,8 +166,8 @@ pub async fn permissions_audit_page(
     }
     // Explicit null preserves the dataset-only continuation of the old cursor.
     let dataset_only = run_id.is_none() && decision.is_none() && cursor_run == Some(&Value::Null);
-    let root = b.journal.root().to_path_buf();
-    let identity = b.journal.id().to_owned();
+    let root = b.journal().root().to_path_buf();
+    let identity = b.journal().id().to_owned();
     let decision = decision.map(str::to_owned);
     let run_id = run_id.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
@@ -201,7 +201,7 @@ pub async fn invocation_events(
     cursor: Option<String>,
     after_lsn: Option<String>,
 ) -> Result<Page, EventReadError> {
-    let read = RunEvents::at(b, run_id, b.journal.durable_lsn());
+    let read = RunEvents::at(b, run_id, b.journal().durable_lsn());
     let cursor = match cursor {
         Some(raw) => serde_json::from_str(&raw).map_err(|_| invalid("invalid cursor"))?,
         None => {
@@ -283,7 +283,7 @@ impl RunEventTail {
         from_lsn: u64,
         audit: bool,
     ) -> Self {
-        let reader = TailReader::for_run(backend.journal.root(), backend.journal.id(), &run_id);
+        let reader = TailReader::for_run(backend.journal().root(), backend.journal().id(), &run_id);
         Self {
             backend,
             run_id,

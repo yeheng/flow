@@ -76,9 +76,9 @@ jobs:
           key: ${{ matrix.arch.target }}
       # --all-targets：lib / bins / tests / benches / examples 一起验。
       # Local and remote-agent tests use the same single-master journal build.
-      # 先产出普通二进制：cargo test 不落 target/<triple>/<profile>/flow-*，
-      # 而 remote/IPC 集成测试按工作区布局定位真实二进制（flow-test-support
-      # 的 workspace_bin）——不先 build 就会 panic "binary not built"。
+      # 先产出普通二进制。flow-e2e 与 flow-workflow 不是同一个 package，
+      # cargo test 不会构建后者。workspace_bin 认的是
+      # target/[<triple>/]<profile>/ 下的最终产物。
       # Separate invocation prevents workspace feature unification hiding core coupling.
       - name: core dependency boundary
         run: bash scripts/check-core-dependencies.sh

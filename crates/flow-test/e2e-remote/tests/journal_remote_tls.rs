@@ -252,8 +252,8 @@ async fn tls_agent_end_to_end_business() {
     let output = match done.nodes["e"].output.clone().unwrap() {
         StoredValue::Inline(value) => value,
         StoredValue::Ref(reference) => flow_journal::value::materialize(
-            backend.journal.root(),
-            backend.journal.durable_lsn(),
+            backend.journal().root(),
+            backend.journal().durable_lsn(),
             &StoredValue::Ref(reference),
             8 * 1024 * 1024,
         )
@@ -264,8 +264,8 @@ async fn tls_agent_end_to_end_business() {
     match done.nodes["n"].output.clone().unwrap() {
         StoredValue::Inline(value) => assert_eq!(value["n"], 42),
         StoredValue::Ref(reference) => {
-            let root = backend.journal.root().to_path_buf();
-            let upper = backend.journal.durable_lsn();
+            let root = backend.journal().root().to_path_buf();
+            let upper = backend.journal().durable_lsn();
             let value = tokio::task::spawn_blocking(move || {
                 flow_journal::value::materialize(
                     &root,
@@ -306,7 +306,7 @@ async fn unexpected_session_frame_rejected_and_single_cancel_keeps_uplink() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     let (control_a, mut client) = tokio::io::duplex(64 * 1024);
@@ -454,7 +454,7 @@ async fn coalesced_hello_and_trailing_frame_not_lost_by_master() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     let (control_a, mut client) = tokio::io::duplex(64 * 1024);

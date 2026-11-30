@@ -129,7 +129,7 @@ async fn stream_progress_restores_from_current_sqlite_state() {
     b.checkpoint().await.unwrap();
     b.append(vec![chunk(1)]).await.unwrap();
     let value = flow_journal::ValueRef {
-        journal_id: b.journal.id().into(),
+        journal_id: b.journal().id().into(),
         output_id: "partial".into(),
         codec: flow_journal::value::ValueCodec::Bytes,
         version: 1,
@@ -151,7 +151,7 @@ async fn stream_progress_restores_from_current_sqlite_state() {
     let mut bytes = Vec::new();
     flow_journal::value::read_value(
         dir.path(),
-        b.journal.durable_lsn(),
+        b.journal().durable_lsn(),
         &value,
         true,
         &mut bytes,
@@ -216,7 +216,7 @@ async fn unfinished_streams_do_not_exhaust_admission_or_poison_replay() {
     let mut bytes = Vec::new();
     flow_journal::value::read_value(
         dir.path(),
-        b.journal.durable_lsn(),
+        b.journal().durable_lsn(),
         &reference,
         true,
         &mut bytes,
@@ -240,7 +240,7 @@ async fn config_patch_rejects_system_fields_before_commit() {
         .await
         .unwrap();
     let w = b.workflow_create("w", Some("create-w")).await.unwrap();
-    let before = b.journal.durable_lsn();
+    let before = b.journal().durable_lsn();
     let error = b
         .config_change(
             "webhook.change",
@@ -251,7 +251,7 @@ async fn config_patch_rejects_system_fields_before_commit() {
         )
         .await
         .unwrap_err();
-    assert_eq!(b.journal.durable_lsn(), before);
+    assert_eq!(b.journal().durable_lsn(), before);
     assert!(error.to_string().contains("not writable"));
     b.close().await.unwrap();
     drop(b);

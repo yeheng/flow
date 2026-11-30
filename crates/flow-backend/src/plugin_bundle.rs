@@ -262,7 +262,11 @@ fn digest_tree(root: &Path, directory: &Path, hash: &mut Sha256) -> Result<()> {
                 // a pipe. Strict new captures still reject every special entry.
                 use std::os::unix::fs::MetadataExt;
                 hash.update(b"s");
-                hash.update((metadata.mode() & u32::from(libc::S_IFMT)).to_le_bytes());
+                // POSIX S_IFMT (0170000). libc's constant is u32 on Linux and
+                // u16 on macOS, so either `u32::from` or `as u32` fails
+                // clippy -D warnings on one of the two targets.
+                const S_IFMT: u32 = 0o170000;
+                hash.update((metadata.mode() & S_IFMT).to_le_bytes());
                 hash.update(metadata.rdev().to_le_bytes());
             }
             #[cfg(not(unix))]

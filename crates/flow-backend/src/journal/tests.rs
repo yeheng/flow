@@ -119,7 +119,7 @@ async fn paused_commit_allows_reads_and_survives_caller_cancellation() {
         .unwrap();
     assert_eq!(original.commit_cursor.lsn, 1);
     assert_eq!(backend.inspect(|s| s.workflows.len()).await, 2);
-    assert_eq!(backend.journal.stats().transactions, 2);
+    assert_eq!(backend.journal().stats().transactions, 2);
     backend.close().await.unwrap();
     *BARRIER.lock().unwrap() = None;
 }
@@ -167,7 +167,7 @@ async fn rejected_publication_does_not_poison_later_commands_or_notify_readers()
     let rejected = Event::new(
         EventKind::ValuePublished,
         json!({
-            "journal_id":backend.journal.id(),"output_id":"missing-chunks","codec":"json","version":1,
+            "journal_id":backend.journal().id(),"output_id":"missing-chunks","codec":"json","version":1,
             "chunk_count":"1","total_bytes":"2",
             "digest":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
         }),

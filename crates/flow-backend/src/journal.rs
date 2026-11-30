@@ -108,13 +108,37 @@ fn validate_command_identity(scope: &str, request_id: Option<&str>) -> flow_jour
     Ok(())
 }
 
+/// 写者的只读视图。事实提交仍走 [`CommitRuntime`]，这里不能 `submit`。
+pub struct JournalView<'a> {
+    journal: &'a Journal,
+}
+
+impl JournalView<'_> {
+    pub fn id(&self) -> &str {
+        self.journal.id()
+    }
+
+    pub fn root(&self) -> &Path {
+        self.journal.root()
+    }
+
+    pub fn durable_lsn(&self) -> u64 {
+        self.journal.durable_lsn()
+    }
+
+    pub fn stats(&self) -> flow_journal::writer::WriterStats {
+        self.journal.stats()
+    }
+}
+
 /// journal 权威后端：持有 writer、只读 store 与内存状态投影。
 ///
 /// 锁序固定为 `workflow_metadata → decision → state`：`decision` 把写决策、
 /// 持久化与状态发布串成一段临界区，`state` 只保护同步内存访问，任何
 /// 跨 SQLite 查询或落盘等待都不得持有 `state`。
 pub struct JournalBackend {
-    pub journal: Journal,
+    /// 权威写者。本模块以外通过 [`Self::journal`] 读取身份和统计。
+    journal: Journal,
     pub service_ui: tokio::sync::Mutex<std::collections::BTreeMap<String, (String, String)>>,
     pub(crate) services: tokio::sync::Mutex<
         std::collections::BTreeMap<String, Arc<crate::resident_service::ResidentService>>,
@@ -189,6 +213,21 @@ pub const APPROVAL_TTL_DEFAULT_MS: u64 = 24 * 60 * 60 * 1000;
 const APPROVAL_TTL_RANGE_MS: (u64, u64) = (60 * 1000, 7 * 24 * 60 * 60 * 1000);
 
 impl JournalBackend {
+    pub fn journal(&self) -> JournalView<'_> {
+        JournalView {
+            journal: &self.journal,
+        }
+    }
+
+    /// 把大值暂存到匿名文件。正文要等命令提交才进入事实账本。
+    pub(crate) async fn prepare_json(
+        &self,
+        value: serde_json::Value,
+        limit: usize,
+    ) -> Result<flow_journal::value::PreparedValue> {
+        Ok(self.journal.prepare_json(value, limit).await?)
+    }
+
     pub async fn delete_environment(&self, id: &str, revision: u64) -> Result<()> {
         let _metadata = self.environment_metadata.write().await;
         let referenced = self

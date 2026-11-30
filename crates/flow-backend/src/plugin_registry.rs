@@ -448,17 +448,28 @@ pub fn bundled_or_discovered_with_plugins(
             return None;
         }
     };
-    // 入口定位：env → current_exe 同目录 → 上溯两级（cargo test 的测试
-    // 二进制在 target/debug/deps 下，兄弟二进制在 target/debug）。
+    // 入口定位：env → 从 current_exe 向上找到 profile 目录里的兄弟文件。
+    // 部署布局是同目录。cargo test 的最终 bin 在 target/[<triple>/]debug/。
+    // Cargo 1.100 把测试二进制放在 build/<pkg>/<hash>/out/，固定上溯两级
+    // 会停在 hash 目录。
     let entry = std::env::var_os(route.binary_env)
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::current_exe().ok().and_then(|exe| {
                 let name = std::path::Path::new(route.sibling);
-                std::iter::successors(exe.parent(), |parent| parent.parent())
-                    .take(3)
-                    .map(|dir| dir.join(name))
-                    .find(|candidate| candidate.is_file())
+                for dir in exe.ancestors().skip(1) {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                    if matches!(
+                        dir.file_name().and_then(|part| part.to_str()),
+                        Some("debug" | "release")
+                    ) {
+                        break;
+                    }
+                }
+                None
             })
         });
     let content_hash = content_hash_path(manifest_text.as_bytes(), &entry?).ok()?;

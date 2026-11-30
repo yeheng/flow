@@ -22,6 +22,7 @@ mod ipc;
 pub enum ExecutionError {
     Cancelled,
     Unavailable(String),
+    Unsettled(String),
 }
 
 /// The executor calls `accept` before it acknowledges the result to its worker.
@@ -98,6 +99,9 @@ pub async fn run(
                                 }
                                 Err(ExecutionError::Unavailable(error)) => {
                                     return Err(Error::Unavailable(error));
+                                }
+                                Err(ExecutionError::Unsettled(error)) => {
+                                    return Err(Error::Invalid(error));
                                 }
                             }
                         }
@@ -228,7 +232,14 @@ impl MemoryRun {
             .execute(script, cancel, |outcome| {
                 self.complete_script(node, kind, outcome)
             })
-            .await
+            .await?;
+        if !self.nodes.contains_key(&node.id) {
+            return Err(ExecutionError::Unsettled(format!(
+                "executor returned without settling node {}",
+                node.id
+            )));
+        }
+        Ok(())
     }
 
     fn complete_script(
@@ -368,5 +379,62 @@ mod tests {
         .unwrap();
         assert_eq!(report.status, RunStatus::Cancelled);
         assert!(!report.nodes.contains_key("branch"));
+    }
+
+    struct SilentExecutor;
+
+    impl NodeExecutor for SilentExecutor {
+        async fn execute(
+            &self,
+            _task: ScriptTask,
+            _cancel: &CancellationToken,
+            _accept: impl FnOnce(std::result::Result<Value, String>) -> Result<()> + Send,
+        ) -> std::result::Result<(), ExecutionError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn executor_ok_without_a_node_outcome_fails() {
+        let definition = serde_json::from_value(json!({
+            "semantics": 2,
+            "nodes": [
+                {"id":"start", "type":"start"},
+                {"id":"work", "type":"script", "params":{"code":"return 1;"}},
+                {"id":"end", "type":"end"}
+            ],
+            "edges": [
+                {"from":"start", "to":"work"},
+                {"from":"work", "to":"end"}
+            ]
+        }))
+        .unwrap();
+        // A ready executor that never settles does not yield, so an in-task
+        // timeout cannot interrupt it. Bound the wait on another thread.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("runtime")
+                .block_on(run(
+                    &definition,
+                    Value::Null,
+                    &SilentExecutor,
+                    &CancellationToken::new(),
+                ));
+            let _ = sender.send(outcome);
+        });
+        let error = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("run must stop")
+            .expect_err("missing outcome is an error");
+        match error {
+            Error::Invalid(message) => assert!(
+                message.contains("work"),
+                "error should name the unsettled node: {message}"
+            ),
+            other => panic!("expected Invalid, got {other}"),
+        }
     }
 }

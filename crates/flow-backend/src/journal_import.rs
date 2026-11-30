@@ -176,8 +176,8 @@ async fn baseline(b: &JournalBackend, key: &str, data: Value) -> Result<()> {
     if let Some(existing) = b.inspect(|state| state.legacy.get(key).cloned()).await {
         let stored: StoredValue = serde_json::from_value(existing["data"].clone())?;
         let original = flow_journal::value::materialize(
-            b.journal.root(),
-            b.journal.durable_lsn(),
+            b.journal().root(),
+            b.journal().durable_lsn(),
             &stored,
             flow_journal::VALUE_BUDGET,
         )?;
@@ -203,7 +203,6 @@ async fn baseline(b: &JournalBackend, key: &str, data: Value) -> Result<()> {
         .await?;
         flow_domain::journal_state::validate_definition_with_dynamic(&definition, &dynamic)?;
         let prepared = b
-            .journal
             .prepare_json(definition, flow_journal::MAX_LINE_BYTES)
             .await?;
         let definition = prepared.stored().clone();
@@ -230,10 +229,7 @@ async fn baseline(b: &JournalBackend, key: &str, data: Value) -> Result<()> {
             config,
         ));
     }
-    let prepared = b
-        .journal
-        .prepare_json(data, flow_journal::VALUE_BUDGET)
-        .await?;
+    let prepared = b.prepare_json(data, flow_journal::VALUE_BUDGET).await?;
     let stored = prepared.stored().clone();
     values.push(prepared);
     b.command_selected(

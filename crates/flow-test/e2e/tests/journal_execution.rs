@@ -503,7 +503,7 @@ async fn http_result_is_complete_and_never_resent_after_wait_restart() {
     );
     let output = flow_journal::value::materialize(
         &root,
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         waiting.nodes["h"].output.as_ref().unwrap(),
         1024 * 1024,
     )

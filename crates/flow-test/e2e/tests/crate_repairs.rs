@@ -187,7 +187,11 @@ async fn child_inputs_use_the_pinned_contract_before_run_creation() {
                 "{input}: {:?}",
                 run.error
             );
-            let children = b.store.children(id, b.journal.durable_lsn()).await.unwrap();
+            let children = b
+                .store
+                .children(id, b.journal().durable_lsn())
+                .await
+                .unwrap();
             assert_eq!(
                 children.len(),
                 usize::from(valid),

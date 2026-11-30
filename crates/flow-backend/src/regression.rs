@@ -109,7 +109,7 @@ impl JournalBackend {
                 }
             }
             for (_, child) in self
-                .run_children(&run.run_id, self.journal.durable_lsn())
+                .run_children(&run.run_id, self.journal().durable_lsn())
                 .await?
             {
                 todo.push(
@@ -151,8 +151,8 @@ impl JournalBackend {
             overrides: override_keys,
         });
         let input = flow_journal::value::materialize(
-            self.journal.root(),
-            self.journal.durable_lsn(),
+            self.journal().root(),
+            self.journal().durable_lsn(),
             &root.input,
             flow_journal::VALUE_BUDGET,
         )?;
@@ -250,7 +250,7 @@ impl JournalBackend {
                     );
                 }
             }
-            let upper = self.journal.durable_lsn();
+            let upper = self.journal().durable_lsn();
             let a = self.run_children(&left_id, upper).await?;
             let b = self.run_children(&right_id, upper).await?;
             for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {

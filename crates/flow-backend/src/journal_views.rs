@@ -94,7 +94,7 @@ pub async fn snapshot_get(
 ) -> std::result::Result<Value, crate::StorageError> {
     let (lsn, value) = b.store.get(kind, key).await?;
     Ok(json!({
-        "snapshot_cursor": {"journal_id": b.journal.id(), "lsn": lsn.to_string()},
+        "snapshot_cursor": {"journal_id": b.journal().id(), "lsn": lsn.to_string()},
         "value": value,
     }))
 }
@@ -107,7 +107,7 @@ pub async fn snapshot_list(
 ) -> std::result::Result<Value, crate::StorageError> {
     let (lsn, values) = b.store.list(kind, after, limit).await?;
     Ok(json!({
-        "snapshot_cursor": {"journal_id": b.journal.id(), "lsn": lsn.to_string()},
+        "snapshot_cursor": {"journal_id": b.journal().id(), "lsn": lsn.to_string()},
         "values": values,
     }))
 }
@@ -117,8 +117,8 @@ pub async fn materialize_run_value(
     value: &StoredValue,
     limit: usize,
 ) -> Result<Value> {
-    let root = b.journal.root().to_path_buf();
-    let upper = b.journal.durable_lsn();
+    let root = b.journal().root().to_path_buf();
+    let upper = b.journal().durable_lsn();
     let value = value.clone();
     tokio::task::spawn_blocking(move || {
         flow_journal::value::materialize(&root, upper, &value, limit)
@@ -189,8 +189,8 @@ pub async fn get_version(
         .await
         .map_err(internal)?
         .ok_or_else(|| ViewError::NotFound(format!("版本不存在：{workflow_id}")))?;
-    let root = backend.journal.root().to_path_buf();
-    let upper = backend.journal.durable_lsn();
+    let root = backend.journal().root().to_path_buf();
+    let upper = backend.journal().durable_lsn();
     let workflow_id = workflow_id.to_owned();
     tokio::task::spawn_blocking(move || workflow_version(&root, upper, &workflow_id, &stored))
         .await
@@ -221,8 +221,8 @@ pub async fn list_versions(
         .map_err(definition_error)?;
     // 先按总量预留预算，再去读正文文件：避免读完才发现超限而浪费 IO。
     reserve_values(stored.iter().map(|v| &v.definition))?;
-    let root = backend.journal.root().to_path_buf();
-    let upper = backend.journal.durable_lsn();
+    let root = backend.journal().root().to_path_buf();
+    let upper = backend.journal().durable_lsn();
     let workflow_id = workflow_id.to_owned();
     tokio::task::spawn_blocking(move || {
         stored
@@ -368,8 +368,8 @@ async fn materialize_runs(
             }
         }
     }
-    let root = backend.journal.root().to_path_buf();
-    let upper = backend.journal.durable_lsn();
+    let root = backend.journal().root().to_path_buf();
+    let upper = backend.journal().durable_lsn();
     tokio::task::spawn_blocking(move || runs.iter().map(|r| run_record(&root, upper, r)).collect())
         .await
         .map_err(internal)?
@@ -618,9 +618,9 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
                     .flat_map(|n| n.output.iter().chain(n.prepared.iter().map(|p| &p.params))),
             ),
     )?;
-    let root = backend.journal.root().to_path_buf();
-    let upper = backend.journal.durable_lsn();
-    let journal_id = backend.journal.id().to_owned();
+    let root = backend.journal().root().to_path_buf();
+    let upper = backend.journal().durable_lsn();
+    let journal_id = backend.journal().id().to_owned();
     tokio::task::spawn_blocking(move || {
     let materialize = |v: &StoredValue| flow_journal::value::materialize(&root, upper, v, VALUE_BUDGET).map_err(internal);
     let definition: flow_domain::Definition =

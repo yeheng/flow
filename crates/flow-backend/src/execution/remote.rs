@@ -1778,7 +1778,7 @@ mod capacity_tests {
         let backend = JournalBackend::open(&root, flow_journal::JournalOptions::default())
             .await
             .unwrap();
-        let manager = AgentManager::new(backend.clone(), backend.journal.id().into(), 1);
+        let manager = AgentManager::new(backend.clone(), backend.journal().id().into(), 1);
         let (outbound, _messages) = mpsc::channel(8);
         let register = |session: &str| {
             Arc::new(AgentRegistration {
@@ -1847,7 +1847,7 @@ mod lock_tests {
         let backend = JournalBackend::open(dir.path(), Default::default())
             .await
             .unwrap();
-        let manager = AgentManager::new(backend.clone(), backend.journal.id().into(), 1);
+        let manager = AgentManager::new(backend.clone(), backend.journal().id().into(), 1);
         let binding = Arc::new(BoundDispatch {
             agent_id: "agent".into(),
             link_session_id: "session".into(),
@@ -1888,7 +1888,7 @@ mod lock_tests {
         let backend = JournalBackend::open(dir.path(), Default::default())
             .await
             .unwrap();
-        let manager = AgentManager::new(backend.clone(), backend.journal.id().into(), 1);
+        let manager = AgentManager::new(backend.clone(), backend.journal().id().into(), 1);
         let (tx, mut rx) = mpsc::channel(1);
         tx.send(ToSession::CancelDispatch("occupied".into()))
             .await

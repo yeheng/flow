@@ -34,7 +34,7 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         .await
         .unwrap();
     let value = ValueRef {
-        journal_id: backend.journal.id().into(),
+        journal_id: backend.journal().id().into(),
         output_id: "object".into(),
         codec: ValueCodec::Json,
         version: 1,
@@ -42,12 +42,12 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         total_bytes: 2,
         digest: flow_journal::codec::digest(b"{}"),
     };
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     assert!(backend
         .append(vec![Event::new(EventKind::ValuePublished, json!(value))])
         .await
         .is_err());
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     let chunk = Event::new(
         EventKind::ValueChunk,
         json!({"output_id":"object","chunk_index":"0","data":"e30="}),
@@ -63,7 +63,7 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         ])
         .await
         .is_err());
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     backend.append(vec![chunk]).await.unwrap();
     let mut wrong = value.clone();
     wrong.digest = "0".repeat(64);
@@ -89,7 +89,7 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         .values
         .check(&StoredValue::Ref(wrong))
         .is_err());
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     assert!(backend
         .append(vec![Event::new(
             EventKind::ValueChunk,
@@ -97,7 +97,7 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         )])
         .await
         .is_err());
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     backend.close().await.unwrap();
     drop(backend);
     let backend = JournalBackend::open(&root, Default::default())
@@ -105,7 +105,7 @@ async fn publication_and_business_references_require_a_complete_value_closure() 
         .unwrap();
     flow_journal::value::read_value(
         &root,
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         &value,
         true,
         &mut std::io::sink(),
@@ -143,7 +143,7 @@ async fn concurrent_identity_attaches_and_state_receipt_restore_from_one_databas
         lsns.push(r.commit_cursor.lsn);
     }
     assert!(lsns.iter().all(|v| *v == lsns[0]));
-    assert_eq!(backend.journal.stats().transactions, 1);
+    assert_eq!(backend.journal().stats().transactions, 1);
     assert!(backend
         .store
         .get("workflow", "w1")
@@ -160,7 +160,7 @@ async fn concurrent_identity_attaches_and_state_receipt_restore_from_one_databas
         )
         .await
         .is_err());
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     backend.close().await.unwrap();
     drop(backend);
     assert!(root.join("flow.sqlite").is_file());
@@ -176,7 +176,7 @@ async fn concurrent_identity_attaches_and_state_receipt_restore_from_one_databas
     let recovered = JournalBackend::open(&root, JournalOptions::default())
         .await
         .unwrap();
-    assert_eq!(recovered.journal.durable_lsn(), before);
+    assert_eq!(recovered.journal().durable_lsn(), before);
     assert_eq!(recovered.state().await.unwrap().workflows.len(), 1);
     assert!(recovered
         .store
@@ -230,7 +230,7 @@ async fn committed_state_is_immediately_visible_and_retry_does_not_duplicate() {
         .await
         .unwrap();
     assert_eq!(retry.commit_cursor, receipt.commit_cursor);
-    assert_eq!(backend.journal.stats().transactions, 1);
+    assert_eq!(backend.journal().stats().transactions, 1);
     backend.close().await.unwrap();
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
@@ -242,7 +242,7 @@ async fn invalid_multi_event_transaction_never_reaches_journal_or_projection() {
     let backend = JournalBackend::open(&root, JournalOptions::default())
         .await
         .unwrap();
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     let result = backend
         .command("create", None, &json!({}), |_| {
             let (mut events, result) = creation("w");
@@ -255,7 +255,7 @@ async fn invalid_multi_event_transaction_never_reaches_journal_or_projection() {
         .await;
     assert!(result.is_err());
     assert!(backend.state().await.unwrap().workflows.is_empty());
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     assert!(backend
         .store
         .get("workflow", "w")
@@ -287,7 +287,7 @@ async fn disconnected_command_is_joined_before_retry_decision() {
         .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while backend.journal.stats().peak_queued_requests == 0 {
+        while backend.journal().stats().peak_queued_requests == 0 {
             tokio::task::yield_now().await;
         }
     })
@@ -309,7 +309,7 @@ async fn disconnected_command_is_joined_before_retry_decision() {
         .unwrap();
     assert_eq!(receipt.result["workflow_id"], "original");
     assert!(receipt.visible);
-    assert_eq!(backend.journal.stats().transactions, 1);
+    assert_eq!(backend.journal().stats().transactions, 1);
     backend.close().await.unwrap();
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
@@ -365,7 +365,7 @@ async fn cancelled_run_start_is_scheduled_without_a_retry_or_state_read() {
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !b.journal.stats().in_flight {
+        while !b.journal().stats().in_flight {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
     })
@@ -417,7 +417,7 @@ async fn unfinished_value_resumes_from_sqlite_progress_after_restart() {
         )])
         .await
         .unwrap();
-    let identity = backend.journal.id().to_owned();
+    let identity = backend.journal().id().to_owned();
     backend.close().await.unwrap();
     drop(backend);
     assert!(!root.join("checkpoints").exists());
@@ -453,7 +453,7 @@ async fn unfinished_value_resumes_from_sqlite_progress_after_restart() {
     let mut bytes = Vec::new();
     flow_journal::value::read_value(
         &root,
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         &value,
         true,
         &mut bytes,
@@ -542,9 +542,9 @@ async fn audit_receipts_survive_cache_eviction_and_repeated_restart() {
     for seq in 2..=128 {
         b.append(vec![audit(seq)]).await.unwrap();
     }
-    let before = b.journal.durable_lsn();
+    let before = b.journal().durable_lsn();
     assert!(b.append(vec![audit(129), audit(131)]).await.is_err());
-    assert_eq!(b.journal.durable_lsn(), before);
+    assert_eq!(b.journal().durable_lsn(), before);
     let snapshot = b.state().await.unwrap();
     let attempt = &snapshot.runs[&run_id].nodes["s"].attempts["dispatch-s"];
     assert_eq!(attempt.audit_seq, 128);

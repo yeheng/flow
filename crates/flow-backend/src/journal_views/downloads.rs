@@ -19,8 +19,8 @@ pub async fn value_download(
     let Some(run) = row.and_then(|v| serde_json::from_value::<Run>(v).ok()) else {
         return Ok(None);
     };
-    let root = backend.journal.root().to_path_buf();
-    let journal = backend.journal.id().to_owned();
+    let root = backend.journal().root().to_path_buf();
+    let journal = backend.journal().id().to_owned();
     let value = match reference(&run, output_id) {
         Some(value) if value.journal_id == journal => value,
         _ => {

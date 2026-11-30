@@ -118,7 +118,6 @@ impl PreparedDefinition {
             return Ok((self.checksum, version.definition.clone(), None));
         }
         let prepared = backend
-            .journal
             .prepare_json(self.value, flow_journal::MAX_LINE_BYTES)
             .await?;
         Ok((self.checksum, prepared.stored().clone(), Some(prepared)))
@@ -555,8 +554,8 @@ impl JournalBackend {
             // 不能用当前配置里的输入——配置可能已被改过。
             let input = if source == "schedule" {
                 flow_journal::value::materialize(
-                    self.journal.root(),
-                    self.journal.durable_lsn(),
+                    self.journal().root(),
+                    self.journal().durable_lsn(),
                     &run.input,
                     flow_journal::VALUE_BUDGET,
                 )?
@@ -675,7 +674,6 @@ impl JournalBackend {
             return Ok(receipt);
         }
         let prepared = self
-            .journal
             .prepare_json(output, flow_journal::VALUE_BUDGET)
             .await?;
         let output = prepared.stored().clone();
@@ -1310,10 +1308,7 @@ impl JournalBackend {
         {
             return Ok(receipt);
         }
-        let prepared = self
-            .journal
-            .prepare_json(input, flow_journal::VALUE_BUDGET)
-            .await?;
+        let prepared = self.prepare_json(input, flow_journal::VALUE_BUDGET).await?;
         let stored = prepared.stored().clone();
         self.command_with_value(&scope, request_id, &request, None, prepared, |state| {
             validate(state)?;
@@ -1551,10 +1546,7 @@ impl JournalBackend {
         } else {
             payload.clone()
         };
-        let prepared = self
-            .journal
-            .prepare_json(value, flow_journal::VALUE_BUDGET)
-            .await?;
+        let prepared = self.prepare_json(value, flow_journal::VALUE_BUDGET).await?;
         let output = prepared.stored().clone();
         self.command_with_value(
             &scope,
@@ -2319,7 +2311,6 @@ mod atomic_command_tests {
             .unwrap()
             .is_none());
         let prepared = b
-            .journal
             .prepare_json(payload.clone(), flow_journal::VALUE_BUDGET)
             .await
             .unwrap();

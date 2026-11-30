@@ -162,8 +162,8 @@ async fn materialize(backend: &JournalBackend, run: &Run, node_id: &str) -> Valu
     match output {
         StoredValue::Inline(value) => value,
         StoredValue::Ref(reference) => {
-            let root = backend.journal.root().to_path_buf();
-            let upper = backend.journal.durable_lsn();
+            let root = backend.journal().root().to_path_buf();
+            let upper = backend.journal().durable_lsn();
             tokio::task::spawn_blocking(move || {
                 flow_journal::value::materialize(
                     &root,

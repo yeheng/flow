@@ -71,8 +71,8 @@ async fn assert_len_output(b: &Arc<JournalBackend>, done: &Run) {
     let value = match output {
         flow_journal::StoredValue::Inline(value) => value,
         flow_journal::StoredValue::Ref(reference) => flow_journal::value::materialize(
-            b.journal.root(),
-            b.journal.durable_lsn(),
+            b.journal().root(),
+            b.journal().durable_lsn(),
             &flow_journal::StoredValue::Ref(reference),
             8 * 1024 * 1024,
         )
@@ -202,7 +202,7 @@ async fn remote_raw_transfer_end_to_end() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -264,8 +264,8 @@ async fn input_node_large_result_uses_reference_and_preserves_bytes() {
     assert!(matches!(output, flow_journal::StoredValue::Ref(_)));
     assert_eq!(
         flow_journal::value::materialize(
-            backend.journal.root(),
-            backend.journal.durable_lsn(),
+            backend.journal().root(),
+            backend.journal().durable_lsn(),
             output,
             8 * 1024 * 1024
         )

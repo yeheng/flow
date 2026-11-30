@@ -177,7 +177,7 @@ async fn slots_bound_enforces_serial_dispatch() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -260,7 +260,7 @@ async fn one_agent_offline_others_continue() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -303,7 +303,7 @@ async fn drain_stops_new_dispatch_and_recycles() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend

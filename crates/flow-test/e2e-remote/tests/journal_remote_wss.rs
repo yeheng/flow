@@ -128,7 +128,7 @@ async fn wss_routes_the_exact_frozen_plugin_content() {
     let backend = JournalBackend::open(root.path(), JournalOptions::default())
         .await
         .unwrap();
-    let manager = AgentManager::new(backend.clone(), backend.journal.id().into(), 1);
+    let manager = AgentManager::new(backend.clone(), backend.journal().id().into(), 1);
     backend
         .start_execution_remote_manager(manager.clone(), plain_remote_options())
         .await
@@ -254,7 +254,7 @@ async fn wss_agent_end_to_end_business() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -317,7 +317,7 @@ async fn wss_identity_comes_from_token_not_client_header() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -388,7 +388,7 @@ async fn wss_rejects_text_messages() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -476,7 +476,7 @@ async fn mixed_worker_builds_route_plugins_without_consuming_builtin_capacity() 
     let backend = JournalBackend::open(root.path(), JournalOptions::default())
         .await
         .unwrap();
-    let manager = AgentManager::new(backend.clone(), backend.journal.id().into(), 1);
+    let manager = AgentManager::new(backend.clone(), backend.journal().id().into(), 1);
     backend
         .start_execution_remote_manager(manager.clone(), plain_remote_options())
         .await

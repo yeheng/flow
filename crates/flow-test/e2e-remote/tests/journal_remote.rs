@@ -145,8 +145,8 @@ async fn materialize(backend: &JournalBackend, run: &Run, node_id: &str) -> Valu
     match run.nodes[node_id].output.clone().unwrap() {
         StoredValue::Inline(value) => value,
         StoredValue::Ref(reference) => {
-            let root = backend.journal.root().to_path_buf();
-            let upper = backend.journal.durable_lsn();
+            let root = backend.journal().root().to_path_buf();
+            let upper = backend.journal().durable_lsn();
             tokio::task::spawn_blocking(move || {
                 flow_journal::value::materialize(
                     &root,
@@ -210,7 +210,7 @@ async fn relay_path_produces_identical_authoritative_facts() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         relay_backend.clone(),
-        relay_backend.journal.id().into(),
+        relay_backend.journal().id().into(),
         1,
     );
     relay_backend
@@ -375,7 +375,7 @@ async fn capacity_report_raises_admission_slots() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -486,7 +486,7 @@ async fn wrong_route_frames_never_reach_authority() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     // 直接注入恶意流：AgentHello 合法 → 收 Welcome → 发送伪造路由帧
@@ -626,7 +626,7 @@ async fn remote_http_and_large_output_commit_refs() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -669,7 +669,7 @@ async fn remote_http_and_large_output_commit_refs() {
 
     // http 输出是 Bytes Ref：journal_id 必须是主进程 journal 的 id。
     let http_output = done.nodes["h"].output.clone().unwrap();
-    let expected_journal = backend.journal.id().to_string();
+    let expected_journal = backend.journal().id().to_string();
     for (node_id, output) in [
         ("h", http_output.clone()),
         ("big", done.nodes["big"].output.clone().unwrap()),

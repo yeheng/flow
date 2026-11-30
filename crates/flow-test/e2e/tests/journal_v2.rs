@@ -506,7 +506,7 @@ async fn slow_subscription_can_resume_by_pages_and_terminal_audit_stays_live() {
     );
     let node = &run.nodes["e"];
     let before = run.last_run_seq;
-    let from = b.journal.durable_lsn();
+    let from = b.journal().durable_lsn();
     let request=json!({"jsonrpc":"2.0","id":2,"method":"run.subscribe","params":{"_token":token,"run_id":id,"event_format":"v2","mode":"audit","from_lsn":from.to_string()}}).to_string();
     let (_, mut audit) = module.raw_json_request(&request, 4).await.unwrap();
     let mut late = flow_journal::Event::new(
@@ -549,7 +549,7 @@ async fn delete_workflow_with_runs_preserves_history_and_blocks_new_runs() {
         .await
         .unwrap();
     let run = run.result["run_id"].as_str().unwrap();
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     let deleted = call(
         &module,
         "workflow.delete",
@@ -557,7 +557,7 @@ async fn delete_workflow_with_runs_preserves_history_and_blocks_new_runs() {
     )
     .await;
     assert!(deleted.get("error").is_none(), "{deleted}");
-    assert!(backend.journal.durable_lsn() > before);
+    assert!(backend.journal().durable_lsn() > before);
     assert!(backend.state().await.unwrap().workflows[workflow].deleted);
     assert!(flow_backend::journal_views::list_workflows(&backend)
         .await
@@ -753,7 +753,7 @@ async fn workflow_import_preflight_and_atomic_commit() {
         .unwrap();
     let token = "workflow-import-token-at-least-32-bytes";
     let module = flow_rpc::journal_v2::module(backend.clone(), token.into()).unwrap();
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     let invalid = json!({"nodes":[],"edges":[]});
     let result = call(
         &module,
@@ -762,7 +762,7 @@ async fn workflow_import_preflight_and_atomic_commit() {
     )
     .await;
     assert!(result.get("error").is_some(), "{result}");
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     assert!(backend.state().await.unwrap().workflows.is_empty());
     let definition = json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]});
     let valid = call(
@@ -772,7 +772,7 @@ async fn workflow_import_preflight_and_atomic_commit() {
     )
     .await;
     assert_eq!(valid["result"]["valid"], true, "{valid}");
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     let args =
         json!({"_token":token,"request_id":"import","name":"imported","definition":definition});
     let imported = call(&module, "workflow.import", args.clone()).await;
@@ -780,10 +780,10 @@ async fn workflow_import_preflight_and_atomic_commit() {
     let receipt = &imported["result"];
     assert_eq!(receipt["result"]["status"], "published");
     assert_eq!(receipt["result"]["version"], 1);
-    let after = backend.journal.durable_lsn();
+    let after = backend.journal().durable_lsn();
     let replay = call(&module, "workflow.import", args).await;
     assert_eq!(replay["result"], imported["result"]);
-    assert_eq!(backend.journal.durable_lsn(), after);
+    assert_eq!(backend.journal().durable_lsn(), after);
     let again = backend
         .workflow_import("imported", definition, true, Some("again"))
         .await
@@ -803,7 +803,7 @@ async fn workflow_import_reports_missing_secrets_without_creating_records() {
     let definition = json!({"nodes":[{"id":"s","type":"start"},
         {"id":"agent","type":"harness","params":{"mode":"agent","prompt":"test","api_key":"WORKFLOW_IMPORT_MISSING_SECRET_TEST"}},
         {"id":"e","type":"end"}],"edges":[{"from":"s","to":"agent"},{"from":"agent","to":"e"}]});
-    let before = backend.journal.durable_lsn();
+    let before = backend.journal().durable_lsn();
     let validation = backend.workflow_validate(definition.clone()).unwrap();
     assert_eq!(validation["valid"], false);
     assert_eq!(
@@ -814,7 +814,7 @@ async fn workflow_import_reports_missing_secrets_without_creating_records() {
         .workflow_import("missing", definition, true, Some("missing"))
         .await
         .is_err());
-    assert_eq!(backend.journal.durable_lsn(), before);
+    assert_eq!(backend.journal().durable_lsn(), before);
     assert!(backend.state().await.unwrap().workflows.is_empty());
     backend.close().await.unwrap();
 }

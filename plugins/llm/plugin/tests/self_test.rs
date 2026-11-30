@@ -15,15 +15,9 @@ use flow_plugin_sdk::protocol::jsonrpc::{ErrorCode, Id, Message, Request};
 use serde_json::json;
 
 fn plugin_bin() -> std::path::PathBuf {
-    // 测试二进制与 bin 同 target：deps/../flow-llm-plugin。
-    let exe = std::env::current_exe().expect("test binary");
-    let profile = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .expect("target profile dir");
-    let bin = profile.join("flow-llm-plugin");
-    assert!(bin.is_file(), "flow-llm-plugin 未构建：{}", bin.display());
-    bin
+    // 同包 bin。Cargo 注入最终产物路径。1.100 起测试二进制在
+    // build/<pkg>/<hash>/out/，不能再从测试路径上溯两级找兄弟文件。
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_flow-llm-plugin"))
 }
 
 /// 极简 mock HTTP server：接受一个连接，读请求行，回固定响应。

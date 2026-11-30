@@ -1206,7 +1206,7 @@ impl DispatchRunner {
             }
         }
         // AuditAck 仅随连续持久前缀前进；commit_lsn 取 durable 位置。
-        let commit_lsn = self.attempt.backend.journal.durable_lsn();
+        let commit_lsn = self.attempt.backend.journal().durable_lsn();
         // Ack 丢失会让执行器永远不知道审计已持久——失败必须留痕。
         if link
             .commands
@@ -1354,8 +1354,8 @@ impl DispatchRunner {
         let input_mapping = match input_mapping {
             Some(mapping) => Some(mapping),
             None => {
-                let root = self.attempt.backend.journal.root().to_path_buf();
-                let upper = self.attempt.backend.journal.durable_lsn();
+                let root = self.attempt.backend.journal().root().to_path_buf();
+                let upper = self.attempt.backend.journal().durable_lsn();
                 let params = prepared.params.clone();
                 let params = tokio::task::spawn_blocking(move || {
                     flow_journal::value::materialize(
@@ -1436,15 +1436,14 @@ impl DispatchRunner {
         let (input, staged) = if let Some(mapping) = input_mapping {
             crate::journal_commands::validate_run_input(&definition, &mapping)?;
             let value = backend
-                .journal
                 .prepare_json(mapping, flow_journal::VALUE_BUDGET)
                 .await?;
             (value.stored().clone(), Some(value))
         } else {
             let input = prepared.input.clone();
             if definition.input_schema.is_some() {
-                let root = backend.journal.root().to_path_buf();
-                let upper = backend.journal.durable_lsn();
+                let root = backend.journal().root().to_path_buf();
+                let upper = backend.journal().durable_lsn();
                 let value = input.clone();
                 let actual = tokio::task::spawn_blocking(move || {
                     flow_journal::value::materialize(
@@ -2810,8 +2809,8 @@ async fn transfer_inputs(
     prepared: Option<Prepared>,
     previous_outcome: Option<Value>,
 ) -> std::result::Result<(), InputTransferError> {
-    let root = backend.journal.root().to_path_buf();
-    let upper = backend.journal.durable_lsn();
+    let root = backend.journal().root().to_path_buf();
+    let upper = backend.journal().durable_lsn();
     // 声明与 ExecuteTask.inputs 对齐：run 输入、每个前驱输出、已提交准备
     // 参数、恢复路径的历史 Outcome 体。
     let mut transfers: Vec<(String, std::result::Result<ByteSource, ()>)> = Vec::new();
@@ -3058,13 +3057,10 @@ mod transfer_budget_tests {
             .await
             .unwrap();
         let bytes = vec![b'x'; 2 * 1024 * 1024];
-        let reference = flow_journal::value::store_stream(
-            &backend.journal,
-            &mut bytes.as_slice(),
-            ValueCodec::Bytes,
-        )
-        .await
-        .unwrap();
+        let reference = backend
+            .store_stream(&mut bytes.as_slice(), ValueCodec::Bytes)
+            .await
+            .unwrap();
         let (sender, receiver) = mpsc::channel(16);
         drop(receiver);
         let closed = tokio::time::timeout(

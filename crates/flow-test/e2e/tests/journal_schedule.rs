@@ -56,13 +56,13 @@ async fn schedule_receipt_survives_eviction_config_edits_and_restart() {
         .commands
         .contains_key(&command_key("run.start:schedule:cron", &slot)));
     assert_eq!(state.schedule_fires.len(), 1);
-    let upper = backend.journal.durable_lsn();
+    let upper = backend.journal().durable_lsn();
     assert_eq!(
         fire(&backend, &slot).await.commit_cursor,
         first.commit_cursor
     );
     assert_eq!(
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         upper,
         "retry must not write orphan inputs or receipts"
     );

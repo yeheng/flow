@@ -33,8 +33,8 @@ pub fn handler(
                     ),
                     "flow/node.events" => {
                         use flow_journal::page::{Cursor, Filter};
-                        let upper = backend.journal.durable_lsn();
-                        let identity = backend.journal.id().to_owned();
+                        let upper = backend.journal().durable_lsn();
+                        let identity = backend.journal().id().to_owned();
                         let cursor = match params.get("cursor").filter(|v| !v.is_null()) {
                             Some(v) => serde_json::from_value::<Cursor>(v.clone())
                                 .map_err(|e| e.to_string())?,
@@ -55,7 +55,7 @@ pub fn handler(
                                 .with_next_lsn(since.checked_add(1).ok_or("cursor overflow")?)
                             }
                         };
-                        let root = backend.journal.root().to_path_buf();
+                        let root = backend.journal().root().to_path_buf();
                         let mut page = tokio::task::spawn_blocking(move || {
                             flow_journal::page::page(
                                 &root,

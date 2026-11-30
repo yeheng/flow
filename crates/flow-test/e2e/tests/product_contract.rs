@@ -246,8 +246,8 @@ async fn regression_never_reissues_http_and_rejects_changed_requests() {
     let baseline_run = b.run_snapshot(&baseline).await.unwrap().unwrap();
     let operation = baseline_run.nodes["h"].operation.as_ref().unwrap();
     let mut request = flow_journal::value::materialize(
-        b.journal.root(),
-        b.journal.durable_lsn(),
+        b.journal().root(),
+        b.journal().durable_lsn(),
         &operation.request,
         8 * 1024 * 1024,
     )

@@ -63,7 +63,7 @@ async fn sustained_mixed_business() {
     }
     start_ipc(&b, 16).await;
     let start = Instant::now();
-    let before = b.journal.stats();
+    let before = b.journal().stats();
     let mut tasks = tokio::task::JoinSet::new();
     for i in 0..120 {
         tokio::time::sleep_until((start + Duration::from_millis(250 * i)).into()).await;
@@ -127,7 +127,7 @@ async fn sustained_mixed_business() {
     }
     latency.sort_unstable();
     let p99 = latency[latency.len() * 99 / 100];
-    let after = b.journal.stats();
+    let after = b.journal().stats();
     println!("mixed 120 runs, offered 4 runs/s for 30s, 20% HTTP/script/delay/signal/cancel each; p99={p99}us; elapsed={:?}; transactions={}; encoded_bytes={}; peak_active={}",start.elapsed(),after.transactions-before.transactions,after.encoded_bytes-before.encoded_bytes,b.execution_peak());
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 24);
     assert!(p99 <= 250_000, "projected p99 exceeds 250ms: {p99}us");
@@ -530,11 +530,11 @@ async fn enospc_observations_and_backup_target_do_not_damage_authority() {
     assert_eq!(run.status, RunStatus::Succeeded);
     b.observations.as_ref().unwrap().flush();
     assert!(b.observations.as_ref().unwrap().loss().storage_dropped > 0);
-    let upper = b.journal.durable_lsn();
+    let upper = b.journal().durable_lsn();
     let target = volume.join("failed-backup");
     assert!(flow_journal::maintenance::backup(root, &target, upper).is_err());
     assert!(!target.join("backup-manifest.json").exists());
-    assert_eq!(b.journal.durable_lsn(), upper);
+    assert_eq!(b.journal().durable_lsn(), upper);
     assert!(flow_journal::maintenance::verify(root)
         .unwrap()
         .fault

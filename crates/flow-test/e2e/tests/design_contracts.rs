@@ -319,7 +319,7 @@ async fn ambiguous_name_import_is_a_conflict_without_writes() {
         .as_str()
         .unwrap()
         .to_owned();
-    let before = b.journal.durable_lsn();
+    let before = b.journal().durable_lsn();
     let response = rpc(
         &b,
         "workflow.import",
@@ -327,7 +327,7 @@ async fn ambiguous_name_import_is_a_conflict_without_writes() {
     )
     .await;
     assert_eq!(response["error"]["code"], -32012, "{response}");
-    assert_eq!(b.journal.durable_lsn(), before);
+    assert_eq!(b.journal().durable_lsn(), before);
     assert!(b
         .store
         .ordered("published", None, false)
@@ -371,7 +371,7 @@ async fn every_template_entry_point_enforces_the_same_domain_rules() {
         invalid.push(params);
     }
     for (index, params) in invalid.into_iter().enumerate() {
-        let before = b.journal.durable_lsn();
+        let before = b.journal().durable_lsn();
         let command = flow_backend::ProductCommand::parse("template.create", &params).unwrap();
         assert!(b
             .product_command(command, &params, &format!("direct-{index}"))
@@ -385,7 +385,7 @@ async fn every_template_entry_point_enforces_the_same_domain_rules() {
             rpc(&b, "template.create", params).await["error"]["code"],
             -32602
         );
-        assert_eq!(b.journal.durable_lsn(), before);
+        assert_eq!(b.journal().durable_lsn(), before);
     }
     assert!(flow_backend::journal_views::template_list(&b)
         .await

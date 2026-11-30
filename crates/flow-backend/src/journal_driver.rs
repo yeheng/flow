@@ -109,7 +109,7 @@ impl JournalBackend {
         // 协调器的派发窗口与执行槽位是同一个旋钮：IPC 的 x_max 同时是池容量与
         // A_max。16 是协议上限。
         let limit = options.x_max.clamp(1, 16);
-        let pool = crate::execution::ExecutorPool::new(options, self.journal.id().into(), epoch);
+        let pool = crate::execution::ExecutorPool::new(options, self.journal().id().into(), epoch);
         let dispatcher = Arc::new(IpcDispatcher::new(pool));
         if self
             .start_execution_with_port(
@@ -162,7 +162,7 @@ impl JournalBackend {
         let epoch = self.bump_master_epoch().await?;
         let manager = crate::execution::remote::AgentManager::new(
             self.clone(),
-            self.journal.id().into(),
+            self.journal().id().into(),
             epoch,
         );
         listeners.start(&manager, options.wss_agents.clone());
@@ -282,7 +282,7 @@ impl JournalBackend {
                     chrono::Utc::now().timestamp_millis(),
                     std::sync::atomic::Ordering::Relaxed,
                 );
-                if let Some(failure) = backend.journal.stats().failure {
+                if let Some(failure) = backend.journal().stats().failure {
                     // journal 写入永久故障：协调循环持续空转，不吭声会让停摆
                     // 看起来像挂死。限频报错（每 2s 至多一条）。
                     static FAILURE_LOGGED_AT: std::sync::atomic::AtomicI64 =
@@ -918,8 +918,8 @@ async fn settle_run(
     if let Some(schema) = &definition.output_schema {
         // 输出合同不满足时 run 失败，而不是把不合规的输出交给调用方。
         let actual = match flow_journal::value::materialize(
-            backend.journal.root(),
-            backend.journal.durable_lsn(),
+            backend.journal().root(),
+            backend.journal().durable_lsn(),
             &output,
             flow_journal::VALUE_BUDGET,
         ) {
@@ -963,8 +963,8 @@ async fn join_values(
         return Ok(StoredValue::Inline(Value::Null));
     }
     let (mut reader, producer) = flow_journal::value::compose_object(
-        backend.journal.root().into(),
-        backend.journal.durable_lsn(),
+        backend.journal().root().into(),
+        backend.journal().durable_lsn(),
         values.into_iter().collect(),
     );
     let result = backend

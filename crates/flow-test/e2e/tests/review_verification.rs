@@ -324,7 +324,7 @@ async fn cancelled_large_start_caller_keeps_complete_atomic_commit_and_receipt()
         })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !b.journal.stats().in_flight {
+        while !b.journal().stats().in_flight {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
@@ -381,7 +381,7 @@ async fn large_definition_and_version_commit_together_and_equal_import_reuses_va
     let count = chunks(dir.path());
     assert!(count > 0);
     assert_eq!(
-        b.journal.stats().data_syncs,
+        b.journal().stats().data_syncs,
         1,
         "definition, version and receipt have one COMMIT"
     );

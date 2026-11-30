@@ -135,7 +135,7 @@ async fn gib_history_checkpoint_and_streamed_verify_remain_bounded() {
         full_elapsed < Duration::from_secs(60),
         "full recovery {full_elapsed:?}"
     );
-    let upper = backend.journal.durable_lsn();
+    let upper = backend.journal().durable_lsn();
     backend.close().await.unwrap();
     drop(backend);
     let fast = Instant::now();
@@ -150,7 +150,7 @@ async fn gib_history_checkpoint_and_streamed_verify_remain_bounded() {
     for value in &values {
         flow_journal::value::read_value(
             &root,
-            backend.journal.durable_lsn(),
+            backend.journal().durable_lsn(),
             value,
             true,
             &mut std::io::sink(),

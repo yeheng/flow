@@ -1036,7 +1036,6 @@ dependencies = [
  "fs2",
  "futures",
  "hex",
- "libc",
  "postcard",
  "rcgen",
  "reqwest",

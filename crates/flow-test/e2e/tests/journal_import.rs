@@ -87,7 +87,7 @@ async fn legacy_import_is_reentrant_preserves_raw_tail_and_reports_missing_input
     let value: flow_journal::StoredValue = serde_json::from_value(entry["data"].clone()).unwrap();
     let report = flow_journal::value::materialize(
         &destination,
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         &value,
         1024 * 1024,
     )
@@ -104,7 +104,7 @@ async fn legacy_import_is_reentrant_preserves_raw_tail_and_reports_missing_input
     let mut restored = Vec::new();
     flow_journal::value::read_value(
         &destination,
-        backend.journal.durable_lsn(),
+        backend.journal().durable_lsn(),
         &reference,
         true,
         &mut restored,
@@ -122,7 +122,7 @@ async fn legacy_import_is_reentrant_preserves_raw_tail_and_reports_missing_input
         .unwrap();
     let mut expected = serde_json::to_value(backend.state().await.unwrap()).unwrap();
     expected.as_object_mut().unwrap().remove("commands");
-    let upper = backend.journal.durable_lsn();
+    let upper = backend.journal().durable_lsn();
     backend.close().await.unwrap();
     drop(backend);
     let restored = temp.path().join("journal-only-restore");

@@ -183,6 +183,22 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
     }
+
+    #[test]
+    fn profile_dir_is_the_cargo_profile_in_both_layouts() {
+        let new_layout = Path::new(
+            "/work/target/x86_64-unknown-linux-gnu/debug/build/flow-e2e/abc/out/workflow_memory-abc",
+        );
+        assert_eq!(
+            cargo_profile_dir(new_layout),
+            Some(Path::new("/work/target/x86_64-unknown-linux-gnu/debug"))
+        );
+        let old_layout = Path::new("/work/target/debug/deps/workflow_memory-abc");
+        assert_eq!(
+            cargo_profile_dir(old_layout),
+            Some(Path::new("/work/target/debug"))
+        );
+    }
 }
 
 /// 仓库根：沿 `CARGO_MANIFEST_DIR` 上溯到 workspace 特征目录
@@ -206,8 +222,8 @@ pub fn repo_root() -> &'static std::path::Path {
     })
 }
 
-/// 解析工作区 `target/{debug,release}` 目录里的二进制（先 debug 后 release，
-/// 与各测试既有的手写定位逻辑同一顺序）。
+/// 解析工作区 `target/[<triple>/]{debug,release}` 目录里的二进制（先当前
+/// 测试所在的 profile，再 host 的 debug、release）。
 ///
 /// **为什么不用 `CARGO_BIN_EXE_*`**：那个环境变量是 package 级的——只有
 /// 「二进制与测试同属一个 package」时才注入。产品二进制分散在各自的
@@ -221,30 +237,58 @@ pub fn workspace_bin(name: &str) -> PathBuf {
     if std::env::var("FLOW_TEST_AUTO_GOVERN").as_deref() != Ok("0") {
         std::env::set_var("FLOW_TEST_AUTO_GOVERN", "1");
     }
-    let root = repo_root();
-    // Integration executables live in <target>/<profile>/deps, including custom
-    // --target-dir builds. Prefer the sibling binary from the same build tree.
+    locate_workspace_bin(name).unwrap_or_else(|| {
+        panic!(
+            "binary '{name}' not built; run: cargo build -p <owning package> --bin {name} \
+             (or cargo build --workspace)"
+        )
+    })
+}
+
+/// Cargo 1.100 把测试二进制放在 `<profile>/build/<pkg>/<hash>/out/`。
+/// `--target` 时 profile 是 `target/<triple>/{debug,release}`。最终 bin
+/// 仍提升到这个 profile 目录，不在测试文件旁边。
+fn cargo_profile_dir(executable: &Path) -> Option<&Path> {
+    executable.ancestors().skip(1).find(|dir| {
+        matches!(
+            dir.file_name().and_then(|name| name.to_str()),
+            Some("debug" | "release")
+        )
+    })
+}
+
+fn file_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let candidate = dir.join(name);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    #[cfg(windows)]
+    {
+        let exe = dir.join(format!("{name}.exe"));
+        if exe.is_file() {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+fn locate_workspace_bin(name: &str) -> Option<PathBuf> {
     if let Ok(executable) = std::env::current_exe() {
-        if let Some(profile) = executable.parent().and_then(|deps| deps.parent()) {
-            let candidate = profile.join(name);
-            if candidate.is_file() {
-                return candidate;
+        if let Some(profile) = cargo_profile_dir(&executable) {
+            if let Some(path) = file_in_dir(profile, name) {
+                return Some(path);
             }
         }
     }
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target"));
+        .unwrap_or_else(|| repo_root().join("target"));
     for profile in ["debug", "release"] {
-        let candidate = target.join(profile).join(name);
-        if candidate.is_file() {
-            return candidate;
+        if let Some(path) = file_in_dir(&target.join(profile), name) {
+            return Some(path);
         }
     }
-    panic!(
-        "binary '{name}' not built; run: cargo build -p <owning package> --bin {name} \
-         (or cargo build --workspace)"
-    );
+    None
 }
 
 /// 被测产品二进制定位（每个 bin 属于自己的 package）：
@@ -310,20 +354,7 @@ fn ensure_bin(bin: &str, package: &str) {
 }
 
 fn workspace_bin_exists(name: &str) -> bool {
-    let root = repo_root();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(profile) = exe.parent().and_then(|deps| deps.parent()) {
-            if profile.join(name).is_file() {
-                return true;
-            }
-        }
-    }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target"));
-    ["debug", "release"]
-        .iter()
-        .any(|profile| target.join(profile).join(name).is_file())
+    locate_workspace_bin(name).is_some()
 }
 
 /// flow-llm-plugin（llm-plugin 独立 workspace 的 bin）：与 agent_plugin_bin

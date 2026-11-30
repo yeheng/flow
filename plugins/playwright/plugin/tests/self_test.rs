@@ -24,19 +24,9 @@ use flow_plugin_sdk::protocol::jsonrpc::{ErrorCode, Id, Message, Request};
 use serde_json::json;
 
 fn plugin_bin() -> PathBuf {
-    // 测试二进制与 bin 同 target：deps/../flow-playwright-plugin。
-    let exe = std::env::current_exe().expect("test binary");
-    let profile = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .expect("target profile dir");
-    let bin = profile.join("flow-playwright-plugin");
-    assert!(
-        bin.is_file(),
-        "flow-playwright-plugin 未构建：{}",
-        bin.display()
-    );
-    bin
+    // 同包 bin。Cargo 注入最终产物路径。1.100 起测试二进制在
+    // build/<pkg>/<hash>/out/，不能再从测试路径上溯两级找兄弟文件。
+    PathBuf::from(env!("CARGO_BIN_EXE_flow-playwright-plugin"))
 }
 
 /// 插件按部署布局解析 runtime：exe → 上两级 → runtime。测试 spawn 的

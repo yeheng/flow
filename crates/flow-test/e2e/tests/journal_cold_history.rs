@@ -229,7 +229,7 @@ async fn evicted_publications_remain_valid_and_cannot_be_republished() {
         .await
         .unwrap();
     let descriptor = |n| flow_journal::ValueRef {
-        journal_id: b.journal.id().into(),
+        journal_id: b.journal().id().into(),
         output_id: format!("published-{n:05}"),
         codec: flow_journal::value::ValueCodec::Utf8,
         version: 1,
@@ -248,12 +248,12 @@ async fn evicted_publications_remain_valid_and_cannot_be_republished() {
         .unwrap();
     }
     assert_eq!(b.diagnostics().await["cached_publications"], 8192);
-    let before = b.journal.durable_lsn();
+    let before = b.journal().durable_lsn();
     assert!(b
         .append(vec![Event::new(EventKind::ValuePublished, json!(old))])
         .await
         .is_err());
-    assert_eq!(b.journal.durable_lsn(), before);
+    assert_eq!(b.journal().durable_lsn(), before);
     let mut e = start("old-ref");
     e.payload["input"] = json!(StoredValue::Ref(old.clone()));
     b.append(vec![e]).await.unwrap();

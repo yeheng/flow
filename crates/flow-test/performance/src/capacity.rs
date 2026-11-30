@@ -323,7 +323,7 @@ async fn history(root: &Path, count: usize) -> Result<Value> {
             let id = format!("history-{i:08}");
             let d = format!("{id}-d1");
             let r = flow_journal::ValueRef {
-                journal_id: b.journal.id().into(),
+                journal_id: b.journal().id().into(),
                 output_id: format!("value-{i:08}"),
                 codec: flow_journal::value::ValueCodec::Utf8,
                 version: 1,

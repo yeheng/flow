@@ -202,7 +202,7 @@ async fn uplink_drop_then_reconnect_resumes_without_double_execution() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -286,7 +286,7 @@ async fn cancel_during_disconnect_drains_after_resume() {
         .unwrap();
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
@@ -474,7 +474,7 @@ async fn tool_disconnect(scenario: ToolDisconnect) {
     backend.ensure_bundled_grants().await;
     let manager = flow_backend::execution::remote::AgentManager::new(
         backend.clone(),
-        backend.journal.id().into(),
+        backend.journal().id().into(),
         1,
     );
     backend
