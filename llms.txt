@@ -102,9 +102,9 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 新定义一律写 `"semantics": 2`；只有需要复现旧行为时才显式写 `1`。定义里**省略** `semantics` 时，服务端在校验前注入 `2`（离线校验器同样注入，见「本地校验」）。
 
-## 节点类型（12 种内置 + 插件动态类型）
+## 节点类型（13 种内置 + 插件动态类型）
 
-内置类型只有 12 种（`NODE_TYPE_TABLE` 是唯一权威）：
+内置类型只有 13 种（`NODE_TYPE_TABLE` 是唯一权威）：
 
 | type | 必填 params | 可选 params | 输出形状 | 外部副作用 |
 | --- | --- | --- | --- | --- |
@@ -120,10 +120,21 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 | `harness` | `prompt`（`mode=command` 另需 `command`；`mode=agent` 另需 `api_key`） | `mode`、`command`、`args`、`workdir`、`timeout_ms`、`api_key` | `{exit_code, stdout, stderr, result?}` | **是** |
 | `email` | `api_key`、`from`、`to`、`subject`、`body` | `endpoint` | — | **是** |
 | `llm` | `url`、`body` | `headers`、`credential`、`response_schema`、`timeout_ms` | `{status, headers, body}` | **是** |
+| `parallel` | — | — | 汇合后的前驱值（原样交给全部出边） | 否 |
 
 所有非 `start` 节点都可加`join`。`http_call` / `harness` / `email` / `llm` 可加 `effect_policy`。
 
 **插件动态类型**：部署的插件可以在 manifest（`plugin.toml` 的 `node_types`）里声明自己的节点类型，定义里直接用那个类型名即可。它的参数按 manifest 校验（不是内置 schema），并且**一律按有副作用对待**。当前已知的动态类型可以用 `plugins.list` / `nodetypes.list` 查；离线校验器看不到 manifest，遇到插件类型会报"类型未知"。
+
+仓库自带的三个插件声明的动态类型：
+
+| 节点类型 | 插件 id | 参数 | 输出 |
+| --- | --- | --- | --- |
+| `playwright` | `playwright` | `script`（必填，JS 函数体）、`browser`（`chromium`/`firefox`/`webkit`，缺省 `chromium`）、`headless`（缺省 `true`）、`timeout_ms`（1000..600000，缺省 60000） | `{status, browser, headless, duration_ms, logs, result}` |
+| `llm` | `llm` | 与内置 `llm` 相同（`url`/`body`/…） | `{status, headers, body}`（字节由 llm 插件传出） |
+| `harness`（仅 `mode=agent`） | `harness-agent` | 与内置 `harness` 相同 | `{exit_code, stdout, stderr, result?}` |
+
+插件节点的前提有两条硬门槛：**插件已部署**、**管理员已授予能力**（`permissions.grant`）。此外，插件 manifest 里 `required = true` 且**能在 workflow 层表达**的能力（例：`playwright` 的 `exec`）必须在 workflow 权限块里镜像一条能覆盖它的条目；族级 `any` 上限（`llm` 的 `net`、`playwright` 的 `net`/`file_*`）在 workflow 层无法表达，只能由管理员在授予页授予。任缺其一 `run.start` 被拒（`-32020`）。详见「插件与权限」。
 
 ### 各类型的参数细节
 
@@ -165,6 +176,10 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 ```
 
 **`llm`** — 一次非流式 HTTP JSON 模型调用，`body` 保持供应商原始 JSON。**工具调用要用独立的 `http_call` / `sub_workflow` 节点**，不要塞进模型节点。
+
+它与 `http_call` / `email` 共用同一条授权与结果记录路径（同样的 `effect_policy`、同样的响应录制与输出派生），只是请求字节由 llm 插件进程发出——所以**llm 插件必须已部署并被授予**。
+
+**`parallel`** — 分叉控制节点：**无必填参数、无副作用、可安全重放**。它把**汇合后的前驱值原样**交给全部出边：自己不做任何计算，也不等待下游；下游节点仍按各自的 `join` 规则合流。前驱只有一个时输出就是该前驱的值；多个时是 `{前驱 id: 值}` 映射。
 
 ## 数据引用与模板展开
 
@@ -259,6 +274,18 @@ permission denied: workflow 能力上限未满足
 ### 插件与权限
 
 插件声明的能力上限来自 manifest（`plugin.toml` 的 `[permissions.capabilities]`，族级 `any`），管理员用 `permissions.grant` 授予；workflow / node 层再收窄。插件未部署或未授予 → `run.start` 直接拒（`-32020`）。
+
+**workflow 层必须镜像插件里能在 workflow 层表达的必需能力**（manifest 里 `required = true` 的那些）：缺一条就过不了授权。以 `playwright` 为例，它的必需能力是 `exec`（`program = "node"`，`argv_exact = ["runtime/wrapper.js"]`），workflow 层要写成执行机上 node 的**绝对路径**：
+
+```jsonc
+{"id": "run-node", "action": "exec",
+ "executable": "/opt/homebrew/bin/node",
+ "argv_exact": ["runtime/wrapper.js"], "approval": "auto"}
+```
+
+插件的 `net` / `file_*` 上限是**族级 `any`**，workflow 层无法覆盖（族级 `any` 只存在于 manifest 层），它们只出现在授予页展示，不参与 workflow 层的授权判定；节点自身的对外动作仍要在 workflow 层用对应 action 授权（`llm` 节点要 `llm_call`，`playwright` 的出网则属插件侧的族级上限）。
+
+插件节点的参数会被引擎做全量 `${}` 模板展开——展开失败 = 节点直接失败。脚本里想写字面量 `${x}` 要用 `'$' + '{x}'` 拼。
 
 ## 完整示例
 
@@ -396,6 +423,31 @@ permission denied: workflow 能力上限未满足
 
 需要"任一分支完成即启动"或"必须等全部成功"时，在目标节点加 `params.join`。
 
+### 用 `parallel` 显式分叉
+
+普通节点的多条出边本身就会并行触发；想要一个语义明确的分叉点，用 `parallel` 节点：
+
+```jsonc
+{
+  "nodes": [
+    {"id": "start", "type": "start"},
+    {"id": "fan", "type": "parallel"},
+    {"id": "a", "type": "script", "params": {"code": "return 1;"}},
+    {"id": "b", "type": "script", "params": {"code": "return 2;"}},
+    {"id": "end", "type": "end", "params": {"join": "all"}}
+  ],
+  "edges": [
+    {"from": "start", "to": "fan"},
+    {"from": "fan", "to": "a"},
+    {"from": "fan", "to": "b"},
+    {"from": "a", "to": "end"},
+    {"from": "b", "to": "end"}
+  ]
+}
+```
+
+`fan` 的输出 = 它的前驱合流值（这里就是 run 输入），`a` 与 `b` 各自拿到它并同时跑；`end` 按 `join: "all"` 等两条分支都成功。
+
 （片段为求清晰省略了 `permissions` 块——真实定义里这两个 `http_call` 也要写权限块，否则 `run.start` 会被拒。）
 
 ## 导入方式
@@ -463,6 +515,7 @@ const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
 - **重试缺省关闭**：`retry` 缺省 `max_attempts = 1`、`backoff_ms = 0`。`script` / `condition` / `sub_workflow` 支持纯计算重试。
 - **外部节点默认不自动重试**：`http_call` / `harness` / `email` / `llm` 的 `effect_policy` 默认为 `manual`——已授权但结果不明时挂起等人工裁决。只有显式声明 `repeatable`（重复调用始终安全）并配置了 `retry.max_attempts`，协调器才会自动重试。平台**不会**根据 GET 方法自动推断安全，也不承诺任意外部系统 exactly-once。
 - 人工介入点：`human_task` / `input` 等`run.signal`；外部操作结果不明时 `awaiting_resume` 等 `run.adjudicate` 裁决（`decision: "accept_output" | "retry" | "failed"`，带 `operation_id` 与 `reason`）；权限 `ask` 能力命中时等 `run.approve` / `run.deny`。
+- **执行器返回了但节点没落账** = 硬失败：run 直接失败并报出未结算的节点 id，不会把这次执行当成成功静默放过。
 
 ## 密钥
 
@@ -510,8 +563,10 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `-32001` unauthorized | 令牌缺失或不匹配（每次调用都要带 `_token`） |
 | `-32011` not found | 八个精确串之一：`run` / `workflow` / `workflow version` / `schedule` / `webhook` / `template` / `node` / `run approval` |
 | `-32012` conflict | 冲突，如同一 `request_id` 换了参数、删除已有 run 的工作流 |
-| `-32020` permission denied | 权限拒绝：缺权限块（legacy）、能力不匹配、插件未授予、缺 admin 权限改权限块 |
-| `-32021` limit | 超出限额，如子流程依赖闭包超过 128 份定义 |
+| `-32020` permission denied | 权限拒绝：缺权限块（legacy）、能力不匹配、插件未授予、缺 admin 权限改权限块；插件节点侧：脚本失败 / 浏览器崩溃也走这一码，run 按 Uncertain 挂起等裁决 |
+| `-32021` limit | 超出限额，如子流程依赖闭包超过 128 份定义、插件节点输出超过 8 MiB 捕获上限 |
+| `-32023` | 插件节点超时（进程组已击杀，信封没送达） |
+| `-32024` | 插件环境缺失（确定类，直接失败）：node 不在 PATH / runtime 未部署 / 依赖未安装 |
 | `-32602` invalid params | 定义非法（含全部建图校验失败）、写方法缺 `request_id`、schema 用了不支持的关键字 |
 | `必须且只能有一个 start 节点` | 有 0 个或 ≥2 个 start |
 | `节点 X 没有入边，永远无法触发` | 中间节点没连入边 |
@@ -532,7 +587,9 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 7. 外部副作用节点明确 `effect_policy`（不确定重复调用是否安全就留 `manual`）；
 8. 密钥只写名称；
 9. 有 `input_schema` 就让必填字段真正必填，并用 `input` 节点承接运行期补充输入；
-10. 用 `flow-cli workflow import --no-publish` 先试跑一次 `run start`，确认无误再发布。
+10. 用 `flow-cli workflow import --no-publish` 先试跑一次 `run start`，确认无误再发布；
+11. 要显式分叉用 `parallel` 节点（无参数、无副作用）；分叉后的合流在**下游**节点上写 `params.join`；
+12. 用插件节点（`playwright` 等）时：插件已部署 + 管理员已授予 + workflow 权限块镜像了插件里能在 workflow 层表达的必需能力，三者缺一不可。
 
 ## 相关文件
 
@@ -548,6 +605,8 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `examples/github-trending.workflow.json` | 完整可运行示例（并行 HTTP + 脚本解析 + harness agent 策展推荐，含权限块） |
 | `examples/build-github-trending.py` | 上述示例的生成脚本（改这里而非手改 JSON） |
 | `examples/run-workflow.mjs` | 无依赖的 RPC 导入 + 运行 + 落盘示例 |
+| `plugins/playwright/plugin/plugin.toml` | Playwright 插件 manifest：动态节点类型 `playwright` 的参数表与能力声明 |
+| `plugins/playwright/README.md` | Playwright 节点契约、权限镜像写法与已知约束 |
 | `docs/design/05-definitions-and-semantics.md` | 定义模型（§8）、执行语义（§9）、沙箱与模板（§10） |
 | `docs/design/06-rpc.md` | RPC 方法面、request_id 幂等、错误码 |
 | `docs/design/09-permission-model.md` | 权限模型：认证 · 授权 · 审批 · 审计 |
