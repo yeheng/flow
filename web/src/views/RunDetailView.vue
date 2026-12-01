@@ -35,6 +35,16 @@ const record = ref<RunRecord | null>(null);
 const live = ref(false);
 const pluginTabActive=ref(false);
 const environment = ref<{ id: string; revision: number } | null>(null);
+const worker = ref<api.WorkflowAgentRun | null>(null);
+const workerLabels: Record<api.WorkflowAgentRun["state"], string> = {
+  waiting_for_matching_agent: "等待匹配节点",
+  assigned: "已分配",
+  awaiting_authorization: "等待执行授权",
+  received: "已接收任务",
+  execution_unknown: "等待节点重连",
+  finished: "已回传结果",
+};
+let workerRefresh: number | undefined;
 const definition = ref<Definition | null>(null);
 /** 定义拉取中：区分「加载中」与「加载完成但没有定义」，避免首屏闪「不可用」 */
 const loadingDefinition = ref(false);
@@ -253,7 +263,9 @@ async function loadEvents(cursor: Record<string, unknown> | null): Promise<void>
   const gen = loadStale.mark();
   eventsLoading.value = true;
   try {
-    const page = await api.runEventsPage(props.runId, cursor);
+    const page = worker.value
+      ? await api.agentRunFacts(props.runId, cursor)
+      : await api.runEventsPage(props.runId, cursor);
     if (loadStale.stale(gen)) return;
     events.value = [...(events.value ?? []), ...page.events];
     eventsCursor.value = page.nextCursor;
@@ -272,6 +284,7 @@ async function toggleEvents(): Promise<void> {
 async function load(runId: string): Promise<void> {
   const gen = loadStale.begin();
   record.value = null;
+  worker.value = null;
   definition.value = null;
   loadingDefinition.value = true;
   events.value = null;
@@ -289,6 +302,7 @@ async function load(runId: string): Promise<void> {
     record.value = r.run;
     live.value = r.live;
     environment.value = r.environment ?? null;
+    worker.value = r.workflow_agent ?? null;
   } catch {
     if (loadStale.stale(gen)) return;
     // 物化读面失败（超大值 / 服务端错误）：不猜错误码，直接试原始信封读面
@@ -331,6 +345,20 @@ async function load(runId: string): Promise<void> {
 
 onMounted(async () => {
   if (editor.workflows.length === 0) void refreshWorkflows();
+  workerRefresh = window.setInterval(async () => {
+    if (!worker.value || worker.value.state === "finished") return;
+    const id = props.runId;
+    const gen = loadStale.mark();
+    try {
+      const fresh = await api.getRun(id);
+      if (!loadStale.stale(gen) && record.value?.id === id) {
+        worker.value = fresh.workflow_agent ?? null;
+        record.value = fresh.run;
+      }
+    } catch {
+      // The last durable snapshot remains visible during a connection outage.
+    }
+  }, 2500);
   await load(props.runId);
 });
 
@@ -344,6 +372,7 @@ watch(
 // 离开时 detach：仅当 monitor 仍挂在当前 run 上，避免误杀编辑器/其他页新建的 attach；
 // 自有弹层一并关闭，防路由切换残留
 onUnmounted(() => {
+  window.clearInterval(workerRefresh);
   closeRunOverlays();
   if (monitor.runId === props.runId) void detachRun();
 });
@@ -360,6 +389,9 @@ onUnmounted(() => {
         <span class="mono run-full-id" :title="record.id">{{ record.id }}</span>
         <button class="run-copy" title="复制 run id" @click="copyRunId">复制</button>
         <span v-if="live" class="badge run-running">实时</span>
+        <span v-if="worker" class="badge">
+          {{ worker.agent_id ?? "Agent" }} · {{ workerLabels[worker.state] }}
+        </span>
         <span class="run-header-links">
           <RouterLink class="link" :to="`/workflows/${record.workflow_id}`">
             {{ workflowName }}
@@ -381,7 +413,7 @@ onUnmounted(() => {
             取消
           </AppButton>
           <AppButton
-            v-if="isTerminalRun"
+            v-if="isTerminalRun && !worker"
             variant="link"
             title="以本运行为基线，用指定版本重新执行（复用已记录的外部结果，不产生副作用）"
             @click="openRegression()"

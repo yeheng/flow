@@ -12,9 +12,9 @@
 
 今天系统里「谁允许谁做什么」是散的、隐式的、事后才问的：
 
-- harness 插件硬编码 `Mode::FullAuto`（`plugins/harness/plugin/src/main.rs:200`），
-  工具级权限引擎（`plugins/harness/agent-host/src/permission.rs`）整条链路存在但被短路；
-- 通用插件节点 `plugin_node`（`flow-plugin-runtime/src/task.rs:1694`）spawn 任意可执行文件，
+- harness 插件硬编码 `Mode::FullAuto`（`custom-nodes/harness/node/src/main.rs:200`），
+  工具级权限引擎（`custom-nodes/harness/agent-host/src/permission.rs`）整条链路存在但被短路；
+- 通用插件节点 `plugin_node`（`flow-node-runtime/src/task.rs:1694`）spawn 任意可执行文件，
   拿到的是用户全部权限，没有任何授予语义；
 - `handle_request_operation`（`flow-backend/src/execution/dispatch.rs:1360`）对副作用
   **自动授权**——它是耐久性闸门（C3/C4），不是权限闸门；
@@ -43,7 +43,7 @@
 - **同 uid 插件进程不是安全边界。** 任何与执行器同 uid 的进程本质上已拥有用户全部
   权限（现有 `ipc/challenge.rs` 的文档自己也承认这点）。本模型防的是**意外与越权声明**
   （agent 乱跑命令、插件用了没授予的能力、cron 半夜发邮件），不是防已沦陷进程的恶意
-  逃逸。`sandbox-exec`（`plugins/harness/agent-host/src/tools/sandbox.rs`）是降险修饰符，
+  逃逸。`sandbox-exec`（`custom-nodes/harness/agent-host/src/tools/sandbox.rs`）是降险修饰符，
   不是边界承诺；进程级强隔离属于 OS 沙箱课题，见 §12。
 
 ---
@@ -556,7 +556,7 @@ summary_keys 或任意 UI 字符串。示例中的字段是待实现契约，不
 
 ## 8. harness 集成：解掉 FullAuto 短路
 
-1. `RunTurnParams`（`plugins/harness/protocol/src/lib.rs`）增加权限字段：
+1. `RunTurnParams`（`custom-nodes/harness/protocol/src/lib.rs`）增加权限字段：
 
    ```rust
    pub struct TurnPermission {
@@ -566,7 +566,7 @@ summary_keys 或任意 UI 字符串。示例中的字段是待实现契约，不
    }
    ```
 
-   `plugins/harness/plugin/src/main.rs:200` 的 `Mode::FullAuto` 硬编码删除，改为所有工具都请求 master 的授权 hook；
+   `custom-nodes/harness/node/src/main.rs:200` 的 `Mode::FullAuto` 硬编码删除，改为所有工具都请求 master 的授权 hook；
    不再把 Ask/Auto 映射成本地 Mode 放行。headless deny-always approver 由受管通道替换。
 
 2. **所有工具调用走 master 授权**：握手协商 ReverseRequests 与
@@ -655,8 +655,8 @@ crate 变更清单：
 | `flow-journal` | EventKind 扩展、`actor` 字段、`prev_digest` 列与链校验、工作流权限版本 / Run 精确授权 / 插件授予投影 |
 | `flow-backend` | `policy.rs`（评估器，纯函数）、freeze 策略快照、G3 状态机、审批 wait 折叠、`permissions.*` RPC |
 | `flow-domain` | DefinitionData/Node 独立 permissions 字段与 checksum/兼容校验；`WaitKind::Approval`、`journal_state` 审批与 run 授权折叠 |
-| `flow-plugin-sdk` | ReverseRequests 服务端：`permission/request` 方法；协议 minor +1 + vectors |
-| `flow-plugin-runtime` | `plugin_session` 能力校验与反向请求服务；registry `content_hash`；SpawnConfig 沙箱参数 |
+| `flow-custom-node-sdk` | ReverseRequests 服务端：`permission/request` 方法；协议 minor +1 + vectors |
+| `flow-node-runtime` | `plugin_session` 能力校验与反向请求服务；registry `content_hash`；SpawnConfig 沙箱参数 |
 | `flow-config` | manifest `[permissions]` / `[[permissions.capabilities]]`；部署 `[permissions] approval_ttl_ms`；workflow/node 权限在定义内；matcher 闭集校验 |
 | `plugins/harness` | `TurnPermission` 传导、删 FullAuto 硬编码、ApprovalLedger 按调用实例去重 |
 | `web` | 宿主审批卡片/收件箱、workflow/node 权限与 Run 精确授权页、插件需求/升级差异与授予页、节点权限预检、历史权限投影、API key 设置 |

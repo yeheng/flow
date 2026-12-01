@@ -7,6 +7,12 @@ pub struct PluginInventory {
 }
 
 impl PluginInventory {
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.entries
+            .iter()
+            .map(|(node, (id, hash))| (node.as_str(), id.as_str(), hash.as_str()))
+    }
+
     pub const MAX_ENTRIES: usize = 256;
     const MARKER: &'static str = "plugin-inventory-v1";
     const PREFIX: &'static str = "plugin-node-v1:";

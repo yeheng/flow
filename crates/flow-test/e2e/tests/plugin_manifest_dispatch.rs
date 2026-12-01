@@ -2,7 +2,7 @@
 //!
 //! 与 agent_provider.rs 的区别：本用例不依赖内置默认注册（兄弟二进制
 //! 定位），而是把 `FLOW_PLUGINS_DIR` 指向临时目录，写入一份 entry 为
-//! **绝对路径**的 manifest（指向共享 target 里的 flow-agent-plugin）——
+//! **绝对路径**的 manifest（指向共享 target 里的 flow-harness-node）——
 //! 验证「发现 → 校验 → 路由 → spawn → 握手 → runTurn → 摘要」整条
 //! manifest 路径。同时钉两条拒绝路径：内置类型名被拒、坏 manifest 不
 //! 影响其他插件。

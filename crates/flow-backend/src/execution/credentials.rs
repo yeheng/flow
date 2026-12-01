@@ -17,6 +17,9 @@ pub(super) async fn with_run_scope<T>(
     run: &Run,
     drive: impl Future<Output = Result<T, JournalError>>,
 ) -> Result<T, JournalError> {
+    if backend.workflow_agent.get().is_some() {
+        return drive.await;
+    }
     let Some(binding) = run
         .execution
         .as_ref()

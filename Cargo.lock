@@ -979,15 +979,22 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "flow-backend",
  "flow-config",
  "flow-dispatcher",
+ "fs2",
  "futures",
+ "getrandom 0.4.3",
+ "hex",
  "libc",
  "parking_lot 0.12.5",
+ "reqwest",
  "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -995,6 +1002,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -1023,22 +1031,24 @@ dependencies = [
  "cron-parser",
  "flow-application",
  "flow-config",
+ "flow-custom-node-catalog",
+ "flow-custom-node-sdk",
  "flow-dispatcher",
  "flow-domain",
  "flow-dto",
  "flow-engine",
  "flow-facts",
  "flow-journal",
- "flow-plugin-catalog",
- "flow-plugin-sdk",
  "flow-policy",
  "flow-test-support",
  "fs2",
  "futures",
+ "getrandom 0.4.3",
  "hex",
  "postcard",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -1056,6 +1066,24 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "flow-builtin-nodes"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flow-dispatcher",
+ "flow-domain",
+ "flow-dto",
+ "flow-engine",
+ "flow-facts",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -1087,6 +1115,33 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
+name = "flow-custom-node-catalog"
+version = "0.1.0"
+dependencies = [
+ "flow-config",
+ "flow-custom-node-sdk",
+ "flow-domain",
+ "hex",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "flow-custom-node-sdk"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "interprocess",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1193,13 +1248,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-harness-plugin"
+name = "flow-harness-node"
 version = "0.1.0"
 dependencies = [
  "agent-core",
  "agent-host",
+ "flow-custom-node-sdk",
  "flow-harness-protocol",
- "flow-plugin-sdk",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1214,24 +1269,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "flow-internal-plugins"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "flow-dispatcher",
- "flow-domain",
- "flow-dto",
- "flow-engine",
- "flow-facts",
- "rquickjs",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -1258,10 +1295,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-llm-plugin"
+name = "flow-llm-node"
 version = "0.1.0"
 dependencies = [
- "flow-plugin-sdk",
+ "flow-custom-node-sdk",
  "hex",
  "reqwest",
  "serde",
@@ -1271,6 +1308,37 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "flow-node-runtime"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "flow-builtin-nodes",
+ "flow-config",
+ "flow-custom-node-catalog",
+ "flow-custom-node-sdk",
+ "flow-dispatcher",
+ "flow-domain",
+ "flow-dto",
+ "flow-engine",
+ "flow-facts",
+ "flow-harness-protocol",
+ "futures",
+ "hex",
+ "postcard",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1298,11 +1366,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-playwright-plugin"
+name = "flow-playwright-node"
 version = "0.1.0"
 dependencies = [
  "flow-config",
- "flow-plugin-sdk",
+ "flow-custom-node-sdk",
  "libc",
  "serde",
  "serde_json",
@@ -1310,64 +1378,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "flow-plugin-catalog"
-version = "0.1.0"
-dependencies = [
- "flow-config",
- "flow-domain",
- "flow-plugin-sdk",
- "hex",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
-]
-
-[[package]]
-name = "flow-plugin-runtime"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "flow-config",
- "flow-dispatcher",
- "flow-domain",
- "flow-dto",
- "flow-engine",
- "flow-facts",
- "flow-harness-protocol",
- "flow-internal-plugins",
- "flow-plugin-catalog",
- "flow-plugin-sdk",
- "futures",
- "hex",
- "postcard",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "flow-plugin-sdk"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "hex",
- "interprocess",
- "libc",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -1419,6 +1429,7 @@ dependencies = [
  "cron-parser",
  "flow-backend",
  "flow-config",
+ "flow-dispatcher",
  "flow-domain",
  "flow-dto",
  "flow-facts",

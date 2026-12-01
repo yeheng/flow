@@ -30,7 +30,13 @@ tokio::task_local! {
 #[derive(Subcommand)]
 /// journal 子命令组。
 pub enum Command {
-    /// Manage local plugin bundles on the journal host.
+    /// Manage machines that execute complete workflows.
+    Agents {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+    /// Manage local custom node bundles on the journal host.
+    #[command(name = "custom-nodes", alias = "plugins")]
     Plugins {
         #[command(subcommand)]
         command: PluginCommand,
@@ -74,6 +80,52 @@ pub enum Command {
         output: PathBuf,
         #[arg(long, default_value = "http://127.0.0.1:9803")]
         http: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    List,
+    Invite {
+        agent_id: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        slots: u32,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+    },
+    Configure {
+        agent_id: String,
+        #[arg(long)]
+        slots: u32,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+    },
+    Drain {
+        agent_id: String,
+        #[arg(long, default_value_t = 300)]
+        grace_seconds: u32,
+    },
+    Resume { agent_id: String },
+    Remove {
+        agent_id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    Rotate { agent_id: String },
+    Offline { agent_id: String, workflow_id: String, seconds: u32 },
+    Permission {
+        agent_id: String,
+        workflow_id: String,
+        #[arg(long, action = clap::ArgAction::Set)]
+        allow: bool,
+    },
+    Operations,
+    DecideOperation {
+        assignment_id: String,
+        operation_id: String,
+        fingerprint: String,
+        #[arg(long, action = clap::ArgAction::Set)]
+        allow: bool,
     },
 }
 #[derive(Subcommand)]
@@ -148,7 +200,7 @@ pub(crate) async fn call(
         }),
         Err(e) if crate::client::is_write_method(method) => {
             let identity = json!({"scope":flow_rpc_contract::command_scope(method, &params), "request_id":params["request_id"]});
-            let recovery = if matches!(method, "plugins.install" | "plugins.uninstall") {
+            let recovery = if matches!(method, "custom_nodes.install" | "custom_nodes.uninstall") {
                 "使用同一 request_id 与原参数重试；插件操作回执存于宿主插件目录，不通过 command.status 查询。"
             } else if matches!(method, "config.update" | "secrets.set" | "secrets.delete") {
                 "此方法没有持久命令回执；请查询当前配置或密钥状态后再决定是否重试。"
@@ -173,7 +225,7 @@ async fn deploy_plugin(
     let receipt = call(
         client,
         token,
-        "plugins.install",
+        "custom_nodes.install",
         json!({"source":source,"replace":replace}),
     )
     .await?;
@@ -198,7 +250,7 @@ async fn deploy_plugin(
         .collect::<std::collections::BTreeMap<_, _>>();
     let waited = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
         loop {
-            let deployment = call(client, token, "plugins.deployment", params.clone())
+            let deployment = call(client, token, "custom_nodes.deployment", params.clone())
                 .await
                 .map_err(|failure| {
                     error(format!(
@@ -253,12 +305,35 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
     let token =
         std::env::var("FLOW_JOURNAL_TOKEN").map_err(|_| error("FLOW_JOURNAL_TOKEN required"))?;
     match command {
+        Command::Agents { command } => {
+            let (method, params) = match command {
+                AgentCommand::List => ("agents.list", json!({})),
+                AgentCommand::Invite { agent_id, slots, labels } =>
+                    ("agents.invite", json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels})),
+                AgentCommand::Configure { agent_id, slots, labels } =>
+                    ("agents.configure", json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels})),
+                AgentCommand::Drain { agent_id, grace_seconds } => ("agents.drain", json!({"agent_id":agent_id,"grace_seconds":grace_seconds})),
+                AgentCommand::Resume { agent_id } => ("agents.resume", json!({"agent_id":agent_id})),
+                AgentCommand::Remove { agent_id, force } => ("agents.remove", json!({"agent_id":agent_id,"force":force})),
+                AgentCommand::Rotate { agent_id } => ("agents.rotate", json!({"agent_id":agent_id})),
+                AgentCommand::Offline { agent_id, workflow_id, seconds } =>
+                    ("agents.offline", json!({"agent_id":agent_id,"workflow_id":workflow_id,"seconds":seconds})),
+                AgentCommand::Permission { agent_id, workflow_id, allow } =>
+                    ("agents.permission", json!({"agent_id":agent_id,"workflow_id":workflow_id,"allow":allow})),
+                AgentCommand::Operations => ("agents.operations", json!({})),
+                AgentCommand::DecideOperation { assignment_id, operation_id, fingerprint, allow } =>
+                    ("agents.decide_operation", json!({"assignment_id":assignment_id,"operation_id":operation_id,"fingerprint":fingerprint,"allow":allow})),
+            };
+            let result = call(client, &token, method, params).await?;
+            println!("{}", serde_json::to_string_pretty(&result).map_err(error)?);
+            return Ok(());
+        }
         Command::Plugins { command } => {
             let (method, params) = match command {
-                PluginCommand::List => ("plugins.list", json!({})),
-                PluginCommand::Recheck => ("plugins.recheck", json!({})),
+                PluginCommand::List => ("custom_nodes.list", json!({})),
+                PluginCommand::Recheck => ("custom_nodes.recheck", json!({})),
                 PluginCommand::Install { source, replace } => (
-                    "plugins.install",
+                    "custom_nodes.install",
                     json!({"source":source,"replace":replace}),
                 ),
                 PluginCommand::Deploy {
@@ -276,7 +351,7 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
                     plugin_id,
                     stop_first,
                 } => (
-                    "plugins.uninstall",
+                    "custom_nodes.uninstall",
                     json!({"plugin_id":plugin_id,"stop_first":stop_first}),
                 ),
             };

@@ -196,6 +196,12 @@ fn is_zero(value: &u64) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_selection: Option<crate::model::AgentSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_assignment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_grant: Option<OfflineGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<crate::EnvironmentBinding>,
     pub runtime: String,
     pub clock_ms: i64,
@@ -222,6 +228,20 @@ pub struct ExecutionSnapshot {
     /// harness/llm 由 agent_plugin 承载，此处收动态类型）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<AgentPluginSnapshot>,
+}
+
+/// A master-signed delegation for an immutable assignment and its frozen child DAGs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineGrant {
+    pub agent_id: String,
+    pub assignment_id: String,
+    pub root_run_id: String,
+    pub bundle_digest: String,
+    pub issued_ms: i64,
+    pub expires_ms: i64,
+    pub public_key: String,
+    pub signature: String,
 }
 
 /// 快照冻结的插件声明元数据（id/version/UI 投影）。

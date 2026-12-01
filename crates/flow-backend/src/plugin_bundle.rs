@@ -39,7 +39,7 @@ pub(crate) fn normal_path(value: &str) -> bool {
 
 pub(crate) fn bounded_manifest(directory: &Path) -> Result<(Vec<u8>, PluginManifest)> {
     let mut bytes = Vec::new();
-    fs::File::open(directory.join("plugin.toml"))?
+    fs::File::open(flow_config::plugin_manifest::manifest_path(directory))?
         .take(MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MANIFEST_LIMIT {
@@ -169,7 +169,7 @@ pub fn inspect(directory: &Path) -> Result<SealedBundle> {
             "entry must be a contained regular file".into(),
         ));
     }
-    if manifest.plugin.protocol >> 16 != flow_plugin_sdk::PROTOCOL_VERSION >> 16 {
+    if manifest.plugin.protocol >> 16 != flow_custom_node_sdk::PROTOCOL_VERSION >> 16 {
         return Err(BundleError::Invalid("protocol major mismatch".into()));
     }
     if manifest.plugin.node_types.iter().any(|name| {

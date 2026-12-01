@@ -36,6 +36,7 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
     "FLOW_LLM_PLUGIN_BIN",
     // 插件 manifest 发现目录覆盖（缺省 <flow_home>/plugins）
     "FLOW_PLUGINS_DIR",
+    "FLOW_CUSTOM_NODES_DIR",
 ];
 
 #[cfg(windows)]
@@ -54,6 +55,7 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
     "FLOW_AGENT_PLUGIN_BIN",
     "FLOW_LLM_PLUGIN_BIN",
     "FLOW_PLUGINS_DIR",
+    "FLOW_CUSTOM_NODES_DIR",
 ];
 
 /// 把白名单环境应用到执行器命令。

@@ -4,7 +4,7 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 cargo build --locked -p flow-rpc --bin flow-journal-server \
-  -p flow-plugin-runtime --bin flow-executor \
-  -p flow-harness-plugin --bin flow-agent-plugin \
-  -p flow-llm-plugin --bin flow-llm-plugin "$@"
+  -p flow-node-runtime --bin flow-executor \
+  -p flow-harness-node --bin flow-harness-node \
+  -p flow-llm-node --bin flow-llm-node "$@"
 echo "Server and execution plugins ready in target/debug (or the selected Cargo profile)."

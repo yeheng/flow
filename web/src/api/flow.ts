@@ -43,7 +43,7 @@ export async function listNodeTypes(): Promise<NodeTypeDesc[]> {
 
 /** plugins.list：已部署插件（manifest 发现；id/版本/节点类型/配置面/投影） */
 export async function listPlugins(): Promise<PluginInfo[]> {
-  const r = await client.call<{ plugins: PluginInfo[] }>("plugins.list", {});
+  const r = await client.call<{ plugins: PluginInfo[] }>("custom_nodes.list", {});
   return r.plugins;
 }
 
@@ -57,15 +57,15 @@ export interface PluginMutationResult {
   trash?: string | null;
 }
 export function installPlugin(source: string, replace: boolean, requestId: string): Promise<PluginMutationResult> {
-  return client.call("plugins.install", { source, replace, request_id: requestId });
+  return client.call("custom_nodes.install", { source, replace, request_id: requestId });
 }
 export function uninstallPlugin(pluginId: string, stopFirst: boolean, requestId: string): Promise<PluginMutationResult> {
-  return client.call("plugins.uninstall", { plugin_id: pluginId, stop_first: stopFirst, request_id: requestId });
+  return client.call("custom_nodes.uninstall", { plugin_id: pluginId, stop_first: stopFirst, request_id: requestId });
 }
 
 /** plugins.recheck：插件升级后按当前 manifest 重校验全部已发布定义 */
 export async function recheckPlugins(): Promise<PluginViolation[]> {
-  const r = await client.call<{ violations: PluginViolation[] }>("plugins.recheck", {});
+  const r = await client.call<{ violations: PluginViolation[] }>("custom_nodes.recheck", {});
   return r.violations;
 }
 
@@ -251,10 +251,27 @@ export async function runStats(workflowId?: string): Promise<RunStats> {
   return client.call<RunStats>("run.stats", params);
 }
 
-export async function getRun(
-  runId: string,
-): Promise<{ run: RunRecord; live: boolean; environment?: { id: string; revision: number } }> {
+export interface WorkflowAgentRun {
+  state: "waiting_for_matching_agent" | "assigned" | "awaiting_authorization" | "received" | "execution_unknown" | "finished";
+  agent_id?: string;
+  agent_online?: boolean;
+  last_seen_ms?: number | null;
+}
+
+export async function getRun(runId: string): Promise<{
+  run: RunRecord;
+  live: boolean;
+  environment?: { id: string; revision: number };
+  workflow_agent?: WorkflowAgentRun;
+}> {
   return client.call("run.get.view", { run_id: runId });
+}
+
+export async function agentRunFacts(runId: string, after: Record<string, unknown> | null) {
+  const result = await client.call<{ events: RunEvent[]; next_cursor: Record<string, unknown> | null }>(
+    "run.agent_facts", { run_id: runId, after },
+  );
+  return { events: result.events, nextCursor: result.next_cursor };
 }
 
 /** 原始 run 快照（StoredValue 信封，不物化）：物化视图超 8MB 预算时的降级读面 */

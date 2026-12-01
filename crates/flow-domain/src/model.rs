@@ -589,6 +589,9 @@ pub struct DefinitionData {
         skip_serializing_if = "is_legacy_semantics"
     )]
     pub semantics: u32,
+    /// Select a registered agent for the entire run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<AgentSelection>,
     /// 工作流层能力上限（09 §3.4）。缺省 = legacy（不等于 Inherit 或 Auto）：
     /// 含副作用节点的 legacy 定义不能启动新 run，必须由 admin 显式迁移。
     /// 闭集解析在 flow-dto（未知版本/字段/动作一律拒绝）。
@@ -605,6 +608,13 @@ pub struct DefinitionData {
     /// 边列表。
     #[serde(default)]
     pub edges: Vec<Edge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSelection {
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// 缺省语义版本 = 1（历史定义的解释方式）。
@@ -823,6 +833,23 @@ impl Definition {
         &self,
         dynamic_types: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<(), String> {
+        if let Some(selection) = &self.runs_on {
+            if self.semantics != 2 {
+                return Err("runs_on requires workflow semantics 2".into());
+            }
+            let mut unique = std::collections::BTreeSet::new();
+            if selection.tags.len() > 128 || selection.tags.iter().any(|tag| {
+                tag.len() > 256 || !tag.split_once(':').is_some_and(|(key, value)| {
+                    [key, value].iter().all(|part| {
+                        !part.is_empty() && part.len() <= 128
+                            && part.as_bytes()[0].is_ascii_alphanumeric()
+                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+                    })
+                }) || !unique.insert(tag)
+            }) {
+                return Err("runs_on.tags must contain unique capability tags".into());
+            }
+        }
         let is_dynamic = |name: &str| {
             dynamic_types.is_some_and(|set| set.contains(name)) && NodeType::parse(name).is_none()
         };

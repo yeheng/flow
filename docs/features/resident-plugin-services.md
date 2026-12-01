@@ -23,7 +23,7 @@ service-only 插件可不声明节点类型和 methods.invoke；兼具节点能�
 插件安装目录仍是 Flow 主目录的 plugins/<plugin-id>。可运行样例在 `examples/resident-echo/`，执行文件由以下命令生成：
 
 ```sh
-cargo build --offline -p flow-plugin-sdk --example resident_echo
+cargo build --offline -p flow-custom-node-sdk --example resident_echo
 ```
 
 将样例的 plugin.toml、web-ui/ 和构建产物（放到 bin/resident_echo）放入插件目录。示例通过真实 IPC 处理多个请求并产生 echo.received 事件。
@@ -127,8 +127,8 @@ window.addEventListener("message", event => {
 ## 验证
 
 ```sh
-cargo test --offline -p flow-backend -p flow-config -p flow-plugin-sdk -p flow-rpc --lib
-cargo build --offline -p flow-plugin-sdk --example resident_echo
+cargo test --offline -p flow-backend -p flow-config -p flow-custom-node-sdk -p flow-rpc --lib
+cargo build --offline -p flow-custom-node-sdk --example resident_echo
 cargo run --offline -p flow-backend --example resident_smoke -- target/debug/examples/resident_echo
 npm --prefix web run test
 npm --prefix web run typecheck

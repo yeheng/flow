@@ -139,6 +139,9 @@ impl JournalView<'_> {
 pub struct JournalBackend {
     /// 权威写者。本模块以外通过 [`Self::journal`] 读取身份和统计。
     journal: Journal,
+    workflow_dispatcher: tokio::sync::OnceCell<crate::dispatcher_manager::DispatcherManager>,
+    pub(crate) workflow_assignment: tokio::sync::Mutex<()>,
+    pub(crate) workflow_agent: std::sync::OnceLock<crate::workflow_run::AgentRunGate>,
     pub service_ui: tokio::sync::Mutex<std::collections::BTreeMap<String, (String, String)>>,
     pub(crate) services: tokio::sync::Mutex<
         std::collections::BTreeMap<String, Arc<crate::resident_service::ResidentService>>,
@@ -213,6 +216,14 @@ pub const APPROVAL_TTL_DEFAULT_MS: u64 = 24 * 60 * 60 * 1000;
 const APPROVAL_TTL_RANGE_MS: (u64, u64) = (60 * 1000, 7 * 24 * 60 * 60 * 1000);
 
 impl JournalBackend {
+    pub async fn workflow_dispatcher(
+        &self,
+    ) -> std::result::Result<&crate::dispatcher_manager::DispatcherManager, crate::dispatcher_manager::DispatchError> {
+        self.workflow_dispatcher
+            .get_or_try_init(|| crate::dispatcher_manager::DispatcherManager::open(self.journal.root()))
+            .await
+    }
+
     pub fn journal(&self) -> JournalView<'_> {
         JournalView {
             journal: &self.journal,
@@ -429,6 +440,9 @@ impl JournalBackend {
             )
             .ok(),
             journal,
+            workflow_dispatcher: tokio::sync::OnceCell::new(),
+            workflow_assignment: tokio::sync::Mutex::new(()),
+            workflow_agent: std::sync::OnceLock::new(),
             store,
             execution: Mutex::new(None),
             execution_peak: AtomicUsize::new(0),

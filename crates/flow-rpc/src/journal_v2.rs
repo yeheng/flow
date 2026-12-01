@@ -63,8 +63,9 @@ fn resolve_caller(ctx: &Context, method: &str, supplied: &str) -> Result<Caller,
         // 权限管理（grant/keys）admin。
         let required: &'static str = match method {
             "run.approve" | "run.deny" => "approve",
-            "permissions.grant" | "plugins.install" | "plugins.uninstall"
-            | "plugins.deployment" => "admin",
+            "permissions.grant" | "custom_nodes.install" | "custom_nodes.uninstall"
+            | "custom_nodes.deployment" => "admin",
+            m if m.starts_with("agents.") => "admin",
             "run.subscribe" => "read",
             m if flow_rpc_contract::is_read_method(m) => "read",
             _ => "write",
@@ -449,6 +450,9 @@ pub fn module_product_with_keys(
         module.register_async_method(method.as_str(), move |params, ctx, _| async move {
             dispatch_call(&ctx, method, params).await
         })?;
+        if let Some(legacy_name) = method.legacy_name() {
+            module.register_alias(legacy_name, method.as_str())?;
+        }
     }
     // 订阅是唯一的有状态长连接路径：单独注册（jsonrpsee 的订阅 API 与
     // 普通方法不同），但鉴权口径与普通方法完全一致。
@@ -584,6 +588,18 @@ async fn dispatch_admitted(
 ) -> Result<Value, ErrorObjectOwned> {
     let b = &ctx.backend;
     let receipt = match method {
+        Method::RunAgentFacts => {
+            let run = text(&p, "run_id")?;
+            let position = &p["after"];
+            let lsn = position["lsn"].as_i64().unwrap_or(1).max(1);
+            let index = position["event_index"].as_i64().unwrap_or(0).max(0);
+            let manager = b.workflow_dispatcher().await.map_err(|_| invalid("workflow dispatcher unavailable"))?;
+            return manager.run_facts(run, lsn, index).await.map_err(|_| invalid("workflow agent facts unavailable"));
+        }
+        Method::AgentsList | Method::AgentsInvite | Method::AgentsConfigure
+        | Method::AgentsDrain | Method::AgentsResume | Method::AgentsRemove
+        | Method::AgentsRotate | Method::AgentsOffline | Method::AgentsPermission | Method::AgentsOperations
+        | Method::AgentsDecideOperation => return crate::workflow_agents::admin(b, method, p).await,
         // ---- 观测 / 读面（直接返回，不走回执解包） ----
         Method::RunObservationsPage => return observations_page(b, &p).await,
         Method::CommandStatus => {
@@ -1319,14 +1335,18 @@ async fn run_get_view(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObjec
         .map_err(view_failure)?;
     let live = flow_backend::journal_views::is_live(b, run_id).await;
     let plugin_projections = flow_backend::journal_views::run_plugin_projections(b, run_id).await;
-    let environment = b
+    let snapshot = b
         .run_snapshot(run_id)
         .await
-        .map_err(failure)?
-        .and_then(|r| r.execution.and_then(|s| s.environment));
-    Ok(
-        json!({"run": run, "live": live, "plugin_projections": plugin_projections, "environment": environment}),
-    )
+        .map_err(failure)?;
+    let execution = snapshot.and_then(|run| run.execution);
+    let mut result = json!({"run": run, "live": live, "plugin_projections": plugin_projections,
+        "environment": execution.as_ref().and_then(|snapshot| snapshot.environment.as_ref())});
+    if execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some()) {
+        let manager = b.workflow_dispatcher().await.map_err(|_| invalid("workflow dispatcher unavailable"))?;
+        result["workflow_agent"] = manager.run_status(run_id).await.map_err(|_| invalid("workflow agent status unavailable"))?;
+    }
+    Ok(result)
 }
 
 /// 产品面：run 清单（status/source 过滤 + 分页）。

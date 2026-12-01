@@ -253,7 +253,8 @@ pub async fn serve_journal_product(
         let rpc_server = journal_v2::bind_product_server(config.journal.addr.parse()?).await?;
         let bound_rpc = rpc_server.local_addr()?;
         let router = journal_download::router(backend.clone(), token.clone())?
-            .merge(journal_triggers::router(backend.clone(), token.clone()));
+            .merge(journal_triggers::router(backend.clone(), token.clone()))
+            .merge(workflow_agents::router(backend.clone()));
         let (state, _secrets) = AppState::for_production(
             backend.clone(),
             config_state,
@@ -453,3 +454,4 @@ mod tests {
         );
     }
 }
+mod workflow_agents;

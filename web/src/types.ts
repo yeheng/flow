@@ -23,6 +23,7 @@ export interface DefinitionEdge {
 }
 
 export interface Definition {
+  runs_on?: { tags: string[] };
   semantics?: number;
   input_schema?: unknown;
   output_schema?: unknown;

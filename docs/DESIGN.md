@@ -1,6 +1,6 @@
 # flow 工作流引擎设计文档（索引）
 
-> 状态：**当前工作区代码的实际语义**（2026-11 复校：crate 结构对齐 flow-store 并入 flow-journal、flow-executor 并入 flow-plugin-runtime 之后的现状）。本文件是设计文档的**索引与总纲**，
+> 状态：**当前工作区代码的实际语义**（2026-11 复校：crate 结构对齐 flow-store 并入 flow-journal、flow-executor 并入 flow-node-runtime 之后的现状）。本文件是设计文档的**索引与总纲**，
 > 详细设计按章节拆分在 [`design/`](design/) 下；各分篇保留原 § 编号，跨篇引用按
 > 「文档地图」的覆盖章节回查即可。本套文档不保留历史设计记录；被删除的 v1
 > （SQLite/Postgres 双后端、Driver/Engine/fold 事件面、`run_tail`、NodeSlot 状态机）
@@ -73,7 +73,7 @@
 
 | 想改的东西 | 该读代码 | 背景章节 |
 | --- | --- | --- |
-| 加一种节点类型 | `flow-domain/src/model.rs` 的 `NODE_TYPE_TABLE` + `descriptor`、`flow-rpc/src/node_types.rs` 的展示信息与 `flow-plugin-runtime/src/task.rs` 的执行分支 | [05](design/05-definitions-and-semantics.md) |
+| 加一种节点类型 | `flow-domain/src/model.rs` 的 `NODE_TYPE_TABLE` + `descriptor`、`flow-rpc/src/node_types.rs` 的展示信息与 `flow-node-runtime/src/task.rs` 的执行分支 | [05](design/05-definitions-and-semantics.md) |
 | 改 run 状态语义 | `flow-domain/src/journal_state.rs` 的 `State::apply` | [02](design/02-data-model.md) |
 | 改调度/汇合规则 | `flow-backend/src/journal_driver.rs` 的 `incoming_gate` + `advance_run` | [03](design/03-single-node-execution.md) |
 | 改写盘行为/组提交 | `flow-journal/src/writer.rs` | [02](design/02-data-model.md) |

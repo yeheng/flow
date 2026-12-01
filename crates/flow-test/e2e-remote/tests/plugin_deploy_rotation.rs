@@ -14,11 +14,11 @@ const TOKEN: &str = "test-token-for-plugin-deployment-rpc";
 fn model_bundle(root: &Path, version: &str) {
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::copy(
-        io::workspace_bin("flow-llm-plugin"),
-        root.join("bin/flow-llm-plugin"),
+        io::workspace_bin("flow-llm-node"),
+        root.join("bin/flow-llm-node"),
     )
     .unwrap();
-    let manifest = include_str!("../../../../plugins/llm/plugin/plugin.toml")
+    let manifest = include_str!("../../../../custom-nodes/llm/node/custom-node.toml")
         .replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
     fs::write(root.join("plugin.toml"), manifest).unwrap();
 }

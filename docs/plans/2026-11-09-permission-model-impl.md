@@ -5,8 +5,8 @@
 ## Context
 09 设计要把「谁允许谁做什么」从散落、隐式、事后补问的状态，收敛为「能力上限 + 审批」分离的模型。现状问题：
 - G3 `handle_request_operation`（`crates/flow-backend/src/execution/dispatch.rs:1360`）对副作用自动授权。
-- harness 插件把 `Mode::FullAuto` 写死（`plugins/harness/plugin/src/main.rs:200`）。
-- `plugin_node`（`crates/flow-plugin-runtime/src/task.rs:1694`）不经任何授权。
+- harness 插件把 `Mode::FullAuto` 写死（`custom-nodes/harness/node/src/main.rs:200`）。
+- `plugin_node`（`crates/flow-node-runtime/src/task.rs:1694`）不经任何授权。
 - 鉴权只有一个 token，通过即全通（`crates/flow-rpc/src/journal_v2.rs:394`）。
 - 审计没有 actor 和裁决记录，也没有哈希链。
 

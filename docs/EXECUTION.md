@@ -13,7 +13,7 @@
 - 时间、随机种子、子流程定义和执行兼容版本记入运行快照，子 run 继承。v2 的 `Date.now()`、无参数 Date、Math.random 使用该上下文；本地日期读写转 UTC，字符串日期要求 ISO 日期或显式时区。重试和 regression 使用相同上下文。
 - 活跃 v2 run 的运行时身份不匹配时拒绝启动执行，不把它改成业务失败。历史仍可离线读取；升级前应完成这些运行，或使用匹配的版本继续。
 - `flow_dispatcher::execution_protocol::contract::RUNTIME_ID` 是显式执行兼容版本 `RUNTIME_VERSION`（当前 `flow-execution-v1`）的稳定摘要，不随注释、测试或无关依赖变化。修改节点语义、执行快照解释、表达式/依赖行为或执行协议且无法保证兼容时必须更新 Dispatcher 执行契约中的兼容版本和对应摘要；发布前运行工作区和远程执行回归。
-- Worker 构建指纹（由 `flow-plugin-runtime/build.rs` 生成） 单独记录源码与锁定依赖的构建指纹，写入执行器审计的 `engine_build`，用于溯源，不用于恢复门禁。历史使用构建哈希的运行仍只允许匹配的旧执行器处理；本次没有将其自动认定为兼容新版本。
+- Worker 构建指纹（由 `flow-node-runtime/build.rs` 生成） 单独记录源码与锁定依赖的构建指纹，写入执行器审计的 `engine_build`，用于溯源，不用于恢复门禁。历史使用构建哈希的运行仍只允许匹配的旧执行器处理；本次没有将其自动认定为兼容新版本。
 
 
 保存与导入使用相同的定义准备规则。与最新版本相同的定义复用原版本及值引用，包括不同请求身份的并发保存；新请求仍取得自己的幂等回执。`workflow.import` 按名称匹配时，只更新唯一的未删除对象；多个匹配返回冲突（`-32012`），不发布定义值或修改任何工作流。
@@ -47,7 +47,7 @@
 
 受管理 harness 在超时、取消及正常结束时回收后代进程；执行器退出时，父进程还会回收其会话内的 harness 进程组。Unix 使用执行器会话和 harness 进程组，Windows 使用启动前绑定的 Job Object。主动脱离会话/作业的 daemon、跨主进程与执行器同时强杀的系统故障，仍需部署级进程容器或服务管理器约束；这不改变未知外部结果必须裁决的合同。
 
-`harness` 节点有两种模式（`mode` 参数，缺省 `command`）。`command` 运行用户自备的外部 agent CLI。`agent` 由 executor spawn 独立插件进程 `flow-agent-plugin`（`plugins/harness/` 独立 workspace，见 `plugins/harness/VENDOR.md`）：typed 配置与 API key 经 proc-ipc 字节通道 + plugin-proto JSON-RPC 传入（key 不过环境变量/stdin），进度以元信息通知回流（隐私边界：正文/参数/prompt 不过线），插件与执行器同进程组，会话击杀连带回收。方法层契约见 `plugins/harness/README.md`。
+`harness` 节点有两种模式（`mode` 参数，缺省 `command`）。`command` 运行用户自备的外部 agent CLI。`agent` 由 executor spawn 独立插件进程 `flow-harness-node`（`custom-nodes/harness/` 独立 workspace，见 `custom-nodes/harness/VENDOR.md`）：typed 配置与 API key 经 proc-ipc 字节通道 + plugin-proto JSON-RPC 传入（key 不过环境变量/stdin），进度以元信息通知回流（隐私边界：正文/参数/prompt 不过线），插件与执行器同进程组，会话击杀连带回收。方法层契约见 `custom-nodes/harness/README.md`。
 
 agent 从取得授权许可开始使用一个生命周期截止时间，覆盖临时目录准备、host 初始化、模型/工具回合、session 清理和 outcome 落账。取消或超时后停止等待，保留已有授权与结果证据；没有完整 outcome 的操作进入 Uncertain，不自动重放工具副作用。独立系统线程在截止时间或取消后给予 5 秒宽限（检查粒度 250ms），到期强制退出 executor，避免同步 host 代码阻塞 Tokio 时继续靠心跳占槽。
 

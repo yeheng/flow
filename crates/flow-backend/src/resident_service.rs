@@ -1,14 +1,14 @@
 //! Host-owned resident session. Calls are transient, bounded, and never retried implicitly.
 use crate::journal::{JournalBackend, JournalError};
 use flow_journal::Error as FactsError;
-use flow_plugin_sdk::protocol::{
+use flow_custom_node_sdk::protocol::{
     envelope::{read_frame, write_frame},
     handshake::{
         check_version, initialize_request, verify_session_token, Capability, InitializeParams,
         InitializeResult,
     },
 };
-use flow_plugin_sdk::{Id, Message, Request, Session, SpawnConfig};
+use flow_custom_node_sdk::{Id, Message, Request, Session, SpawnConfig};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,12 +35,12 @@ impl Drop for PendingGuard {
 }
 
 fn host_error(id: Id, message: &str) -> Message {
-    Message::Response(flow_plugin_sdk::Response {
+    Message::Response(flow_custom_node_sdk::Response {
         jsonrpc: "2.0",
         id,
         result: None,
-        error: Some(flow_plugin_sdk::Error::new(
-            flow_plugin_sdk::ErrorCode::Application(-32001),
+        error: Some(flow_custom_node_sdk::Error::new(
+            flow_custom_node_sdk::ErrorCode::Application(-32001),
             message,
         )),
     })
@@ -167,7 +167,7 @@ async fn serve<S>(
                             Ok(value)
                         });
                         match result {
-                            Ok(value) => Message::Response(flow_plugin_sdk::Response {
+                            Ok(value) => Message::Response(flow_custom_node_sdk::Response {
                                 jsonrpc: "2.0",
                                 id: request.id,
                                 result: Some(value),
@@ -181,7 +181,7 @@ async fn serve<S>(
         }
     };
     tokio::select! {
-        _ = flow_plugin_sdk::duplex::pump(stream, outgoing, incoming) => {}
+        _ = flow_custom_node_sdk::duplex::pump(stream, outgoing, incoming) => {}
         _ = dispatch => {}
         _ = stop.cancelled() => {}
     }
@@ -225,7 +225,7 @@ impl ResidentService {
         drop(lease);
         let handshake = async {
             let params = InitializeParams {
-                protocol_version: flow_plugin_sdk::PROTOCOL_VERSION,
+                protocol_version: flow_custom_node_sdk::PROTOCOL_VERSION,
                 capabilities: vec![Capability::InteractionEventsV1],
                 client_info: json!({"name":"flow-resident-service","interaction_protocol":1}),
             };
@@ -233,8 +233,8 @@ impl ResidentService {
                 Message::Request(initialize_request(Id::String("initialize".into()), &params));
             write_frame(
                 session.channel_mut(),
-                &flow_plugin_sdk::Frame {
-                    kind: flow_plugin_sdk::FrameKind::Rpc,
+                &flow_custom_node_sdk::Frame {
+                    kind: flow_custom_node_sdk::FrameKind::Rpc,
                     payload: request.to_vec().unwrap(),
                 },
             )
@@ -323,7 +323,7 @@ impl ResidentService {
         #[cfg(not(unix))]
         {
             config.challenge =
-                Some(flow_plugin_sdk::Challenge::generate().map_err(|e| e.to_string())?);
+                Some(flow_custom_node_sdk::Challenge::generate().map_err(|e| e.to_string())?);
         }
         Ok(config)
     }
@@ -384,7 +384,7 @@ impl ResidentService {
     }
     pub fn notify_ready(&self) -> Result<(), String> {
         self.sender
-            .try_send(Message::Notification(flow_plugin_sdk::Notification {
+            .try_send(Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "flow/ready".into(),
                 params: Some(json!({"instance":self.instance})),
@@ -483,7 +483,7 @@ impl ResidentService {
                     Ok(page) => page,
                     Err(error) => {
                         let _ =
-                            sender.try_send(Message::Notification(flow_plugin_sdk::Notification {
+                            sender.try_send(Message::Notification(flow_custom_node_sdk::Notification {
                                 jsonrpc: "2.0",
                                 method: "flow/stream_closed".into(),
                                 params: Some(json!({"subscription":subscription,"error":error})),
@@ -492,14 +492,14 @@ impl ResidentService {
                     }
                 };
                 for event in page["events"].as_array().into_iter().flatten() {
-                    let message = Message::Notification(flow_plugin_sdk::Notification {
+                    let message = Message::Notification(flow_custom_node_sdk::Notification {
                         jsonrpc: "2.0",
                         method: "flow/event".into(),
                         params: Some(json!({"subscription":subscription,"event":event})),
                     });
                     if sender.try_send(message).is_err() {
                         let _ =
-                            sender.try_send(Message::Notification(flow_plugin_sdk::Notification {
+                            sender.try_send(Message::Notification(flow_custom_node_sdk::Notification {
                                 jsonrpc: "2.0",
                                 method: "flow/stream_closed".into(),
                                 params: Some(json!({"subscription": subscription, "error": "event queue full"})),
@@ -524,7 +524,7 @@ impl ResidentService {
                 }
                 tokio::select! {_=stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(100))=>{}}
             }
-            let _ = sender.try_send(Message::Notification(flow_plugin_sdk::Notification {
+            let _ = sender.try_send(Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "flow/stream_closed".into(),
                 params: Some(json!({"subscription":subscription,"reason":"stream_ended"})),
@@ -814,8 +814,8 @@ fn read_document(source: &std::path::Path, path: &std::path::Path) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_plugin_sdk::protocol::envelope::{read_frame, write_frame};
-    use flow_plugin_sdk::{Frame, FrameKind};
+    use flow_custom_node_sdk::protocol::envelope::{read_frame, write_frame};
+    use flow_custom_node_sdk::{Frame, FrameKind};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn fixture(events: u64, sender: mpsc::Sender<Message>) -> Arc<ResidentService> {
@@ -888,7 +888,7 @@ mod tests {
     async fn full_event_queue_ends_the_subscription_only() {
         let (sender, mut outgoing) = mpsc::channel(1);
         sender
-            .try_send(Message::Notification(flow_plugin_sdk::Notification {
+            .try_send(Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "filled".into(),
                 params: None,
@@ -1096,17 +1096,17 @@ mod tests {
             }
         });
         for note in [
-            Message::Notification(flow_plugin_sdk::Notification {
+            Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "x".repeat(200),
                 params: Some(json!({})),
             }),
-            Message::Notification(flow_plugin_sdk::Notification {
+            Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "echo.received".into(),
                 params: Some(json!("x".repeat(70_000))),
             }),
-            Message::Notification(flow_plugin_sdk::Notification {
+            Message::Notification(flow_custom_node_sdk::Notification {
                 jsonrpc: "2.0",
                 method: "echo.received".into(),
                 params: Some(json!({"ok": true})),

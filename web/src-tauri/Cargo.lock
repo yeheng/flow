@@ -1337,22 +1337,23 @@ dependencies = [
  "cron-parser",
  "flow-application",
  "flow-config",
+ "flow-custom-node-catalog",
+ "flow-custom-node-sdk",
  "flow-dispatcher",
  "flow-domain",
  "flow-dto",
  "flow-engine",
  "flow-facts",
  "flow-journal",
- "flow-plugin-catalog",
- "flow-plugin-sdk",
  "flow-policy",
  "fs2",
  "futures",
+ "getrandom 0.4.3",
  "hex",
- "libc",
  "postcard",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -1384,6 +1385,32 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "flow-custom-node-catalog"
+version = "0.1.0"
+dependencies = [
+ "flow-config",
+ "flow-custom-node-sdk",
+ "flow-domain",
+ "hex",
+ "serde_json",
+ "sha2 0.11.0",
+]
+
+[[package]]
+name = "flow-custom-node-sdk"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "interprocess",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1499,32 +1526,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-plugin-catalog"
-version = "0.1.0"
-dependencies = [
- "flow-config",
- "flow-domain",
- "flow-plugin-sdk",
- "hex",
- "serde_json",
- "sha2 0.11.0",
-]
-
-[[package]]
-name = "flow-plugin-sdk"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "hex",
- "interprocess",
- "libc",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "flow-policy"
 version = "0.1.0"
 dependencies = [
@@ -1542,6 +1543,7 @@ dependencies = [
  "cron-parser",
  "flow-backend",
  "flow-config",
+ "flow-dispatcher",
  "flow-domain",
  "flow-dto",
  "flow-facts",

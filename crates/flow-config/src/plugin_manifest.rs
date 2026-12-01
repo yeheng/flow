@@ -13,6 +13,17 @@
 //! 宿主解析器主版本。
 
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Resolve the manifest without rewriting its original bytes.
+pub fn manifest_path(directory: &Path) -> PathBuf {
+    let current = directory.join("custom-node.toml");
+    if current.exists() {
+        current
+    } else {
+        directory.join("plugin.toml")
+    }
+}
 
 /// manifest 解析错误：消息自带定位（哪个字段、为什么），宿主原样进日志。
 #[derive(Debug, thiserror::Error)]
@@ -457,7 +468,7 @@ fn is_node_type_name(name: &str) -> bool {
 struct RawManifest {
     #[serde(default)]
     service: Option<ServiceDecl>,
-    #[serde(default)]
+    #[serde(default, alias = "custom_node")]
     plugin: Option<RawPluginSection>,
     #[serde(default, rename = "config")]
     config: Option<RawConfigSection>,
@@ -915,7 +926,7 @@ mod tests {
 id = "harness-agent"
 name = "Harness Agent"
 version = "0.1.0"
-entry = "bin/flow-agent-plugin"
+entry = "bin/flow-harness-node"
 protocol = 2
 node_types = ["harness"]
 

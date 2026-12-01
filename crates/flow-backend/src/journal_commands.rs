@@ -633,6 +633,7 @@ impl JournalBackend {
         request_id: &str,
     ) -> Result<CommandReceipt> {
         flow_domain::journal_state::validate_adjudication(decision, reason)?;
+        let scope = format!("run.adjudicate:{run_id}");
         let request = json!({"run_id":run_id,"node_id":node_id,"operation_id":operation_id,"reason":reason,"output":output,"decision":decision});
         if let Some(receipt) = deduped(
             self,
@@ -642,6 +643,14 @@ impl JournalBackend {
         )
         .await?
         {
+            return Ok(receipt);
+        }
+        if let Some(receipt) = self.queue_agent_command(
+            run_id, Some(request_id), &scope, &request, crate::workflow_run::AgentRunCommand::Adjudicate {
+                node_id: node_id.into(), operation_id: operation_id.into(), reason: reason.into(),
+                output: output.clone(), decision: decision.into(),
+            },
+        ).await? {
             return Ok(receipt);
         }
         let validate = |state: &State| {
@@ -1119,6 +1128,9 @@ impl JournalBackend {
         let _plugin_catalog = self.plugin_catalog.read().await;
         let (selected, frozen_definition, mut execution, plugin_types) =
             self.freeze_execution(workflow_id, version).await?;
+        if regression.is_some() && execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some()) {
+            return Err(invalid("recorded regression requires local or legacy remote execution").into());
+        }
         if let Some(environment_id) = environment_id.filter(|id| *id != "default") {
             let store = self
                 .environments
@@ -1368,11 +1380,19 @@ impl JournalBackend {
         run_id: &str,
         request_id: Option<&str>,
     ) -> Result<CommandReceipt> {
+        let _assignment = self.workflow_assignment.lock().await;
+        let scope = format!("run.cancel:{run_id}");
+        let request = json!({"run_id":run_id});
+        if let Some(receipt) = self.queue_agent_command(
+            run_id, request_id, &scope, &request, crate::workflow_run::AgentRunCommand::Cancel,
+        ).await? {
+            return Ok(receipt);
+        }
         self.command_for_run(
             run_id,
-            &format!("run.cancel:{run_id}"),
+            &scope,
             request_id,
-            &json!({"run_id":run_id}),
+            &request,
             |state| {
                 let run = state
                     .runs
@@ -1471,11 +1491,21 @@ impl JournalBackend {
             Ok(())
         };
         let invocation = matches!(source, SignalSource::Invocation);
+        let _assignment = self.workflow_assignment.lock().await;
         let scope = format!("run.signal:{run_id}");
         if !invocation {
             if let Some(receipt) = deduped(self, &scope, request_id, &request).await? {
                 return Ok(receipt);
             }
+        }
+        if let Some(receipt) = self.queue_agent_command(
+            run_id, request_id, &scope, &request, crate::workflow_run::AgentRunCommand::Signal {
+                node_id: node_id.into(), payload: payload.clone(),
+                expected_dispatch: expected_dispatch.map(str::to_owned),
+                invocation,
+            },
+        ).await? {
+            return Ok(receipt);
         }
         let snapshot = self
             .run_snapshot(run_id)

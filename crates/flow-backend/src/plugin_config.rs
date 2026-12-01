@@ -18,7 +18,7 @@ use flow_config::HarnessAgentConfig;
 use serde_json::{json, Value};
 
 /// 随包内置的 harness-agent manifest 副本（编译期嵌入；显式部署可覆盖）。
-const EMBEDDED_HARNESS_MANIFEST: &str = include_str!("../../../plugins/harness/plugin/plugin.toml");
+const EMBEDDED_HARNESS_MANIFEST: &str = include_str!("../../../custom-nodes/harness/node/custom-node.toml");
 
 /// 已安装插件的运行时形态：resolved 配置 + 快照冻结用的声明元数据。
 #[derive(Debug, Clone, PartialEq)]
@@ -55,7 +55,7 @@ pub fn harness_agent_identity(
             .or_else(|| {
                 std::env::current_exe()
                     .ok()
-                    .and_then(|exe| exe.parent().map(|dir| dir.join("flow-agent-plugin")))
+                    .and_then(|exe| exe.parent().map(|dir| dir.join("flow-harness-node")))
             });
         let bytes = entry.and_then(|path| std::fs::read(path).ok());
         bytes.map(|bytes| crate::plugin_registry::content_hash(text.as_bytes(), &bytes))
@@ -74,7 +74,7 @@ pub fn harness_agent_manifest() -> Result<PluginManifest, String> {
 /// 从指定 plugins 根发现 harness-agent manifest（测试注入目录用，
 /// 不碰全局环境变量——并行测试与全局 env 是经典赛跑）。
 fn manifest_from(base: Option<&std::path::Path>) -> Option<Result<PluginManifest, String>> {
-    let path = base?.join("harness-agent").join("plugin.toml");
+    let path = flow_config::plugin_manifest::manifest_path(&base?.join("harness-agent"));
     if !path.is_file() {
         return None;
     }

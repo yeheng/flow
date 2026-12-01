@@ -16,8 +16,8 @@
 
 - `crates/flow-config/src/plugin_manifest.rs`：`UiSection` / `UiProjection` 仅含 palette、params_forms、run_view，投影随运行冻结。
 - `web/src/components/RunMonitor.vue`：activity/timeline/logs tab 由宿主静态定义。
-- `crates/flow-plugin-runtime/src/plugin_session.rs`：每个派发会话执行一次 invoke；单读取循环等待固定 ID 的主响应，转发通知、处理反向请求，其他响应忽略。不能直接追加并发 UI RPC。
-- `crates/flow-plugin-runtime/src/plugin_registry.rs`：内容哈希覆盖 manifest 和插件执行文件，尚未覆盖 Web 资源。
+- `crates/flow-node-runtime/src/plugin_session.rs`：每个派发会话执行一次 invoke；单读取循环等待固定 ID 的主响应，转发通知、处理反向请求，其他响应忽略。不能直接追加并发 UI RPC。
+- `crates/flow-node-runtime/src/plugin_registry.rs`：内容哈希覆盖 manifest 和插件执行文件，尚未覆盖 Web 资源。
 - `web/src-tauri/tauri.conf.json`：有宿主 CSP；插件 frame 的隔离和资源加载需在 Web 与桌面端分别验证。
 
 ## 3. 模型与所有权

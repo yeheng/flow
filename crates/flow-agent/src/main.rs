@@ -61,6 +61,15 @@ struct Agent {
     /// WSS 共享令牌（与 agent_id 一起做显式认证映射）。
     #[arg(long, env = "FLOW_AGENT_TOKEN")]
     token: Option<String>,
+    /// HTTPS URL of the master for complete workflow execution.
+    #[arg(long, env = "FLOW_AGENT_MASTER_URL")]
+    master_url: Option<String>,
+    /// One-time enrollment token issued by the master.
+    #[arg(long, env = "FLOW_AGENT_ENROLLMENT_TOKEN", hide_env_values = true)]
+    enrollment_token: Option<String>,
+    /// Local identity and execution state for complete workflow execution.
+    #[arg(long, env = "FLOW_AGENT_STATE_DIR")]
+    state_dir: Option<PathBuf>,
 }
 
 /// 进程入口：解析参数 → 加载配置 → 启动 agent。
@@ -97,10 +106,17 @@ fn main() -> std::process::ExitCode {
         slots,
         wss_url,
         token,
+        master_url,
+        enrollment_token,
+        state_dir,
         ..
     } = agent;
     // data_addr 已废弃（v4 单条 TLS 上联）：仅为存量启动参数兼容保留，忽略。
     let _ = data_addr;
+    if let Some(master_url) = master_url {
+        let code = workflow_agent_main(loaded.config, master_url, agent_id, enrollment_token, state_dir, executor_bin, slots);
+        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
+    }
     let code = agent_main(
         loaded.config,
         control_addr,
@@ -261,4 +277,49 @@ fn agent_main(
 fn fail(err: &dyn std::fmt::Display) -> i32 {
     eprintln!("error: {err}");
     1
+}
+
+#[cfg(feature = "workflow")]
+fn workflow_agent_main(
+    config: Config,
+    master_url: String,
+    id: Option<String>,
+    enrollment_token: Option<String>,
+    state_dir: Option<PathBuf>,
+    executor: Option<String>,
+    slots: Option<u32>,
+) -> i32 {
+    let Some(agent_id) = id.or(config.agent.agent_id) else {
+        return fail(&"workflow execution requires an agent ID");
+    };
+    let Some(state_dir) = state_dir.or_else(|| flow_config::flow_home().map(|home| home.join("workflow-agent"))) else {
+        return fail(&"workflow execution requires an agent state directory");
+    };
+    let executor = match executor.or(config.agent.executor_bin).or(config.execution.executor_bin) {
+        Some(program) => ExecutorInvocation::explicit(program),
+        None => match ExecutorInvocation::locate() {
+            Ok(executor) => executor,
+            Err(error) => return fail(&error),
+        },
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("agent tokio runtime");
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .try_init();
+    let result = runtime.block_on(flow_agent::workflow_agent::run(
+        &master_url, &agent_id, enrollment_token.as_deref(), &state_dir, executor,
+        slots.unwrap_or(config.agent.slots),
+    ));
+    match result {
+        Ok(()) => 0,
+        Err(error) => fail(&error),
+    }
+}
+
+#[cfg(not(feature = "workflow"))]
+fn workflow_agent_main(
+    _: Config, _: String, _: Option<String>, _: Option<String>,
+    _: Option<PathBuf>, _: Option<String>, _: Option<u32>,
+) -> i32 {
+    fail(&"this build contains the legacy agent relay only")
 }

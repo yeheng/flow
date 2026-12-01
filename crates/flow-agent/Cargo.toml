@@ -3,8 +3,13 @@ name = "flow-agent"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["workflow"]
+workflow = ["dep:flow-backend"]
+
 [dependencies]
 flow-dispatcher = { path = "../flow-dispatcher" }
+flow-backend = { path = "../flow-backend", optional = true }
 tokio-tungstenite = { workspace = true }
 flow-config = { path = "../flow-config" }
 tokio = { workspace = true }
@@ -23,6 +28,13 @@ tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
+reqwest.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+fs2.workspace = true
+url.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 
 [lib]
 name = "flow_agent"

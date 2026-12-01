@@ -3,13 +3,13 @@ resolver = "2"
 members = [
     # 插件 SDK：protocol（wire 契约）+ ipc（传输）单向分层（T7 合并
     # 原 proc-ipc/plugin-proto；跨语言契约本体仍是 wire.md + vectors）
-    "crates/flow-plugin-sdk",
-    "crates/flow-plugin-catalog",
+    "crates/flow-custom-node-sdk",
+    "crates/flow-custom-node-catalog",
     "crates/flow-agent",
-    "crates/flow-plugin-runtime",
+    "crates/flow-node-runtime",
     "crates/flow-journal",
     # 内置节点实现库（T4）：Script/Condition 求值器等静态实现
-    "crates/flow-internal-plugins",
+    "crates/flow-builtin-nodes",
     "crates/flow-domain",
     "crates/flow-workflow",
     "crates/flow-facts",
@@ -24,12 +24,12 @@ members = [
     "crates/flow-rpc/contract",
     "crates/flow-cli",
     # 插件（T3）：独立版本与独立进程，但共享根 workspace 与锁文件
-    "plugins/harness/protocol",
-    "plugins/harness/agent-core",
-    "plugins/harness/agent-host",
-    "plugins/harness/plugin",
-    "plugins/llm/plugin",
-    "plugins/playwright/plugin",
+    "custom-nodes/harness/protocol",
+    "custom-nodes/harness/agent-core",
+    "custom-nodes/harness/agent-host",
+    "custom-nodes/harness/node",
+    "custom-nodes/llm/node",
+    "custom-nodes/playwright/node",
     # 测试归组（T2）：基建/单机 e2e/远程 e2e/性能各自独立 package
     "crates/flow-test/test-support",
     "crates/flow-test/e2e",
@@ -68,6 +68,7 @@ postcard = { version = "1", features = ["use-std"] }
 tokio-rustls = "0.26"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2"
+ring = "0.17"
 x509-parser = "0.18"
 rcgen = "0.14"
 tracing = "0.1"

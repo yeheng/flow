@@ -2,8 +2,8 @@
 
 > 状态：v2（`protocol_version = 2`；v1 → v2：新增 `master_permit_v1` 能力
 > 与 `permission/request` 反向方法，见 §3.3 / §3.7 与 §8 变更记录）。
-> 本文档与 `crates/flow-plugin-sdk/tests/vectors/` 共同构成**对外契约本体**；
-> Rust crate `flow-plugin-sdk`（protocol + ipc 分层）只是契约的一种实现，
+> 本文档与 `crates/flow-custom-node-sdk/tests/vectors/` 共同构成**对外契约本体**；
+> Rust crate `flow-custom-node-sdk`（protocol + ipc 分层）只是契约的一种实现，
 > 实现之间以本文档 + 向量为准。向量**只增不改**；改本文档的任何 wire
 > 语义 = bump 主版本并在 §8 留痕。
 
@@ -13,7 +13,7 @@
 字节流从哪来不在本规范范围内：本地 socket、named pipe、stdio、TCP 都行。
 本规范定义字节流里的帧与消息。
 
-**本地 spawn 的配套约定**（参考实现 `flow-plugin-sdk` ipc 模块）：
+**本地 spawn 的配套约定**（参考实现 `flow-custom-node-sdk` ipc 模块）：
 
 - unix：宿主用 socketpair 建通道，在 exec 前把通道 dup2 到**固定号 3**，
   经环境变量 `PROC_IPC_FD`（恒为 `"3"`）告知子进程；其余继承 fd 一律
@@ -239,7 +239,7 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
 - `operation_id`：宿主分配的操作实例 id（审计关联）；
 - **fail-closed**：通道断开、超时、取消或宿主回错误 = 拒绝执行；等待裁决
   期间插件不得自行放行。裁决时限归宿主侧的编排者（master 的审批
-  TTL）；参考实现（flow-plugin-runtime）不设第二只钟，只在链路断/取消
+  TTL）；参考实现（flow-node-runtime）不设第二只钟，只在链路断/取消
   时 fail closed；
 - **串行处理**：参考实现的宿主在等待一条反向请求的裁决期间不泵其他
   消息（通知会延迟到裁决返回后才交付）。插件在等待裁决期间本就不应
@@ -318,8 +318,8 @@ binary 向量额外携带 `payload_hex`（body 的 hex）。其他语言的用�
 
 | 实现 | 位置 | 说明 |
 | --- | --- | --- |
-| Rust（宿主 + 插件两侧） | `crates/flow-plugin-sdk/src/protocol` | 帧编解码、JSON-RPC 子集、initialize；对向量逐字节断言 |
-| Rust 传输层 | `crates/flow-plugin-sdk/src/ipc` | spawn + 通道交接 + fd 收敛 + 进程回收（§0 的配套约定） |
+| Rust（宿主 + 插件两侧） | `crates/flow-custom-node-sdk/src/protocol` | 帧编解码、JSON-RPC 子集、initialize；对向量逐字节断言 |
+| Rust 传输层 | `crates/flow-custom-node-sdk/src/ipc` | spawn + 通道交接 + fd 收敛 + 进程回收（§0 的配套约定） |
 | Python（插件侧） | `examples/plugin-py/plugin_rpc.py` | 纯标准库；「第二种语言能独立复现向量字节」是规范成立的证据 |
 
 Python 侧自检与用法：
@@ -329,7 +329,7 @@ python3 examples/plugin-py/test_vectors.py   # 向量逐字节校验
 python3 examples/plugin-py/plugin_rpc.py     # 作为插件被宿主拉起
 ```
 
-`crates/flow-plugin-sdk/src/protocol/tests/python_e2e.rs` 是跨语言端到端测试：Rust 宿主
+`crates/flow-custom-node-sdk/src/protocol/tests/python_e2e.rs` 是跨语言端到端测试：Rust 宿主
 拉起真实 python3 插件，完成握手、请求往返、-32601、通知忽略与进程回收。
 机器上没有 python3 时该测试自动跳过（不算失败）。
 

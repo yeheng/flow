@@ -320,20 +320,20 @@ pub fn agent_bin() -> PathBuf {
 
 /// flow-executor 的二进制路径（执行器子进程本体）。
 pub fn executor_bin() -> PathBuf {
-    ensure_bin("flow-executor", "flow-plugin-runtime");
+    ensure_bin("flow-executor", "flow-node-runtime");
     workspace_bin("flow-executor")
 }
 
 /// journal-server 的二进制路径（与 `server_bin` 同物，此处保留独立名字
 /// 以便调用方表意更清楚）。
-/// flow-agent-plugin（根 workspace 成员 plugins/harness/plugin 的 bin）。
+/// flow-harness-node（根 workspace 成员 custom-nodes/harness/node 的 bin）。
 ///
 /// 与 workspace_bin 不同：缺产物时先按需构建（显式 CARGO_TARGET_DIR
 /// 共享本仓库 target），再走同一套定位。这样 `cargo test -p flow-e2e`
 /// 单独跑也能自举。
 pub fn agent_plugin_bin() -> PathBuf {
-    ensure_bin("flow-agent-plugin", "flow-harness-plugin");
-    workspace_bin("flow-agent-plugin")
+    ensure_bin("flow-harness-node", "flow-harness-node");
+    workspace_bin("flow-harness-node")
 }
 
 /// 缺件自建：`cargo test` 只编译测试目标，不保证产出裸 bin 硬链；
@@ -357,11 +357,11 @@ fn workspace_bin_exists(name: &str) -> bool {
     locate_workspace_bin(name).is_some()
 }
 
-/// flow-llm-plugin（llm-plugin 独立 workspace 的 bin）：与 agent_plugin_bin
+/// flow-llm-node（llm-plugin 独立 workspace 的 bin）：与 agent_plugin_bin
 /// 同一套自举与定位约定。
 pub fn llm_plugin_bin() -> PathBuf {
-    ensure_bin("flow-llm-plugin", "flow-llm-plugin");
-    workspace_bin("flow-llm-plugin")
+    ensure_bin("flow-llm-node", "flow-llm-node");
+    workspace_bin("flow-llm-node")
 }
 
 pub fn journal_server_bin() -> PathBuf {

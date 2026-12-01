@@ -25,6 +25,7 @@ impl JournalBackend {
         let mut bindings = BTreeMap::new();
         let mut todo = vec![root_key.clone()];
         let mut plugin_types = BTreeSet::new();
+        let mut agent_selection = None;
         while let Some(key) = todo.pop() {
             let version = &definitions[&key];
             let def = self
@@ -41,6 +42,10 @@ impl JournalBackend {
             );
             if key == root_key && def.semantics == 1 {
                 return Ok((selected, root.definition, None, plugin_types));
+            }
+            if let Some(selection) = &def.runs_on {
+                let tags = agent_selection.get_or_insert_with(|| flow_domain::model::AgentSelection { tags: Vec::new() });
+                tags.tags.extend(selection.tags.iter().cloned());
             }
             for node in &def.nodes {
                 if node.kind() != Some(flow_domain::NodeType::SubWorkflow) {
@@ -84,10 +89,17 @@ impl JournalBackend {
                 }
             }
         }
+        if let Some(selection) = &mut agent_selection {
+            selection.tags.sort_unstable();
+            selection.tags.dedup();
+        }
         Ok((
             selected,
             root.definition,
             Some(ExecutionSnapshot {
+                agent_selection,
+                agent_assignment: None,
+                offline_grant: None,
                 environment: None,
                 runtime: flow_dispatcher::execution_protocol::contract::RUNTIME_ID.into(),
                 clock_ms: chrono::Utc::now().timestamp_millis(),

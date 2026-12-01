@@ -18,6 +18,7 @@ import type {
 } from "../types";
 import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
+import WorkflowAgentsPanel from "../components/WorkflowAgentsPanel.vue";
 import AppButton from "../components/AppButton.vue";
 
 /**
@@ -64,10 +65,11 @@ const tabs = [
   { id: "environments", label: "运行环境" },
   { id: "variables", label: "环境变量" },
   { id: "secrets", label: "密钥" },
-  { id: "plugins", label: "插件与服务" },
+  { id: "plugins", label: "自定义节点与服务" },
+  { id: "agents", label: "Agent 节点" },
 ] as const;
 type SettingsTab = (typeof tabs)[number]["id"];
-const visibleTabs = tabs.filter((tab) => tab.id !== "service" || !isDesktop());
+const visibleTabs = tabs.filter((tab) => !isDesktop() || (tab.id !== "service" && tab.id !== "agents"));
 const tabKey = "flow.settings-tab";
 const activeTab = ref<SettingsTab>(
   visibleTabs.find((tab) => tab.id === sessionStorage.getItem(tabKey))?.id ?? visibleTabs[0].id,
@@ -170,7 +172,7 @@ async function installPlugin(): Promise<void> {
   if (pluginPending.value || !pluginSource.value.trim()) return;
   if (
     pluginReplace.value &&
-    !(await confirmDialog("替换已有插件？运行中的服务需要先停止。", {
+    !(await confirmDialog("替换已有自定义节点？运行中的服务需要先停止。", {
       danger: true,
       confirmText: "替换",
     }))
@@ -698,11 +700,11 @@ async function onReset(): Promise<void> {
       <template v-if="activeTab === 'plugins'">
         <section class="card">
           <div class="card-head">
-            <h3>插件</h3>
+            <h3>自定义节点</h3>
             <AppButton variant="ghost" @click="recheckPlugins">重校验发布定义</AppButton>
           </div>
           <form class="field" @submit.prevent="installPlugin">
-            <label for="plugin-source">宿主上的插件目录</label>
+            <label for="plugin-source">宿主上的自定义节点包目录</label>
             <input
               id="plugin-source"
               v-model="pluginSource"
@@ -712,10 +714,10 @@ async function onReset(): Promise<void> {
             />
             <label
               ><input v-model="pluginReplace" type="checkbox" :disabled="!!pluginPending" />
-              替换已有插件</label
+              替换已有自定义节点</label
             >
             <AppButton type="submit" :disabled="!!pluginPending || !pluginSource.trim()"
-              >安装插件</AppButton
+              >安装自定义节点</AppButton
             >
           </form>
           <div v-if="pluginMutationError" role="alert" class="empty">{{ pluginMutationError }}</div>
@@ -733,7 +735,7 @@ async function onReset(): Promise<void> {
               >结束本次操作</AppButton
             >
           </div>
-          <div v-if="pluginError" class="empty">插件清单加载失败：{{ pluginError }}</div>
+          <div v-if="pluginError" class="empty">自定义节点清单加载失败：{{ pluginError }}</div>
           <div v-else-if="plugins.length === 0" class="empty">
             暂无已部署插件（plugins 目录见运维文档）。
           </div>
@@ -799,6 +801,7 @@ async function onReset(): Promise<void> {
 
         <ResidentServicesPanel ref="residentPanel" />
       </template>
+      <WorkflowAgentsPanel v-if="activeTab === 'agents'" />
     </div>
   </main>
 </template>

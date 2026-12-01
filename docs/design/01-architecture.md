@@ -41,12 +41,12 @@ crates/
                   journal_driver（协调循环）+ journal_execution（Attempt 簿记）+
                   journal_import（legacy 只读保全）+ execution/（派发适配与远程中继）;
                   持有观测日志、环境和密钥存储
-  flow-plugin-catalog  后端与 Worker 共用的 manifest 发现、诊断、节点归属与内容身份
-  flow-plugin-sdk 插件 SDK：protocol（wire 契约）+ ipc（传输）单向分层;
+  flow-custom-node-catalog  后端与 Worker 共用的 manifest 发现、诊断、节点归属与内容身份
+  flow-custom-node-sdk 插件 SDK：protocol（wire 契约）+ ipc（传输）单向分层;
                   跨语言契约本体是 docs/protocol/wire.md + vectors
-  flow-plugin-runtime  受管理执行子进程（bin: flow-executor）：节点语义的唯一居所;
+  flow-node-runtime  受管理执行子进程（bin: flow-executor）：节点语义的唯一居所;
                   task 执行、插件注册表与会话、审计与传输
-  flow-internal-plugins  内置节点实现库：Script/Condition 求值器等静态实现
+  flow-builtin-nodes  内置节点实现库：Script/Condition 求值器等静态实现
   flow-agent      受信任远程执行中继（单条 mTLS/WSS 上联 + 本机执行器池）
   flow-rpc        jsonrpsee WebSocket 服务：journal_v2（产品 RPC 面）+
                   journal_triggers（cron + webhook HTTP）+ journal_download（值下载）
@@ -56,10 +56,10 @@ crates/
 crates/flow-test/ 测试归组：test-support（共享基建）/ e2e（单机端到端，真起进程）/
                   e2e-remote（远程端到端）/ performance（性能压测）。
 
-plugins/harness/  harness agent 运行时（protocol / agent-core / agent-host / plugin,
+custom-nodes/harness/  harness agent 运行时（protocol / agent-core / agent-host / plugin,
                   独立版本与进程,但共享根 workspace 与锁文件)+ 插件服务进程;
                   执行器 spawn 插件并经 plugin-proto 对话,不再链接 agent
-                  运行时（见 plugins/harness/README.md）。plugins/llm/ 为
+                  运行时（见 custom-nodes/harness/README.md）。custom-nodes/llm/ 为
                   LLM 插件（独立版本与进程）。
 ```
 
@@ -70,9 +70,9 @@ plugins/harness/  harness agent 运行时（protocol / agent-core / agent-host /
 | `flow-journal-server` | flow-rpc | SQLite 产品服务（WS RPC + cron + webhook + 下载） |
 | `flow-cli` | flow-cli | 命令行客户端（纯 RPC） |
 | `flow-dispatcher` / `flow-worker` | flow-dispatcher | 独立任务提交与基础 Worker |
-| `flow-script-worker` | flow-internal-plugins | 独立 `script.v1` Worker |
+| `flow-script-worker` | flow-builtin-nodes | 独立 `script.v1` Worker |
 | `flow-workflow` | flow-workflow | 内存 FSM 运行器，经 IPC 派发计算节点 |
-| `flow-executor` | flow-plugin-runtime | 受管理执行子进程（通道 FD 经 argv `--channel-fd` 传递） |
+| `flow-executor` | flow-node-runtime | 受管理执行子进程（通道 FD 经 argv `--channel-fd` 传递） |
 | `flow-agent` | flow-agent | 受信任远程执行中继 |
 | `flow-journal-tool` | flow-journal | journal 离线维护（verify/rebuild-index/backup） |
 | `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy），含 `check-projection` 事实重放校验 |
@@ -87,7 +87,7 @@ plugins/harness/  harness agent 运行时（protocol / agent-core / agent-host /
 flow-rpc ──> flow-backend / flow-config / flow-domain / flow-dto / flow-facts / flow-rpc-contract
 flow-application ──> flow-domain / flow-facts
 flow-backend ──> flow-dispatcher / flow-journal / flow-engine / flow-dto / flow-config / flow-policy
-              └─> flow-application / flow-domain / flow-facts / flow-plugin-catalog / flow-plugin-sdk
+              └─> flow-application / flow-domain / flow-facts / flow-custom-node-catalog / flow-custom-node-sdk
 flow-engine ──> 无工作区依赖
 flow-dispatcher ──> flow-facts
 flow-workflow ──> flow-domain / flow-facts（默认 ipc feature 另外启用 flow-dispatcher）
@@ -96,9 +96,9 @@ flow-policy ──> flow-dto
 flow-journal ──> flow-facts
 flow-facts ──> 无 flow 依赖（叶子）
 flow-dto / flow-rpc-contract ──> 无工作区依赖
-flow-plugin-catalog ──> flow-config / flow-domain / flow-plugin-sdk
-flow-plugin-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-internal-plugins
-                    └─> flow-plugin-catalog / flow-plugin-sdk / flow-config / flow-harness-protocol（plugins feature）
+flow-custom-node-catalog ──> flow-config / flow-domain / flow-custom-node-sdk
+flow-node-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-builtin-nodes
+                    └─> flow-custom-node-catalog / flow-custom-node-sdk / flow-config / flow-harness-protocol（plugins feature）
 flow-agent ──> flow-dispatcher / flow-config
 flow-cli ──> flow-dto / flow-rpc-contract（自带 jsonrpsee/reqwest WS 客户端，运行期连 flow-journal-server，
             但不依赖任何服务 crate）
@@ -131,7 +131,7 @@ SQLite 和磁盘读写由 `flow-journal` 提供。工作流
 `flow-worker`，`RECEIPT_DIR` 为已存在的目录。此入口最多使用两个进程，
 将 `echo.v1` 结果写为单独的 JSON 回执。CI 单独运行 `cargo test -p flow-dispatcher`。
 
-`script.v1` 的独立 Worker 可用 `cargo build -p flow-internal-plugins --bin flow-script-worker`
+`script.v1` 的独立 Worker 可用 `cargo build -p flow-builtin-nodes --bin flow-script-worker`
 构建。用 `flow-dispatcher --handler script.v1 WORKER RECEIPT_DIR INPUT` 提交一条
 已准备的 JSON 输入，例如 `'{"code":"return input.x * 2;","input":{"x":21},"nodes":{}}'`。
 此入口要求 `job-transfer-v1` 能力，使用 `TransferChunk` 和 `InputReady` 传输输入与
@@ -145,7 +145,7 @@ Worker 构造同一个 `ScriptTask`。完成后，沿用工作流审计流和 `R
 仍把表达式值转换成真假分支标记，协调器在结果提交后推进对应的后继。只支持 Script
 扩展的执行器仍用原 v8 `Execute` 执行 Condition。
 
-`flow-plugin-catalog` 向后端的发布校验和 Worker 的启动路由提供同一套发现规则。
+`flow-custom-node-catalog` 向后端的发布校验和 Worker 的启动路由提供同一套发现规则。
 目录扫描统一决定节点归属和冲突，默认注册复用同一份兼容表。内容授予与进程启动
 使用同一哈希公式，Worker 仍在启动插件进程前重新核验。领域校验允许外部声明新类型，
 内置节点保留原参数和图约束。Dispatcher 不依赖插件目录。
@@ -197,7 +197,7 @@ Dispatcher 的隔离构建，避免工作区合并 features 掩盖反向依赖�
 
 `flow-executor` 默认启用 `plugins`。动态节点、LLM 和 Harness 的 agent 模式从
 `task::plugins` 进入插件进程，Worker 仍负责输入准备、许可、审计和结果确认。
-基础 Worker 用 `cargo build --locked -p flow-plugin-runtime --bin flow-executor --no-default-features`
+基础 Worker 用 `cargo build --locked -p flow-node-runtime --bin flow-executor --no-default-features`
 构建，可由本地 Dispatcher 或远程 Agent 使用。它在请求许可前拒绝需要插件的任务，
 Harness 的本地命令模式仍走内置执行路径。需要插件节点的部署使用默认构建。
 
@@ -220,7 +220,7 @@ Harness 的本地命令模式仍走内置执行路径。需要插件节点的部
 由托管运行器处理。独立构建可直接运行以下命令。
 
 ```sh
-cargo build --locked -p flow-workflow -p flow-internal-plugins --bins
+cargo build --locked -p flow-workflow -p flow-builtin-nodes --bins
 target/debug/flow-workflow --worker target/debug/flow-script-worker \
   --definition workflow.json --input input.json
 ```

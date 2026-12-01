@@ -89,7 +89,7 @@ jobs:
       - name: application without storage or process adapters
         run: |
           deps=$(cargo tree -p flow-application -p flow-workflow --no-default-features --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
-          if grep -E '^(flow-(journal|dispatcher|engine|backend|rpc|agent|plugin-[^ ]+)|libsqlite3-sys) v' <<< "$deps"; then
+          if grep -E '^(flow-(journal|dispatcher|engine|backend|rpc|agent|node-runtime|custom-node-[^ ]+)|libsqlite3-sys) v' <<< "$deps"; then
             exit 1
           fi
           cargo test -p flow-application -p flow-workflow --no-default-features --lib --locked --target ${{ matrix.arch.target }}
@@ -99,33 +99,33 @@ jobs:
           fi
       - name: isolated workflow with script worker
         run: |
-          deps=$(cargo tree -p flow-workflow -p flow-internal-plugins --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
-          if grep -E '^(flow-journal|flow-backend|flow-policy|flow-plugin-(catalog|runtime|sdk)|flow-agent|flow-rpc|libsqlite3-sys) v' <<< "$deps"; then
+          deps=$(cargo tree -p flow-workflow -p flow-builtin-nodes --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
+          if grep -E '^(flow-journal|flow-backend|flow-policy|flow-node-runtime|flow-custom-node-(catalog|sdk)|flow-agent|flow-rpc|libsqlite3-sys) v' <<< "$deps"; then
             exit 1
           fi
-          cargo build -p flow-workflow -p flow-internal-plugins --bins --locked --target ${{ matrix.arch.target }}
+          cargo build -p flow-workflow -p flow-builtin-nodes --bins --locked --target ${{ matrix.arch.target }}
           cargo test -p flow-e2e --test workflow_memory --locked --target ${{ matrix.arch.target }}
       - name: isolated remote agent
         run: |
-          deps=$(cargo tree -p flow-agent --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
-          if grep -E '^(flow-(engine|domain|journal|backend|plugin-[^ ]+)|libsqlite3-sys) v' <<< "$deps"; then
+          deps=$(cargo tree -p flow-agent --no-default-features --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
+          if grep -E '^(flow-(engine|domain|journal|backend|custom-node-[^ ]+)|libsqlite3-sys) v' <<< "$deps"; then
             exit 1
           fi
       - name: isolated managed executor
         run: |
-          deps=$(cargo tree -p flow-plugin-runtime --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
+          deps=$(cargo tree -p flow-node-runtime --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
           if grep -E '^(flow-journal|flow-backend|flow-policy|libsqlite3-sys|aes-gcm) v' <<< "$deps"; then
             exit 1
           fi
-          cargo test -p flow-plugin-runtime --all-targets --locked --target ${{ matrix.arch.target }}
+          cargo test -p flow-node-runtime --all-targets --locked --target ${{ matrix.arch.target }}
       - name: managed executor without plugins
         run: |
-          deps=$(cargo tree -p flow-plugin-runtime --no-default-features --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
-          if grep -E '^(flow-plugin-(catalog|sdk)|flow-harness-protocol|flow-config|flow-journal|flow-backend|flow-policy|libsqlite3-sys|aes-gcm) v' <<< "$deps"; then
+          deps=$(cargo tree -p flow-node-runtime --no-default-features --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
+          if grep -E '^(flow-custom-node-(catalog|sdk)|flow-harness-protocol|flow-config|flow-journal|flow-backend|flow-policy|libsqlite3-sys|aes-gcm) v' <<< "$deps"; then
             exit 1
           fi
-          cargo test -p flow-plugin-runtime --no-default-features --all-targets --locked --target ${{ matrix.arch.target }}
-          cargo build -p flow-plugin-runtime --no-default-features --bin flow-executor --locked --target ${{ matrix.arch.target }}
+          cargo test -p flow-node-runtime --no-default-features --all-targets --locked --target ${{ matrix.arch.target }}
+          cargo build -p flow-node-runtime --no-default-features --bin flow-executor --locked --target ${{ matrix.arch.target }}
           cp "target/${{ matrix.arch.target }}/debug/flow-executor" "$RUNNER_TEMP/flow-executor-builtins"
           cargo build -p flow-backend -p flow-agent --bins --locked --target ${{ matrix.arch.target }}
           cargo test -p flow-e2e --test journal_ipc_packaging --test journal_execution --locked --target ${{ matrix.arch.target }}
@@ -160,7 +160,7 @@ jobs:
         with:
           key: plugin-${{ matrix.os }}
       - name: test
-        run: cargo test -p flow-plugin-sdk -p flow-harness-protocol -p flow-harness-plugin -p flow-llm-plugin --all-targets --locked
+        run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
 
   # ---- CLI 二进制矩阵：Linux / Windows / macOS 七个 target 全量构建 ----
   # 产物打 zip（内含版本号）+ sha256 上传 artifact，合入即可下载试用；

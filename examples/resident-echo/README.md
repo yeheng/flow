@@ -1,6 +1,6 @@
 # 常驻 Echo 插件样例
 
-先构建 `cargo build --offline -p flow-plugin-sdk --example resident_echo`，再将本目录复制到 Flow 的 plugins/resident-echo，构建产物放在 bin/resident_echo。
+先构建 `cargo build --offline -p flow-custom-node-sdk --example resident_echo`，再将本目录复制到 Flow 的 plugins/resident-echo，构建产物放在 bin/resident_echo。
 
 也可以先在本目录的 `bin/resident_echo` 放好构建产物，再通过设置页安装，或调用 `flow journal plugins install --source /absolute/path/to/examples/resident-echo`。
 

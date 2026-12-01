@@ -248,7 +248,7 @@ impl JournalBackend {
             loop {
                 // 睡眠时长由最近的持久唤醒时刻决定：没有等待时退到 60s，
                 // 避免空转烧 CPU；有到期唤醒时精确等到那一刻。
-                let delay = coord
+                let mut delay = coord
                     .wakes
                     .first_key_value()
                     .map_or(Duration::from_secs(60), |(at, _)| {
@@ -257,6 +257,11 @@ impl JournalBackend {
                                 .max(0) as u64,
                         )
                     });
+                if weak.upgrade().is_some_and(|backend| backend.workflow_agent.get().is_some())
+                    && !coord.active.is_empty()
+                {
+                    delay = delay.min(Duration::from_millis(100));
+                }
                 let mut finished = None;
                 tokio::select! {
                     _=cancel.cancelled()=>{coord.tasks.abort_all();while coord.tasks.join_next().await.is_some(){}return},
@@ -275,6 +280,13 @@ impl JournalBackend {
                 let Some(backend) = weak.upgrade() else {
                     return;
                 };
+                if let Some(gate) = backend.workflow_agent.get() {
+                    if coord.active.iter().any(|(run, _)| !gate.allows(run)) {
+                        coord.tasks.abort_all();
+                        while coord.tasks.join_next().await.is_some() {}
+                        return;
+                    }
+                }
                 backend
                     .coordinator_ticks
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -427,6 +439,11 @@ async fn advance_run(
         return Ok(());
     }
     if cancel_if_parent_cancelled(backend, &run).await? {
+        return Ok(());
+    }
+    if run.execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some())
+        && !backend.workflow_agent.get().is_some_and(|gate| gate.allows(run_id))
+    {
         return Ok(());
     }
     let definition = backend

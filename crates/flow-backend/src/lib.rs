@@ -10,6 +10,8 @@ pub use flow_domain::{Definition, NodeType, HTTP_METHODS};
 pub use flow_dto::{RunSource, RunStatus};
 pub use flow_engine::redact_value;
 pub mod environments;
+pub mod dispatcher_manager;
+pub mod workflow_run;
 pub mod execution;
 pub mod journal;
 mod journal_commands;
@@ -136,7 +138,7 @@ pub mod resident_service;
 
 pub mod service_host;
 
-pub use flow_plugin_catalog as plugin_scan;
+pub use flow_custom_node_catalog as plugin_scan;
 
 pub mod plugin_bundle;
 

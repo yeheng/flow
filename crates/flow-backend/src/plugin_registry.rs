@@ -1,6 +1,6 @@
 //! 插件注册（master 侧）：manifest 发现、动态节点类型与参数校验。
 //!
-//! 与运行时注册表（flow-plugin-runtime/plugin_registry）的分工：
+//! 与运行时注册表（flow-node-runtime/plugin_registry）的分工：
 //! - 运行时按 manifest **路由派发**（spawn 插件进程）；
 //! - master 按同一份 manifest **接受/校验定义**（publish 期动态类型逃生）、
 //!   合并 `nodetypes.list`、暴露 `plugins.list`。
@@ -15,8 +15,8 @@ use flow_config::plugin_manifest::ParamsFormDecl;
 use flow_config::plugin_manifest::{parse, FieldDecl, PluginManifest, Widget};
 use serde_json::{json, Value};
 
-pub use flow_plugin_catalog::{content_hash, DiscoveredPlugin};
-use flow_plugin_catalog::{content_hash_path, default_routes, BUNDLED_ROUTES};
+pub use flow_custom_node_catalog::{content_hash, DiscoveredPlugin};
+use flow_custom_node_catalog::{content_hash_path, default_routes, BUNDLED_ROUTES};
 
 /// 扫描 plugins 目录（FLOW_PLUGINS_DIR → <flow_home>/plugins）。
 ///
@@ -440,14 +440,6 @@ pub fn bundled_or_discovered_with_plugins(
     let route = BUNDLED_ROUTES
         .iter()
         .find(|route| route.plugin_id == plugin_id)?;
-    let manifest_text = route.manifest;
-    let manifest = match parse(manifest_text) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            tracing::warn!(plugin = plugin_id, %error, "内置 manifest 解析失败");
-            return None;
-        }
-    };
     // 入口定位：env → 从 current_exe 向上找到 profile 目录里的兄弟文件。
     // 部署布局是同目录。cargo test 的最终 bin 在 target/[<triple>/]debug/。
     // Cargo 1.100 把测试二进制放在 build/<pkg>/<hash>/out/，固定上溯两级
@@ -456,10 +448,8 @@ pub fn bundled_or_discovered_with_plugins(
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::current_exe().ok().and_then(|exe| {
-                let name = std::path::Path::new(route.sibling);
                 for dir in exe.ancestors().skip(1) {
-                    let candidate = dir.join(name);
-                    if candidate.is_file() {
+                    if let Some(candidate) = route.sibling_binary(dir) {
                         return Some(candidate);
                     }
                     if matches!(
@@ -471,8 +461,16 @@ pub fn bundled_or_discovered_with_plugins(
                 }
                 None
             })
-        });
-    let content_hash = content_hash_path(manifest_text.as_bytes(), &entry?).ok()?;
+        })?;
+    let manifest_text = route.manifest_for_binary(&entry);
+    let manifest = match parse(manifest_text) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            tracing::warn!(plugin = plugin_id, %error, "内置 manifest 解析失败");
+            return None;
+        }
+    };
+    let content_hash = content_hash_path(manifest_text.as_bytes(), &entry).ok()?;
     let legacy = matches!(
         manifest.permissions,
         flow_config::plugin_manifest::ManifestPermissions::Legacy
@@ -633,8 +631,8 @@ mod executor_default_tests {
         let journal_dir = temp.path().join("journal");
         std::fs::create_dir(&executor_dir).unwrap();
         std::fs::create_dir(&journal_dir).unwrap();
-        std::fs::write(executor_dir.join("flow-agent-plugin"), b"executor sibling").unwrap();
-        std::fs::write(journal_dir.join("flow-llm-plugin"), b"wrong sibling").unwrap();
+        std::fs::write(executor_dir.join("flow-harness-node"), b"executor sibling").unwrap();
+        std::fs::write(journal_dir.join("flow-llm-node"), b"wrong sibling").unwrap();
         let program = executor_dir.join("flow-executor");
         let defaults = default_routes(Some(&program), |_| None);
         assert_eq!(
@@ -647,7 +645,7 @@ mod executor_default_tests {
         });
         assert!(!defaults.contains_key("harness"));
         assert!(default_routes(None, |_| Some(
-            executor_dir.join("flow-agent-plugin").into_os_string()
+            executor_dir.join("flow-harness-node").into_os_string()
         ))
         .is_empty());
     }

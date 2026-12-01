@@ -22,6 +22,7 @@ rustls = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
 flow-backend = { path = "../flow-backend" }
 flow-facts = { path = "../flow-facts" }
+flow-dispatcher = { path = "../flow-dispatcher" }
 flow-config = { path = "../flow-config" }
 sha2.workspace = true
 hex.workspace = true

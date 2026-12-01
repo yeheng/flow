@@ -1,0 +1,119 @@
+//! Control messages for agents that own whole workflow runs.
+
+use serde::{Deserialize, Serialize};
+
+pub const CONTROL_PATH: &str = "/workflow-agents/v1";
+pub const REPORT_INTERVAL_SECS: u64 = 2;
+pub const AGENT_ONLINE_SECS: i64 = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomNodeOffer {
+    pub node_type: String,
+    pub package_id: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentReport {
+    pub runtime: String,
+    pub slots: u32,
+    pub tags: Vec<String>,
+    pub custom_nodes: Vec<CustomNodeOffer>,
+}
+
+impl AgentReport {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !valid_name(&self.runtime)
+            || !(1..=256).contains(&self.slots)
+            || self.tags.len() > 128
+            || self.custom_nodes.len() > 256
+            || self
+                .tags
+                .iter()
+                .any(|tag| !valid_tag(tag) || !(tag.starts_with("os:") || tag.starts_with("arch:")))
+            || self.custom_nodes.iter().any(|node| {
+                !valid_name(&node.node_type)
+                    || !valid_name(&node.package_id)
+                    || !valid_digest(&node.content_hash)
+            })
+        {
+            return Err("invalid workflow agent capability report");
+        }
+        let mut node_types = std::collections::BTreeSet::new();
+        if self
+            .custom_nodes
+            .iter()
+            .any(|node| !node_types.insert(&node.node_type))
+        {
+            return Err("duplicate custom node in workflow agent capability report");
+        }
+        Ok(())
+    }
+
+    pub fn offered_tags(&self) -> impl Iterator<Item = String> + '_ {
+        self.tags.iter().cloned().chain(
+            self.custom_nodes
+                .iter()
+                .map(|node| format!("custom-node:{}", node.package_id)),
+        )
+    }
+}
+
+pub fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn valid_tag(value: &str) -> bool {
+    value.len() <= 256
+        && value
+            .split_once(':')
+            .is_some_and(|(key, value)| valid_name(key) && valid_name(value))
+}
+
+pub fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrollment {
+    pub agent_id: String,
+    pub credential: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Pending,
+    Active,
+    Draining,
+    Removed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentView {
+    pub agent_id: String,
+    pub state: AgentState,
+    pub labels: Vec<String>,
+    pub slot_limit: u32,
+    pub report: Option<AgentReport>,
+    pub last_seen_ms: Option<i64>,
+    pub online: bool,
+}
+
+#[derive(Serialize)]
+pub struct AgentInvitation {
+    pub agent_id: String,
+    pub enrollment_token: String,
+    pub expires_at_ms: i64,
+}

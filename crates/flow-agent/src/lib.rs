@@ -34,3 +34,5 @@ pub const AGENT_BUILD: &str = env!("CARGO_PKG_VERSION");
 /// agent 承担某种流量（例如没有 `reconnect` 的 agent 不能参与断线重连
 /// 场景），而版本号无法表达这种细粒度差异。
 pub const AGENT_CAPABILITIES: &[&str] = &["relay", "resource_report", "reconnect"];
+#[cfg(feature = "workflow")]
+pub mod workflow_agent;

@@ -23,7 +23,7 @@ master (backend/journal-server)
 plugin runtime（flow-executor 的演化形态，唯一插件宿主）
    │  proc-ipc 通道 + plugin-proto（initialize/config 快照/roots/取消）
    ▼
-plugin 进程 ×N（flow-agent-plugin、未来的 llm-plugin、…）
+plugin 进程 ×N（flow-harness-node、未来的 llm-plugin、…）
 ```
 
 - **v7 层一个字节不动**：master 不感知 runtime 内部变化（它派发节点，
@@ -71,7 +71,7 @@ plugin 进程 ×N（flow-agent-plugin、未来的 llm-plugin、…）
 id = "harness-agent"
 name = "Harness Agent"          # 调色板/配置页展示名
 version = "0.1.0"
-entry = "bin/flow-agent-plugin"
+entry = "bin/flow-harness-node"
 protocol = 2                    # plugin-proto 完整版本号（u32：高 16 位主版本，
                                 # 低 16 位次版本；廉价快筛，握手权威裁决）
 node_types = ["harness"]        # 本插件实现的节点类型（runtime 路由键）
@@ -130,7 +130,7 @@ CancelSignal → Uncertain 语义上抛（agent 路径已验证的整条链）�
 
 `flow-executor` 这个名字在 task.rs 掏空之前**就是个谎言但先留着**：
 master 的 `ExecutorInvocation` 定位器、CI、部署脚本都钉在它上面。当
-task.rs 只剩 §2 的永久职责时，同一个 commit 改名 `flow-plugin-runtime`
+task.rs 只剩 §2 的永久职责时，同一个 commit 改名 `flow-node-runtime`
 （定位器 + 兄弟定位 + 文档一起），**先让代码配得上名字，再改名字**。
 
 ## 8. 落地顺序

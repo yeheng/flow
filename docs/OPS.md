@@ -73,6 +73,34 @@ flow-agent 机（N 台）：
   服务端默认关闭。
 - `prewarm` 会占一个 `x_max` 槽位；失败自动降级为懒加载。
 
+#### D. 整次 workflow 由 Agent 执行
+
+在 workflow 定义中增加 `"runs_on": {"tags": ["pool:build", "os:linux"]}`，使用
+semantics 2。Master 的 HTTP 端口提供 `/workflow-agents/v1`，跨机器使用
+HTTPS 反代。Agent 仅在回环地址接受 HTTP。
+
+```sh
+flow-cli journal agents invite build-a --label pool:build --slots 4
+flow-agent --master-url https://flow.example.com --agent-id build-a --slots 4
+flow-cli journal agents permission build-a WORKFLOW_ID --allow true
+flow-cli journal agents offline build-a WORKFLOW_ID 3600
+```
+
+首次启动 agent 前设置 `FLOW_AGENT_ENROLLMENT_TOKEN` 为邀请中返回的一次性令牌。
+Agent 的凭据和本地 Journal 缺省位于 `FLOW_HOME/workflow-agent`，后续使用同一
+目录启动。为不同 agent 进程配置各自的 `--state-dir`。也可在设置页管理
+Agent 节点、编辑标签和槽位、授予 workflow 执行权限、签发离线许可。
+
+`flow-cli journal agents drain build-a --grace-seconds 300` 停止接收新 Run，
+宽限期结束后停止续发在线许可。正常移除要求 Run 已结清。强制移除会撤销
+凭据，已经签发的离线许可受各自的到期时间约束。
+
+整次 Run 由同一台 agent 编排。Master 默认拒绝启动，需按 agent 与 workflow
+显式授权。离线许可按分配签发，秒数设为 0 关闭后续分配的离线授权。Agent 独立
+运行的非秘密配置由 `FLOW_AGENT_WORKFLOW_ENV` 提供，值为 JSON 对象。操作密钥
+在执行时由 master 按权限即时提供，断网期间需要密钥的操作等待 master。
+运行详情显示分配状态。已同步的节点和审计事实通过 `run.agent_facts` 按游标读取。
+
 ---
 
 ## 2. 配置
@@ -522,7 +550,7 @@ flow-journal-bench
 
 harness agent 模式**内联在 flow-executor 内执行**（conga-host 无头装配，
 无独立 runner 二进制）：分发面与 command 模式完全一致，无需额外二进制。
-executor 依赖 conga 固定 rev（见 `crates/flow-plugin-runtime/Cargo.toml`），rev
+executor 依赖 conga 固定 rev（见 `crates/flow-node-runtime/Cargo.toml`），rev
 变更需全量回归 agent e2e；master/executor 仍按 `RUNTIME_ID` 锁步升级。
 
 ### 配置与密钥

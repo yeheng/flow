@@ -4,7 +4,7 @@
 >
 > 工作流定义是**可执行代码**——它能让引擎发出 HTTP、跑命令、发邮件、调模型。因此定义里除了图和参数，还必须声明**权限块**（"这个工作流允许做什么"）：含副作用节点却没有权限块的定义是 legacy，保存能过但 `run.start` 会被拒（`-32020`）。这是本文的第一前提，不是可选项。
 >
-> 所有规则均来自代码事实：`crates/flow-domain/src/model.rs`（定义模型与校验）、`crates/flow-dto/src/permission.rs`（权限块闭集解析）、`crates/flow-backend/src/policy.rs`（权限判定与启动门）、`crates/flow-internal-plugins/src/script.rs`（JS 沙箱与 `${}` 模板展开）、`crates/flow-cli/src/workflow.rs`（导入导出）。示例中的每一份定义都经过引擎 `Definition::validate` 实测通过。
+> 所有规则均来自代码事实：`crates/flow-domain/src/model.rs`（定义模型与校验）、`crates/flow-dto/src/permission.rs`（权限块闭集解析）、`crates/flow-backend/src/policy.rs`（权限判定与启动门）、`crates/flow-builtin-nodes/src/script.rs`（JS 沙箱与 `${}` 模板展开）、`crates/flow-cli/src/workflow.rs`（导入导出）。示例中的每一份定义都经过引擎 `Definition::validate` 实测通过。
 
 ## 快速开始
 
@@ -14,7 +14,7 @@
 # 1. 启动服务（开发态）
 export FLOW_JOURNAL_TOKEN="$(openssl rand -base64 48)"   # 必须 ≥ 32 字节
 export FLOW_JOURNAL_DATA_DIR=./data/journal
-cargo build -p flow-plugin-runtime --bin flow-executor   # 执行器：服务端按同目录/环境变量找它
+cargo build -p flow-node-runtime --bin flow-executor   # 执行器：服务端按同目录/环境变量找它
 cargo run -p flow-rpc --bin flow-journal-server           # 默认 ws://127.0.0.1:9802
 
 # 2. 导入并发布（同名工作流 = 追加新版本）
@@ -598,15 +598,15 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `crates/flow-domain/src/model.rs` | 节点类型表、params schema、建图校验规则的单一来源 |
 | `crates/flow-dto/src/permission.rs` | 权限块闭集解析：动作、能力匹配（workflow/node 层禁用族级 `any`） |
 | `crates/flow-backend/src/policy.rs` | 权限判定（层间 AND、层内 OR）与 run 启动门（legacy 拒绝） |
-| `crates/flow-internal-plugins/src/script.rs` | QuickJS 沙箱边界与 `${}` 模板展开 |
+| `crates/flow-builtin-nodes/src/script.rs` | QuickJS 沙箱边界与 `${}` 模板展开 |
 | `crates/flow-domain/src/template.rs` | 画布片段（template.create/update）的校验与归一化 |
 | `crates/flow-cli/src/workflow.rs` | 导入导出（name 解析 + 调用服务端 `workflow.import`） |
 | `crates/flow-domain/examples/validate_def.rs` | 离线定义校验器 |
 | `examples/github-trending.workflow.json` | 完整可运行示例（并行 HTTP + 脚本解析 + harness agent 策展推荐，含权限块） |
 | `examples/build-github-trending.py` | 上述示例的生成脚本（改这里而非手改 JSON） |
 | `examples/run-workflow.mjs` | 无依赖的 RPC 导入 + 运行 + 落盘示例 |
-| `plugins/playwright/plugin/plugin.toml` | Playwright 插件 manifest：动态节点类型 `playwright` 的参数表与能力声明 |
-| `plugins/playwright/README.md` | Playwright 节点契约、权限镜像写法与已知约束 |
+| `custom-nodes/playwright/node/custom-node.toml` | Playwright 插件 manifest：动态节点类型 `playwright` 的参数表与能力声明 |
+| `custom-nodes/playwright/README.md` | Playwright 节点契约、权限镜像写法与已知约束 |
 | `docs/design/05-definitions-and-semantics.md` | 定义模型（§8）、执行语义（§9）、沙箱与模板（§10） |
 | `docs/design/06-rpc.md` | RPC 方法面、request_id 幂等、错误码 |
 | `docs/design/09-permission-model.md` | 权限模型：认证 · 授权 · 审批 · 审计 |

@@ -1,0 +1,63 @@
+[package]
+name = "flow-node-runtime"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["custom-nodes"]
+plugins = ["custom-nodes"]
+custom-nodes = [
+    "dep:flow-custom-node-catalog",
+    "dep:flow-custom-node-sdk",
+    "dep:flow-config",
+    "dep:flow-harness-protocol",
+    "dep:futures",
+    "dep:postcard",
+]
+
+[dependencies]
+flow-dto = { path = "../flow-dto" }
+flow-dispatcher = { path = "../flow-dispatcher" }
+flow-domain = { path = "../flow-domain" }
+flow-custom-node-catalog = { path = "../flow-custom-node-catalog", optional = true }
+postcard = { workspace = true, optional = true }
+flow-custom-node-sdk = { path = "../flow-custom-node-sdk", optional = true }
+flow-engine = { path = "../flow-engine" }
+flow-facts = { path = "../flow-facts" }
+flow-config = { path = "../flow-config", optional = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+base64 = "0.22"
+sha2 = { workspace = true }
+hex = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+futures = { workspace = true, optional = true }
+# harness agent 运行时整体住在独立插件进程（agent-plugin 项目）里；
+# 这里只链接其 lib 的 wire 类型（方法层契约的唯一来源），运行时不进进程。
+# harness 方法层 wire 契约（DTO/错误码）：只依赖协议，不依赖 agent 实现
+flow-harness-protocol = { path = "../../custom-nodes/harness/protocol", optional = true }
+# 内置节点实现（T4）：Script/Condition 求值
+flow-builtin-nodes = { path = "../flow-builtin-nodes" }
+
+
+
+
+[build-dependencies]
+sha2.workspace = true
+
+[lib]
+name = "flow_node_runtime"
+path = "src/lib.rs"
+
+# 二进制名是部署契约（评审红线）：包已改名 flow-node-runtime，
+# 但 master 的定位器、CI、打包脚本都钉在 flow-executor 上。
+[[bin]]
+name = "flow-executor"
+path = "src/main.rs"

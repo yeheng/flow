@@ -5,8 +5,8 @@
 | 作者 | （待填） |
 | 日期 | 2026-11-14 |
 | 状态 | 待 review |
-| 受众 | 熟悉 flow-backend / flow-plugin-runtime / journal v2 的工程师 |
-| 相关代码 | `crates/flow-backend/src/plugin_registry.rs`、`crates/flow-plugin-runtime/src/plugin_registry.rs`、`crates/flow-config/src/plugin_manifest.rs`、`crates/flow-rpc/src/journal_v2.rs`、`crates/flow-backend/src/resident_service.rs`、`crates/flow-backend/src/service_host.rs` |
+| 受众 | 熟悉 flow-backend / flow-node-runtime / journal v2 的工程师 |
+| 相关代码 | `crates/flow-backend/src/plugin_registry.rs`、`crates/flow-node-runtime/src/plugin_registry.rs`、`crates/flow-config/src/plugin_manifest.rs`、`crates/flow-rpc/src/journal_v2.rs`、`crates/flow-backend/src/resident_service.rs`、`crates/flow-backend/src/service_host.rs` |
 
 审阅顺序：先看「为什么这样设计」和「优缺点」，再看「Proposed Design」到「兼容」里的实现规格，最后看文末「实现任务清单」。已决的产品问题在「Open Questions」。中间的伪代码、错误码和锁序是规格，不是背景。
 
@@ -99,7 +99,7 @@ install/uninstall 不走 `JournalBackend::command`，所以 `command.status` 看
 
 ### 现状
 
-插件根由 `FLOW_PLUGINS_DIR` 决定，否则是 `flow_home()/plugins`（`flow_config::flow_home()`：非空 `FLOW_HOME`，否则 `~/.flow`）。仓库里的 `plugins/harness/`、`plugins/llm/` 是构建工作区，不是运行时安装目录。内置兜底是执行器同目录的 `flow-agent-plugin` / `flow-llm-plugin`（或 `FLOW_AGENT_PLUGIN_BIN` / `FLOW_LLM_PLUGIN_BIN`），只服务节点路由，不出现在 `plugins.list`（`JournalBackend::plugins_view` 的注释写明了这一点）。
+插件根由 `FLOW_PLUGINS_DIR` 决定，否则是 `flow_home()/plugins`（`flow_config::flow_home()`：非空 `FLOW_HOME`，否则 `~/.flow`）。仓库里的 `custom-nodes/harness/`、`custom-nodes/llm/` 是构建工作区，不是运行时安装目录。内置兜底是执行器同目录的 `flow-harness-node` / `flow-llm-node`（或 `FLOW_AGENT_PLUGIN_BIN` / `FLOW_LLM_PLUGIN_BIN`），只服务节点路由，不出现在 `plugins.list`（`JournalBackend::plugins_view` 的注释写明了这一点）。
 
 master 发现（`flow_backend::plugin_registry::discover_plugins`）：
 
@@ -111,14 +111,14 @@ master 发现（`flow_backend::plugin_registry::discover_plugins`）：
   1. **master start**：`discover_plugins` 把目录路径升序排好后 `services.start` 用 `find`，**字典序靠前的路径**被拉起。
   2. **执行器、节点类型相交**：`load_manifest` 只在 `existing.plugin_id != manifest.plugin.id` 时拒绝重叠。同一 id 会覆盖 `by_node_type`。目录同样升序扫描，所以**后一个路径**留下，成为该节点类型的注册。这和 master 的第一份相反。
   3. **执行器、节点类型不相交**：两份都留在路由表里，可以是两份不同的二进制和两份不同的哈希。
-- 执行器另外会**整份**跳过一份 manifest（`load_manifest` 里 `return`，不是只丢掉冲突的那一个类型）：协议主版本不符、入口缺失、`node_types` 含仍由编译期处理器承载的类型（`Harness` / `Llm` 除外）。与**另一个**插件 id 的节点类型重叠时，被跳过的是扫描顺序里**后**遇到的那一份；已经注册的那一份留着，包括它自己的其余节点类型。默认行来自 `default_sibling_binary`，它跑在**执行器进程**里：`FLOW_AGENT_PLUGIN_BIN` / `FLOW_LLM_PLUGIN_BIN` **已设置**时只看这个路径，`is_file()` 为假就返回 `None`，**不**再找兄弟文件。环境变量未设置时，才用该进程 `current_exe()` 的父目录加上 `flow-agent-plugin` / `flow-llm-plugin`。返回 `None` 就不插入行（warn 文案写成「未设且同目录无」，在变量已设但不是文件时并不准确；以返回值为准）。于是没有默认行时，后到的异 id manifest 可以声明 `harness` 或 `llm`。master 的 `discover_plugins` **今天不做**协议主版本和这道重叠检查。
+- 执行器另外会**整份**跳过一份 manifest（`load_manifest` 里 `return`，不是只丢掉冲突的那一个类型）：协议主版本不符、入口缺失、`node_types` 含仍由编译期处理器承载的类型（`Harness` / `Llm` 除外）。与**另一个**插件 id 的节点类型重叠时，被跳过的是扫描顺序里**后**遇到的那一份；已经注册的那一份留着，包括它自己的其余节点类型。默认行来自 `default_sibling_binary`，它跑在**执行器进程**里：`FLOW_AGENT_PLUGIN_BIN` / `FLOW_LLM_PLUGIN_BIN` **已设置**时只看这个路径，`is_file()` 为假就返回 `None`，**不**再找兄弟文件。环境变量未设置时，才用该进程 `current_exe()` 的父目录加上 `flow-harness-node` / `flow-llm-node`。返回 `None` 就不插入行（warn 文案写成「未设且同目录无」，在变量已设但不是文件时并不准确；以返回值为准）。于是没有默认行时，后到的异 id manifest 可以声明 `harness` 或 `llm`。master 的 `discover_plugins` **今天不做**协议主版本和这道重叠检查。
 
-执行器发现（`flow_plugin_runtime::plugin_registry::PluginRegistry::load`）：
+执行器发现（`flow_node_runtime::plugin_registry::PluginRegistry::load`）：
 
 - 进程启动调用一次（`runtime.rs` 里「不热加载」）。上面的拒绝都是 warn 并跳过，执行器会话继续。
 - `node_types` 为空的 service-only 插件不会进入路由表（注册循环无元素）。这是正确行为，不是漏加载。同一 id 的显式部署可以替换**已经插入**的默认注册（「显式部署胜过隐式默认」）。第三方 id 声明 `harness` 或 `llm`，只有默认行已经存在时才整份被拒；默认二进制不在时执行器接受这份 manifest。
 - spawn 前 `RegisteredPlugin::recheck_content_hash`（`plugin_session::open`）复核的是 `sha256(manifest 字节 ‖ entry 字节)`。常驻服务路径**没有**对等复核：`services.start` 在发现时读过入口，握手前不再读 manifest 和 entry。
-- 授予不在执行器里。执行器把 `plugin_id` 与 `content_hash` 放进 `plugin_invoke`（`task.rs`）。允许与否在 master：`policy::start_gate`（未授予则拒）、以 `PluginGrant::key`（`"{plugin_id}:{content_hash}"`）为键的 ceiling，以及 `policy::verify_plugin_identity` 把上报哈希与冻结授予比较。`flow-plugin-runtime` 里没有授予表。
+- 授予不在执行器里。执行器把 `plugin_id` 与 `content_hash` 放进 `plugin_invoke`（`task.rs`）。允许与否在 master：`policy::start_gate`（未授予则拒）、以 `PluginGrant::key`（`"{plugin_id}:{content_hash}"`）为键的 ceiling，以及 `policy::verify_plugin_identity` 把上报哈希与冻结授予比较。`flow-node-runtime` 里没有授予表。
 
 常驻服务（当前工作树已修行为，本设计不回退）：
 
@@ -326,7 +326,7 @@ flowchart LR
    1. 目录路径升序，与今天 `discover` 的 `dirs.sort()` 相同。
    2. 先放默认行，并且只模拟**这次真正 spawn 的那个执行器进程**里的 `default_sibling_binary`。程序路径不是单独再调一次 `ExecutorInvocation::locate()`。`locate()` 不读 `[execution].executor_bin`；配置加载时 `FLOW_EXECUTOR_BIN` 只是写进这个字段。本地 ipc 的召唤路径就是 `mode_from_config` 用的那个：`config.execution.executor_bin` 有值则 `ExecutorInvocation::explicit`，否则才 `locate()`。兄弟文件放在这条 `program` 旁边，不要放在 `flow-journal-server` 旁边。环境变量按函数原文，不要做成回落：
       - `FLOW_AGENT_PLUGIN_BIN` / `FLOW_LLM_PLUGIN_BIN` 已设置：该路径 `is_file()` 才是默认行。设了但不是文件 → 这一行不存在，**不**再看兄弟文件。
-      - 未设置：才看 `<executor.program 的父目录>/flow-agent-plugin` 或 `flow-llm-plugin`，且必须 `is_file()`。
+      - 未设置：才看 `<executor.program 的父目录>/flow-harness-node` 或 `flow-llm-node`，且必须 `is_file()`。
       - `execution.mode=remote`：本机没有执行器跑 `PluginRegistry::load()`。**不**用本机的 `flow-executor` 造默认行。远端进程自己的 `load()` 不在这条谓词里；master 因此不会因为本机碰巧有兄弟二进制就把第三方 `harness` / `llm` 标成 Broken。节点在远端是否路由得到，以那台机器的扫描为准。
       没有默认行时，后面的 manifest 可以声明 `harness` / `llm`。这和执行器「`None` 就不插入」一致，不是「凡是第三方 id 都拒绝」。
    3. 然后逐个 manifest。协议主版本不符（`plugin.protocol >> 16 != PROTOCOL_VERSION >> 16`；今天版本 `2`，主版本是 `0`，所以 `protocol = 1` 和 `2` 都通过）→ 整份 Broken，安装 `-32602`。`NodeType::parse` 命中且种类不是 `Harness` / `Llm` → 整份 Broken，安装 `-32602`。入口缺失 → Broken。这三步不过的 manifest 不占节点类型。
@@ -503,7 +503,7 @@ install 与 uninstall 在知道 id 之后立刻占位。install 的源目录解�
 | `plugins.install`、`plugins.uninstall` | `FLOW_JOURNAL_TOKEN`（隐式 `LocalAdmin`）或带 `admin` scope 的 API key | `admin`。在 `resolve_caller` 里与 `permissions.grant` 并列，缺 scope 为 `-32020` |
 | `permissions.grant` | 同上，已实现 | `admin`。安装不调用它 |
 | `services.start` / `stop` / `call` / `events` | 今天的 `permission_admin` 检查 | 保持。start 的错误文本仍是现有的 `-32602` "service start requires admin"，本设计不改这条已发布字符串 |
-| 节点执行 | master 按 I35 核对 | 执行器只在 `plugin_invoke` 里上报 `plugin_id` 与 `content_hash`，并在 `plugin_session::open` 里复核字节。允许与否是 `policy::start_gate` 和 `verify_plugin_identity`，对照冻结的 `PluginGrant::key`。不要在 `flow-plugin-runtime` 里再查一遍授予表 |
+| 节点执行 | master 按 I35 核对 | 执行器只在 `plugin_invoke` 里上报 `plugin_id` 与 `content_hash`，并在 `plugin_session::open` 里复核字节。允许与否是 `policy::start_gate` 和 `verify_plugin_identity`，对照冻结的 `PluginGrant::key`。不要在 `flow-node-runtime` 里再查一遍授予表 |
 | 常驻服务 | 不查 grant | 保持。`services.start` 不调用 `start_gate`。不在本设计里加一道授予 |
 
 `plugins.list` 继续对读凭据返回 `source` 路径（今天已经返回）。安装不扩大这个暴露面。`ui` 句柄仍不对非管理员出现。
@@ -695,7 +695,7 @@ flow journal plugins uninstall <plugin-id> [--stop-first]
 与今天相同，也是受支持的路径：
 
 ```sh
-cargo build --offline -p flow-plugin-sdk --example resident_echo
+cargo build --offline -p flow-custom-node-sdk --example resident_echo
 dest="${FLOW_HOME:-$HOME/.flow}/plugins/resident-echo"
 mkdir -p "$dest/bin"
 cp examples/resident-echo/plugin.toml "$dest/plugin.toml"
@@ -878,9 +878,9 @@ cp target/debug/examples/resident_echo "$dest/bin/resident_echo"
 - `crates/flow-backend/src/plugin_registry.rs`：`discover_plugins`、`content_hash`、`plugin_list_entry_with_grant`、`bundled_or_discovered`
 - `crates/flow-backend/src/plugin_config.rs`：`harness_agent_manifest` 自己拼了一遍插件根，要改为 `plugins_root()`
 - `crates/flow-backend/src/policy.rs`：`start_gate`、`verify_plugin_identity`
-- `crates/flow-plugin-runtime/src/plugin_registry.rs`：`PluginRegistry::load`、`load_manifest` 的同 id 覆盖与异 id 拒绝；`runtime.rs` 启动时加载一次
-- `crates/flow-plugin-runtime/src/plugin_session.rs`：`open` 在 spawn 前复核哈希
-- `crates/flow-plugin-runtime/src/task.rs`：`plugin_invoke` 携带 `plugin.id` 与 `content_hash`
+- `crates/flow-node-runtime/src/plugin_registry.rs`：`PluginRegistry::load`、`load_manifest` 的同 id 覆盖与异 id 拒绝；`runtime.rs` 启动时加载一次
+- `crates/flow-node-runtime/src/plugin_session.rs`：`open` 在 spawn 前复核哈希
+- `crates/flow-node-runtime/src/task.rs`：`plugin_invoke` 携带 `plugin.id` 与 `content_hash`
 - `crates/flow-config/src/plugin_manifest.rs`：`parse` / `validate`、`[service]`、legacy 权限
 - `crates/flow-rpc/src/journal_v2.rs`：`plugins_recheck`、`ServicesStart` / `Stop` / `List`、`resolve_caller`
 - `crates/flow-backend/src/journal.rs`：`services`、`service_ui`、`service_starts`、`accepts_services`、锁序注释
@@ -914,9 +914,9 @@ cp target/debug/examples/resident_echo "$dest/bin/resident_echo"
 ### PR 1 — Scan states without a new RPC
 
 - PR title: `Report broken and conflicting plugins without routing them`
-- Files/components affected: `crates/flow-backend/src/plugin_registry.rs`，`crates/flow-plugin-runtime/src/plugin_registry.rs`，`crates/flow-backend/src/plugin_config.rs` 的 `harness_agent_manifest`，`plugins_root()`（`flow-config` 或 backend 一处，三份拼接都改掉），`JournalBackend::plugins_view`，发布/`plugins.recheck` 改为消费一次 `spawn_blocking` 快照，`web/src/types.ts` 的 `PluginInfo` 可选字段，对应单测。
+- Files/components affected: `crates/flow-backend/src/plugin_registry.rs`，`crates/flow-node-runtime/src/plugin_registry.rs`，`crates/flow-backend/src/plugin_config.rs` 的 `harness_agent_manifest`，`plugins_root()`（`flow-config` 或 backend 一处，三份拼接都改掉），`JournalBackend::plugins_view`，发布/`plugins.recheck` 改为消费一次 `spawn_blocking` 快照，`web/src/types.ts` 的 `PluginInfo` 可选字段，对应单测。
 - Dependencies: 无。
-- Description: 增加 `scan_plugins()`，顺序与 `load_manifest` 相同：升序目录；默认行只模拟实际 spawn 的执行器。程序路径取 `mode_from_config` 的 ipc 结果（`config.execution.executor_bin` 优先于 `ExecutorInvocation::locate()`），再按 `default_sibling_binary` 原文：`FLOW_*_PLUGIN_BIN` 已设置但不是文件则没有默认行，不回落兄弟文件；未设置才看该 `program` 旁的 `flow-agent-plugin` / `flow-llm-plugin`。`execution.mode=remote` 不插入本机默认行。单测要覆盖 `executor_bin` 与 journal 二进制不在同一目录，以及变量已设但路径不存在。协议主版本、内置类型名、入口缺失：整份 Broken。异 id 重叠：先接受的留下，后一份整份 Broken。同 id 两份目录仍是两份 Conflict。没有默认行时第三方 id 可以声明 `harness` / `llm`。`plugin.toml` 大于 256 KiB 的已安装目录也是 Broken。跳过点目录。绝对入口、已有符号链接、超过 256 MiB 的入口保持可路由。list 缓存按 mtime+len。不改 `services.start` 的进程模型。行为变化以 Rollout 第 1 步为准。
+- Description: 增加 `scan_plugins()`，顺序与 `load_manifest` 相同：升序目录；默认行只模拟实际 spawn 的执行器。程序路径取 `mode_from_config` 的 ipc 结果（`config.execution.executor_bin` 优先于 `ExecutorInvocation::locate()`），再按 `default_sibling_binary` 原文：`FLOW_*_PLUGIN_BIN` 已设置但不是文件则没有默认行，不回落兄弟文件；未设置才看该 `program` 旁的 `flow-harness-node` / `flow-llm-node`。`execution.mode=remote` 不插入本机默认行。单测要覆盖 `executor_bin` 与 journal 二进制不在同一目录，以及变量已设但路径不存在。协议主版本、内置类型名、入口缺失：整份 Broken。异 id 重叠：先接受的留下，后一份整份 Broken。同 id 两份目录仍是两份 Conflict。没有默认行时第三方 id 可以声明 `harness` / `llm`。`plugin.toml` 大于 256 KiB 的已安装目录也是 Broken。跳过点目录。绝对入口、已有符号链接、超过 256 MiB 的入口保持可路由。list 缓存按 mtime+len。不改 `services.start` 的进程模型。行为变化以 Rollout 第 1 步为准。
 
 ### PR 2 — Lifecycle reservations and cross-process verification-to-spawn leases
 
