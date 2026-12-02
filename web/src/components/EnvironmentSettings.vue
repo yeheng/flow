@@ -375,8 +375,8 @@ async function removeSecret(row: SecretInfo): Promise<void> {
     <p v-else-if="loading" class="empty">加载中…</p>
 
     <template v-else-if="mode === 'environments'">
-      <div v-if="visibleEnvironments.length" class="table-scroll">
-        <table>
+      <div v-if="visibleEnvironments.length" class="table-shell">
+        <table class="data-table">
           <thead>
             <tr>
               <th>名称</th>
@@ -454,8 +454,8 @@ async function removeSecret(row: SecretInfo): Promise<void> {
     </template>
 
     <template v-else>
-      <div v-if="visibleSecrets.length" class="table-scroll">
-        <table>
+      <div v-if="visibleSecrets.length" class="table-shell">
+        <table class="data-table">
           <thead>
             <tr>
               <th>名称</th>

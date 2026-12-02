@@ -23,6 +23,7 @@ import LogConsole from "../components/LogConsole.vue";
 import NodeInspector from "../components/NodeInspector.vue";
 import ResizeHandle from "../components/ResizeHandle.vue";
 import AppButton from "../components/AppButton.vue";
+import NavUser from "../components/layout/NavUser.vue";
 import RegressionDialog from "../components/RegressionDialog.vue";
 import RunComparePanel from "../components/RunComparePanel.vue";
 import { usePanelResize } from "../state/panel-resize";

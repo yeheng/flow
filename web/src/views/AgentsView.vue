@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import AppButton from "../components/AppButton.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
 import WorkflowAgentsPanel from "../components/WorkflowAgentsPanel.vue";
 
 /**
@@ -11,18 +12,12 @@ const panel = ref<InstanceType<typeof WorkflowAgentsPanel> | null>(null);
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
-      <h2>
-        Agent 节点
-        <span class="muted">远程执行节点，整次 Run 由同一节点编排</span>
-      </h2>
-      <div class="header-actions">
-        <AppButton :disabled="!panel || panel.busy" @click="panel?.refresh()">刷新</AppButton>
-      </div>
-    </div>
+  <BasicPage title="Agent 节点" description="远程执行节点，整次 Run 由同一节点编排">
+    <template #actions>
+      <AppButton :disabled="!panel || panel.busy" @click="panel?.refresh()">刷新</AppButton>
+    </template>
     <WorkflowAgentsPanel ref="panel" />
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>

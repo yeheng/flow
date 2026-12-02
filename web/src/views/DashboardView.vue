@@ -13,6 +13,7 @@ import { copyWithToast } from "../state/clipboard";
 import type { ApprovalItem, RunRecord, RunStats } from "../types";
 import { Activity, CircleCheck, ListTree, Workflow } from "@lucide/vue";
 import AppButton from "../components/AppButton.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
 import ApprovalCard from "../components/ApprovalCard.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -130,14 +131,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page space-y-4">
-    <div class="page-header">
-      <div>
-        <h2>仪表盘</h2>
-        <p class="page-desc">工作流、运行和待审批的当前状态。</p>
-      </div>
+  <BasicPage class="space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
+    <template #actions>
       <AppButton @click="refresh()">刷新</AppButton>
-    </div>
+    </template>
 
     <div v-if="error" role="alert" class="error-banner">
       <span>
@@ -318,7 +315,7 @@ onUnmounted(() => {
         <p v-else-if="!error && rates.length === 0" class="wf-empty px-6">暂无数据</p>
       </CardContent>
     </Card>
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>

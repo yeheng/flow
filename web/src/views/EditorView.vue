@@ -29,6 +29,7 @@ import { saveWorkflowAsNodeTemplate } from "../state/templates";
 import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
 import AppButton from "../components/AppButton.vue";
+import NavUser from "../components/layout/NavUser.vue";
 import RawWorkflowEditor from "../components/RawWorkflowEditor.vue";
 import CanvasPermissionsModal from "../components/CanvasPermissionsModal.vue";
 import type { ValidationError } from "../state/validation";
@@ -424,6 +425,7 @@ const legacyPermissions = computed(
         >
           {{ runDrawerOpen ? "控制台 ▾" : "控制台 ▴" }}
         </AppButton>
+        <NavUser class="ms-auto" />
       </div>
     </div>
     <!-- legacy：无权限块的旧工作流（含副作用节点）不能启动新 run，引导去权限页 -->

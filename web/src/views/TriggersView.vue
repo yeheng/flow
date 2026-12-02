@@ -14,6 +14,8 @@ import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { Definition, Schedule, VersionMeta, Webhook } from "../types";
 import AppButton from "../components/AppButton.vue";
+import DataTable from "../components/data-table/DataTable.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
 import WorkflowInputForm from "../components/WorkflowInputForm.vue";
 
 /** 触发器页：定时调度（schedule.*）+ webhook（webhook.*），作用于单个工作流 */
@@ -21,6 +23,31 @@ const props = defineProps<{ workflowId: string }>();
 
 const schedules = ref<Schedule[]>([]);
 const webhooks = ref<Webhook[]>([]);
+const scheduleSearch = ref("");
+const webhookSearch = ref("");
+const schedulePage = ref(1);
+const webhookPage = ref(1);
+const triggerPageSize = 10;
+const scheduleQuery = computed(() => scheduleSearch.value.trim().toLowerCase());
+const webhookQuery = computed(() => webhookSearch.value.trim().toLowerCase());
+const filteredSchedules = computed(() =>
+  schedules.value.filter((item) => !scheduleQuery.value || item.cron_expr.toLowerCase().includes(scheduleQuery.value) || item.id.toLowerCase().includes(scheduleQuery.value)),
+);
+const filteredWebhooks = computed(() =>
+  webhooks.value.filter((item) => !webhookQuery.value || item.token.toLowerCase().includes(webhookQuery.value)),
+);
+const scheduleRows = computed(() =>
+  filteredSchedules.value.slice((schedulePage.value - 1) * triggerPageSize, schedulePage.value * triggerPageSize),
+);
+const webhookRows = computed(() =>
+  filteredWebhooks.value.slice((webhookPage.value - 1) * triggerPageSize, webhookPage.value * triggerPageSize),
+);
+watch(scheduleQuery, () => {
+  schedulePage.value = 1;
+});
+watch(webhookQuery, () => {
+  webhookPage.value = 1;
+});
 /** 首次拉取完成前不展示空态，避免「暂无…」闪烁 */
 const loaded = ref(false);
 /** 刷新失败：展示错误条并保留上一次成功的列表，成功后清空 */
@@ -461,20 +488,19 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
+  <BasicPage>
+    <template #title>
       <h2>
         触发器
         <span class="muted">{{ workflowName || workflowId }}</span>
       </h2>
-      <div class="header-actions">
-        <AppButton @click="refresh()">刷新</AppButton>
-        <!-- 工作流子页互跳 -->
-        <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}`">打开编辑器 →</RouterLink>
-      </div>
-    </div>
+    </template>
+    <template #actions>
+      <AppButton @click="refresh()">刷新</AppButton>
+      <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
+      <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
+      <RouterLink class="link" :to="`/workflows/${workflowId}`">打开编辑器 →</RouterLink>
+    </template>
 
     <div v-if="error" role="alert" class="error-banner">
       <span>加载触发器失败：{{ error }}</span>
@@ -502,9 +528,18 @@ onUnmounted(() => {
           新建调度
         </AppButton>
       </form>
-      <div class="table-shell">
-      <table class="data-table">
-        <thead>
+      <DataTable
+        v-model:search="scheduleSearch"
+        v-model:page="schedulePage"
+        search-label="搜索调度"
+        search-placeholder="搜索 cron 或 ID"
+        :loading="!loaded"
+        :empty-text="error ? '' : scheduleQuery ? '没有匹配的调度' : '暂无调度。调度按本地时间触发，每次触发运行当前已发布版本。'"
+        :page-size="triggerPageSize"
+        :total="filteredSchedules.length"
+        @retry="refresh()"
+      >
+        <template #head>
           <tr>
             <th>cron</th>
             <th>下次触发</th>
@@ -513,9 +548,8 @@ onUnmounted(() => {
             <th>创建时间</th>
             <th>操作</th>
           </tr>
-        </thead>
-        <tbody>
-          <template v-for="s in schedules" :key="s.id">
+        </template>
+          <template v-for="s in scheduleRows" :key="s.id">
             <tr>
               <td class="mono">{{ s.cron_expr }} · {{ s.environment_id ?? "default" }}</td>
               <td :title="s.next_fire_at ?? undefined">{{ fmtTime(s.next_fire_at) }}</td>
@@ -574,13 +608,7 @@ onUnmounted(() => {
               </td>
             </tr>
           </template>
-        </tbody>
-      </table>
-      </div>
-      <p v-if="!loaded" class="wf-empty">加载中…</p>
-      <p v-else-if="!error && schedules.length === 0" class="wf-empty">
-        暂无调度。调度按本地时间触发，每次触发运行当前已发布版本。
-      </p>
+      </DataTable>
     </section>
 
     <section class="section">
@@ -590,18 +618,26 @@ onUnmounted(() => {
           新建 webhook
         </AppButton>
       </div>
-      <div class="table-shell">
-      <table class="data-table">
-        <thead>
+      <DataTable
+        v-model:search="webhookSearch"
+        v-model:page="webhookPage"
+        search-label="搜索 webhook"
+        search-placeholder="搜索 token"
+        :loading="!loaded"
+        :empty-text="error ? '' : webhookQuery ? '没有匹配的 webhook' : '暂无 webhook。POST 请求体（JSON）会作为 run 的 input，触发当前已发布版本。'"
+        :page-size="triggerPageSize"
+        :total="filteredWebhooks.length"
+        @retry="refresh()"
+      >
+        <template #head>
           <tr>
             <th>Hook URL</th>
             <th>状态</th>
             <th>创建时间</th>
             <th>操作</th>
           </tr>
-        </thead>
-        <tbody>
-          <template v-for="w in webhooks" :key="w.token">
+        </template>
+          <template v-for="w in webhookRows" :key="w.token">
             <tr>
               <td class="mono hook-url">{{ hookUrl(w) }}</td>
               <td>
@@ -740,15 +776,9 @@ onUnmounted(() => {
               </td>
             </tr>
           </template>
-        </tbody>
-      </table>
-      </div>
-      <p v-if="!loaded" class="wf-empty">加载中…</p>
-      <p v-else-if="!error && webhooks.length === 0" class="wf-empty">
-        暂无 webhook。POST 请求体（JSON）会作为 run 的 input，触发当前已发布版本。
-      </p>
+      </DataTable>
     </section>
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>

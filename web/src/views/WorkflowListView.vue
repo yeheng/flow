@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import * as api from "../api/flow";
 import { createWorkflow, editor, refreshWorkflows, removeWorkflow } from "../state/editor";
@@ -7,7 +7,11 @@ import { importWorkflow, parseImportDocument } from "../state/workflow-io";
 import { errText } from "../rpc/client";
 import { confirmDialog, promptDialog } from "../state/modal";
 import { toast } from "../state/toast";
-import AppButton from "../components/AppButton.vue";
+import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import BasicPage from "../components/layout/BasicPage.vue";
+import DataTable from "../components/data-table/DataTable.vue";
+import RowActions from "../components/data-table/RowActions.vue";
 
 const router = useRouter();
 
@@ -18,6 +22,20 @@ const error = ref("");
 const creating = ref(false);
 /** 正在删除的工作流 id：只禁用对应行的删除按钮 */
 const deletingId = ref<string | null>(null);
+const search = ref("");
+const page = ref(1);
+const pageSize = 10;
+const query = computed(() => search.value.trim().toLowerCase());
+const filtered = computed(() =>
+  editor.workflows.filter((item) => {
+    if (!query.value) return true;
+    return item.name.toLowerCase().includes(query.value) || item.workflow_id.toLowerCase().includes(query.value);
+  }),
+);
+const rows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+watch(query, () => {
+  page.value = 1;
+});
 
 async function refresh(): Promise<void> {
   try {
@@ -110,20 +128,13 @@ async function onFileChange(event: Event): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
-      <div>
-        <h2>工作流</h2>
-        <p class="page-desc">新建、导入，或打开已有流程。</p>
-      </div>
-      <span class="header-actions">
-        <AppButton :disabled="importing" @click="onPickFile">
-          {{ importing ? "导入中…" : "导入" }}
-        </AppButton>
-        <AppButton variant="primary" :disabled="creating" @click="onCreate">新建</AppButton>
-      </span>
-    </div>
-    <!-- 文件选择器藏在按钮后：accept 限定 json；value 清空见 onFileChange -->
+  <BasicPage title="工作流" description="新建、导入，或打开已有流程。">
+    <template #actions>
+      <Button variant="outline" type="button" :disabled="importing" @click="onPickFile">
+        {{ importing ? "导入中…" : "导入" }}
+      </Button>
+      <Button type="button" :disabled="creating" @click="onCreate">新建</Button>
+    </template>
     <input
       ref="fileInput"
       type="file"
@@ -131,63 +142,64 @@ async function onFileChange(event: Event): Promise<void> {
       class="import-input"
       @change="onFileChange"
     />
-    <div v-if="error" role="alert" class="error-banner">
-      <span>加载工作流失败：{{ error }}</span>
-      <AppButton @click="refresh()">重试</AppButton>
-    </div>
-    <div class="table-shell">
-    <table class="data-table">
-      <thead>
+    <DataTable
+      v-model:search="search"
+      v-model:page="page"
+      search-label="搜索工作流"
+      search-placeholder="搜索名称或 ID"
+      :loading="!loaded"
+      :error="error ? `加载工作流失败：${error}` : ''"
+      :empty-text="query ? '没有匹配的工作流' : '暂无工作流，点击「新建」开始'"
+      :page-size="pageSize"
+      :total="filtered.length"
+      @retry="refresh()"
+    >
+      <template #head>
         <tr>
           <th>名称</th>
           <th>最新版本</th>
           <th>已发布版本</th>
-          <th>操作</th>
+          <th class="w-12"></th>
         </tr>
-      </thead>
-      <tbody>
-        <tr v-for="w in editor.workflows" :key="w.workflow_id">
-          <td class="wf-cell">
-            <RouterLink class="link" :to="`/workflows/${w.workflow_id}`">{{ w.name }}</RouterLink>
-          </td>
-          <td>v{{ w.latest_version }}</td>
-          <td>
-            <span v-if="w.published_version" class="published">v{{ w.published_version }}</span>
-            <span v-else class="muted">—</span>
-          </td>
-          <td class="actions">
-            <RouterLink class="link" :to="`/workflows/${w.workflow_id}`">打开</RouterLink>
-            <RouterLink class="link" :to="`/workflows/${w.workflow_id}/versions`">版本</RouterLink>
-            <RouterLink class="link" :to="`/workflows/${w.workflow_id}/triggers`"
-              >触发器</RouterLink
-            >
-            <RouterLink class="link" :to="`/workflows/${w.workflow_id}/runs`">运行记录</RouterLink>
-            <AppButton
-              variant="link-danger"
+      </template>
+      <tr v-for="w in rows" :key="w.workflow_id">
+        <td class="wf-cell">
+          <RouterLink class="link" :to="`/workflows/${w.workflow_id}`">{{ w.name }}</RouterLink>
+        </td>
+        <td>v{{ w.latest_version }}</td>
+        <td>
+          <span v-if="w.published_version" class="published">v{{ w.published_version }}</span>
+          <span v-else class="muted">—</span>
+        </td>
+        <td class="text-right">
+          <RowActions>
+            <DropdownMenuItem as-child>
+              <RouterLink :to="`/workflows/${w.workflow_id}`">打开</RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem as-child>
+              <RouterLink :to="`/workflows/${w.workflow_id}/versions`">版本</RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem as-child>
+              <RouterLink :to="`/workflows/${w.workflow_id}/triggers`">触发器</RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem as-child>
+              <RouterLink :to="`/workflows/${w.workflow_id}/runs`">运行记录</RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
               :disabled="deletingId === w.workflow_id"
               @click="onDelete(w.workflow_id)"
             >
               删除
-            </AppButton>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    </div>
-    <p v-if="!loaded" class="wf-empty">加载中…</p>
-    <p v-else-if="!error && editor.workflows.length === 0" class="wf-empty">
-      暂无工作流，点击「新建」开始
-    </p>
-  </div>
+            </DropdownMenuItem>
+          </RowActions>
+        </td>
+      </tr>
+    </DataTable>
+  </BasicPage>
 </template>
 
 <style scoped>
-.header-actions {
-  display: inline-flex;
-  gap: 8px;
-}
-
-/* 文件选择器只作按钮背后的通道，不占布局 */
 .import-input {
   display: none;
 }

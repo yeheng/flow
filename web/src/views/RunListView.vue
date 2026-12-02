@@ -23,6 +23,8 @@ import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { RunRecord } from "../types";
 import AppButton from "../components/AppButton.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
+import DataTable from "../components/data-table/DataTable.vue";
 
 /** 全局运行历史（/runs）与单工作流运行历史（/workflows/:id/runs）共用：后者传 workflowId 过滤 */
 const props = defineProps<{ workflowId?: string }>();
@@ -224,13 +226,28 @@ watch(() => props.workflowId, resetAndRefresh);
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
+  <BasicPage description="按状态和来源查看运行。取消只对未结束的运行生效。">
+    <template #title>
       <h2>
         运行记录
         <span v-if="workflowId" class="muted">{{ workflowNames.get(workflowId) ?? workflowId }}</span>
       </h2>
-      <div class="header-tools">
+    </template>
+    <template #actions>
+      <span v-if="workflowId" class="wf-links">
+        <RouterLink class="link" :to="`/workflows/${workflowId}`">编辑器</RouterLink>
+        <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
+        <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
+      </span>
+    </template>
+    <DataTable
+      :loading="!loaded && runs.length === 0"
+      :error="loadError && runs.length === 0 ? `加载运行记录失败：${loadError}` : ''"
+      empty-text="暂无运行记录"
+      :total="runs.length"
+      @retry="resetAndRefresh"
+    >
+      <template #filters>
         <select v-model="sourceFilter" class="status-filter" aria-label="来源筛选">
           <option v-for="o in SOURCE_OPTIONS" :key="o.value" :value="o.value">
             {{ o.label }}
@@ -241,16 +258,8 @@ watch(() => props.workflowId, resetAndRefresh);
             {{ o.label }}
           </option>
         </select>
-        <span v-if="workflowId" class="wf-links">
-          <RouterLink class="link" :to="`/workflows/${workflowId}`">编辑器</RouterLink>
-          <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
-          <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
-        </span>
-      </div>
-    </div>
-    <div class="table-shell">
-    <table class="data-table">
-      <thead>
+      </template>
+      <template #head>
         <tr>
           <th>Run</th>
           <th v-if="!workflowId">工作流</th>
@@ -260,8 +269,7 @@ watch(() => props.workflowId, resetAndRefresh);
           <th>耗时</th>
           <th>操作</th>
         </tr>
-      </thead>
-      <tbody>
+      </template>
         <tr v-for="r in runs" :key="r.id">
           <td>
             <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
@@ -303,24 +311,18 @@ watch(() => props.workflowId, resetAndRefresh);
             </AppButton>
           </td>
         </tr>
-      </tbody>
-    </table>
-    </div>
-    <p v-if="degraded" class="degraded-hint">
-      列表含超大值，已降级为原始快照扫描（手动刷新；单次最多扫描 8192 条）。
-      <AppButton variant="link" @click="resetAndRefresh">刷新</AppButton>
-      <template v-if="degradedScanTruncated"> · 扫描被截断，更旧数据未知</template>
-    </p>
-    <p v-if="!loaded" class="wf-empty">加载中…</p>
-    <div v-else-if="loadError && runs.length === 0" role="alert" class="error-banner">
-      <span>加载运行记录失败：{{ loadError }}</span>
-      <AppButton variant="link" @click="resetAndRefresh">重试</AppButton>
-    </div>
-    <p v-else-if="runs.length === 0" class="wf-empty">暂无运行记录</p>
-    <div v-if="hasMore" class="load-more">
-      <AppButton :disabled="loadingMore" @click="loadMore">加载更多</AppButton>
-    </div>
-  </div>
+      <template #footer>
+        <p v-if="degraded" class="degraded-hint">
+          列表含超大值，已降级为原始快照扫描（手动刷新；单次最多扫描 8192 条）。
+          <AppButton variant="link" @click="resetAndRefresh">刷新</AppButton>
+          <template v-if="degradedScanTruncated"> · 扫描被截断，更旧数据未知</template>
+        </p>
+        <div v-if="hasMore" class="load-more">
+          <AppButton :disabled="loadingMore" @click="loadMore">加载更多</AppButton>
+        </div>
+      </template>
+    </DataTable>
+  </BasicPage>
 </template>
 
 <style scoped>

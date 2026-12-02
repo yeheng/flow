@@ -5,13 +5,11 @@ import { client } from "./rpc/client";
 import AppToasts from "./components/AppToasts.vue";
 import AppModal from "./components/AppModal.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
-import CommandMenu from "./components/layout/CommandMenu.vue";
 import ConfigDrawer from "./components/layout/ConfigDrawer.vue";
 import HeaderBar from "./components/layout/HeaderBar.vue";
+import NavUser from "./components/layout/NavUser.vue";
 import ProfileMenu from "./components/layout/ProfileMenu.vue";
-import SearchButton from "./components/layout/SearchButton.vue";
 import ThemeSwitch from "./components/layout/ThemeSwitch.vue";
-import TopNav from "./components/layout/TopNav.vue";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { environments, refreshEnvironments, selectedEnvironment } from "./state/environments";
 import { refreshSecrets } from "./state/editor";
@@ -48,18 +46,18 @@ watch(
     <AppSidebar />
     <SidebarInset class="@container/content h-svh min-h-0 overflow-hidden md:h-[calc(100svh-1rem)]">
       <HeaderBar v-if="!instrument">
-        <TopNav class="me-auto" />
-        <SearchButton />
-        <ThemeSwitch />
-        <ConfigDrawer />
-        <ProfileMenu />
+        <div class="ms-auto flex items-center gap-3">
+          <NavUser />
+          <ThemeSwitch />
+          <ConfigDrawer />
+          <ProfileMenu />
+        </div>
       </HeaderBar>
       <div id="content" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <RouterView />
       </div>
     </SidebarInset>
   </SidebarProvider>
-  <CommandMenu />
   <AppToasts />
   <AppModal />
 </template>
@@ -82,3 +80,4 @@ watch(
   translate: 0 0.75rem;
 }
 </style>
+

@@ -21,6 +21,7 @@ import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
 import AppButton from "../components/AppButton.vue";
 import { Separator } from "@/components/ui/separator";
+import TwoCol from "../components/layout/TwoCol.vue";
 
 /**
  * 设置页按功能分区，服务、执行和 Harness 共用一份配置草稿。
@@ -450,8 +451,8 @@ async function onReset(): Promise<void> {
       </div>
     </div>
     <Separator />
-    <div class="settings-body">
-      <aside class="settings-nav-wrap">
+    <TwoCol>
+      <template #aside>
         <div class="settings-tabs" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
           <AppButton
             v-for="tab in visibleTabs"
@@ -469,7 +470,7 @@ async function onReset(): Promise<void> {
             {{ tab.label }}
           </AppButton>
         </div>
-      </aside>
+      </template>
     <div
       id="settings-panel"
       :aria-labelledby="`settings-tab-${activeTab}`"
@@ -719,7 +720,8 @@ async function onReset(): Promise<void> {
           <div v-else-if="customNodes.length === 0" class="empty">
             暂无已部署的自定义节点包。
           </div>
-          <table v-else class="table">
+          <div v-else class="table-shell">
+          <table class="data-table">
             <thead>
               <tr>
                 <th>自定义节点包</th>
@@ -766,6 +768,7 @@ async function onReset(): Promise<void> {
               </tr>
             </tbody>
           </table>
+          </div>
           <div v-if="customNodeViolations && customNodeViolations.length > 0" class="empty">
             {{ customNodeViolations.length }} 处已发布定义与当前节点包不符（详见运行日志）：
             <ul>
@@ -782,7 +785,7 @@ async function onReset(): Promise<void> {
         <ResidentServicesPanel ref="residentPanel" />
       </template>
     </div>
-    </div>
+    </TwoCol>
   </main>
 </template>
 
@@ -823,8 +826,9 @@ async function onReset(): Promise<void> {
 }
 
 .settings-tabs button[aria-selected="true"] {
-  background: var(--muted);
-  color: var(--foreground);
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+  color: var(--primary);
+  font-weight: 600;
 }
 
 .settings-panel {

@@ -18,11 +18,33 @@ import { copyWithToast } from "../state/clipboard";
 import { diffDefinitions, isEmptyDiff, type DefinitionDiff } from "../state/diff";
 import type { Definition, VersionMeta } from "../types";
 import AppButton from "../components/AppButton.vue";
+import DataTable from "../components/data-table/DataTable.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
 
 const props = defineProps<{ workflowId: string }>();
 const router = useRouter();
 
 const versions = ref<VersionMeta[]>([]);
+const versionSearch = ref("");
+const versionPage = ref(1);
+const versionPageSize = 10;
+const versionQuery = computed(() => versionSearch.value.trim().toLowerCase());
+const filteredVersions = computed(() =>
+  versions.value.filter((item) => {
+    if (!versionQuery.value) return true;
+    return (
+      String(item.version).includes(versionQuery.value) ||
+      item.checksum.toLowerCase().includes(versionQuery.value) ||
+      item.status.toLowerCase().includes(versionQuery.value)
+    );
+  }),
+);
+const versionRows = computed(() =>
+  filteredVersions.value.slice((versionPage.value - 1) * versionPageSize, versionPage.value * versionPageSize),
+);
+watch(versionQuery, () => {
+  versionPage.value = 1;
+});
 /** 首次拉取完成前不展示空态，避免「暂无…」闪烁 */
 const loaded = ref(false);
 /** 拉取失败：错误条 + 重试，而不是把失败当「还没有保存过版本」 */
@@ -193,27 +215,38 @@ async function copyChecksum(checksum: string): Promise<void> {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
+  <BasicPage>
+    <template #title>
       <h2>
         版本历史
         <span class="muted">{{ workflowName || workflowId }}</span>
       </h2>
+    </template>
+    <template #actions>
       <span class="header-links">
         <RouterLink class="link" :to="`/workflows/${workflowId}`">打开编辑器 →</RouterLink>
         <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
         <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
       </span>
-    </div>
+    </template>
 
     <div v-if="error" role="alert" class="error-banner">
       <span>加载版本失败：{{ error }}</span>
       <AppButton @click="load()">重试</AppButton>
     </div>
 
-    <div class="table-shell">
-    <table class="data-table">
-      <thead>
+    <DataTable
+      v-model:search="versionSearch"
+      v-model:page="versionPage"
+      search-label="搜索版本"
+      search-placeholder="搜索版本号或校验和"
+      :loading="!loaded"
+      :empty-text="error ? '' : versionQuery ? '没有匹配的版本' : '该工作流还没有保存过版本'"
+      :page-size="versionPageSize"
+      :total="filteredVersions.length"
+      @retry="load()"
+    >
+      <template #head>
         <tr>
           <th>版本</th>
           <th>状态</th>
@@ -221,10 +254,9 @@ async function copyChecksum(checksum: string): Promise<void> {
           <th>创建时间</th>
           <th>操作</th>
         </tr>
-      </thead>
-      <tbody>
+      </template>
         <tr
-          v-for="v in versions"
+          v-for="v in versionRows"
           :key="v.version"
           :class="{ 'row-published': v.version === publishedVersion }"
         >
@@ -255,11 +287,7 @@ async function copyChecksum(checksum: string): Promise<void> {
             </AppButton>
           </td>
         </tr>
-      </tbody>
-    </table>
-    </div>
-    <p v-if="!loaded" class="wf-empty">加载中…</p>
-    <p v-else-if="!error && versions.length === 0" class="wf-empty">该工作流还没有保存过版本</p>
+    </DataTable>
 
     <div v-if="versions.length > 0" class="diff-section">
       <h3>版本对比</h3>
@@ -330,7 +358,7 @@ async function copyChecksum(checksum: string): Promise<void> {
       </template>
       <p v-else-if="compareA !== null && compareB !== null" class="wf-empty">对比加载中…</p>
     </div>
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>
