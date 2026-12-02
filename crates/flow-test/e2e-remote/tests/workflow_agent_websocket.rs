@@ -4,22 +4,20 @@ use flow_test_support::{
     wait_run_terminal, Conn,
 };
 use serde_json::json;
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 use tokio::process::{Child, Command};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
 
 const AGENT_ID: &str = "runner-a";
 
-fn runner(state: &Path) -> Command {
-    let mut command = Command::new(io::agent_bin());
+fn runner(program: &Path, state: &Path) -> Command {
+    let mut command = Command::new(program);
     command
         .current_dir(state)
         .env_clear()
         .env("FLOW_HOME", state)
         .arg("--state-dir")
         .arg(state)
-        .arg("--executor-bin")
-        .arg(io::executor_bin())
         .kill_on_drop(true);
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
@@ -56,6 +54,13 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                 let client = ctx.client().await;
                 let url = format!("ws://{}{CONTROL_PATH}", ctx.http_addr());
                 let state = tempfile::tempdir().unwrap();
+                let bin = state.path().join("bin");
+                fs::create_dir(&bin).unwrap();
+                let agent = io::agent_bin();
+                let executor = io::executor_bin();
+                let program = bin.join(agent.file_name().unwrap());
+                fs::copy(&agent, &program).unwrap();
+                fs::copy(&executor, bin.join(executor.file_name().unwrap())).unwrap();
                 let invitation = try_call_json(
                     &client,
                     "agents.invite",
@@ -74,7 +79,7 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                     Err(Error::Http(response)) if response.status().as_u16() == 401
                 ));
 
-                let mut child = runner(state.path())
+                let mut child = runner(&program, state.path())
                     .args(["--master-url", &url, "--agent-id", AGENT_ID, "--slots", "2"])
                     .env(
                         "FLOW_AGENT_ENROLLMENT_TOKEN",
@@ -125,7 +130,7 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                 }
                 stop(&mut child).await;
 
-                let mut child = runner(state.path()).spawn().unwrap();
+                let mut child = runner(&program, state.path()).spawn().unwrap();
                 run_and_verify(&client, &workflow_id).await;
                 let registry = call_json(&client, "agents.list", json!({})).await;
                 assert_eq!(registry["agents"][0]["agent_id"], AGENT_ID);

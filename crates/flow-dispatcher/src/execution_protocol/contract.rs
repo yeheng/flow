@@ -182,7 +182,11 @@ pub const DURABLE_WAIT_TIMEOUT_MS: u64 = 120_000;
 
 /// 执行器二进制名称（独立二进制的打包/定位契约，I09）。
 /// 主进程（flow-journal-server / flow-agent）缺省在自身同目录定位该名字的兄弟文件。
-pub const EXECUTOR_BIN_NAME: &str = "flow-executor";
+pub const EXECUTOR_BIN_NAME: &str = if cfg!(windows) {
+    "flow-executor.exe"
+} else {
+    "flow-executor"
+};
 
 /// 执行器进程召唤描述：程序路径。
 ///
