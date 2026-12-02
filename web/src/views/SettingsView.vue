@@ -16,9 +16,11 @@ import type {
   CustomNodeViolation,
   RemoteExecutionConfig,
 } from "../types";
+import { Bot, Cpu, KeyRound, Layers, Puzzle, Server, Variable } from "@lucide/vue";
 import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
 import AppButton from "../components/AppButton.vue";
+import { Separator } from "@/components/ui/separator";
 
 /**
  * 设置页按功能分区，服务、执行和 Harness 共用一份配置草稿。
@@ -58,13 +60,13 @@ const model = computed(
 );
 
 const tabs = [
-  { id: "service", label: "服务" },
-  { id: "execution", label: "执行器" },
-  { id: "harness", label: "Harness" },
-  { id: "environments", label: "运行环境" },
-  { id: "variables", label: "环境变量" },
-  { id: "secrets", label: "密钥" },
-  { id: "custom-nodes", label: "自定义节点与服务" },
+  { id: "service", label: "服务", icon: Server },
+  { id: "execution", label: "执行器", icon: Cpu },
+  { id: "harness", label: "Harness", icon: Bot },
+  { id: "environments", label: "运行环境", icon: Layers },
+  { id: "variables", label: "环境变量", icon: Variable },
+  { id: "secrets", label: "密钥", icon: KeyRound },
+  { id: "custom-nodes", label: "自定义节点与服务", icon: Puzzle },
 ] as const;
 type SettingsTab = (typeof tabs)[number]["id"];
 const visibleTabs = tabs.filter((tab) => tab.id !== "service" || !isDesktop());
@@ -94,7 +96,9 @@ function navigateTabs(event: KeyboardEvent): void {
   const last = visibleTabs.length - 1;
   const offsets = {
     ArrowLeft: index === 0 ? last : index - 1,
+    ArrowUp: index === 0 ? last : index - 1,
     ArrowRight: index === last ? 0 : index + 1,
+    ArrowDown: index === last ? 0 : index + 1,
     Home: 0,
     End: last,
   };
@@ -424,37 +428,48 @@ async function onReset(): Promise<void> {
 <template>
   <main class="settings">
     <div class="settings-head">
-      <h2>设置</h2>
-      <span v-if="configTab && configPath" class="config-path" :title="configPath">{{
-        configPath
-      }}</span>
-      <span class="spacer" />
-      <AppButton v-if="configTab && dirty" variant="ghost" :disabled="saving" @click="onReset"
-        >放弃修改</AppButton
-      >
-      <AppButton
-        v-if="configTab"
-        variant="primary"
-        :disabled="saving || !dirty || loading"
-        @click="onSave"
-      >
-        {{ saving ? "保存中…" : "保存（重启后生效）" }}
-      </AppButton>
+      <div>
+        <h2>设置</h2>
+        <p class="page-desc">连接、执行器、环境和密钥。配置修改重启后生效。</p>
+      </div>
+      <div class="settings-actions">
+        <span v-if="configTab && configPath" class="config-path" :title="configPath">{{
+          configPath
+        }}</span>
+        <AppButton v-if="configTab && dirty" variant="ghost" :disabled="saving" @click="onReset"
+          >放弃修改</AppButton
+        >
+        <AppButton
+          v-if="configTab"
+          variant="primary"
+          :disabled="saving || !dirty || loading"
+          @click="onSave"
+        >
+          {{ saving ? "保存中…" : "保存（重启后生效）" }}
+        </AppButton>
+      </div>
     </div>
-
-    <div class="settings-tabs" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
-      <AppButton
-        v-for="tab in visibleTabs"
-        :id="`settings-tab-${tab.id}`"
-        :key="tab.id"
-        role="tab"
-        :aria-selected="activeTab === tab.id"
-        aria-controls="settings-panel"
-        :tabindex="activeTab === tab.id ? 0 : -1"
-        @click="selectTab(tab.id)"
-        >{{ tab.label }}</AppButton
-      >
-    </div>
+    <Separator />
+    <div class="settings-body">
+      <aside class="settings-nav-wrap">
+        <div class="settings-tabs" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
+          <AppButton
+            v-for="tab in visibleTabs"
+            :id="`settings-tab-${tab.id}`"
+            :key="tab.id"
+            class="settings-tab"
+            variant="ghost"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            aria-controls="settings-panel"
+            :tabindex="activeTab === tab.id ? 0 : -1"
+            @click="selectTab(tab.id)"
+          >
+            <component :is="tab.icon" class="size-4" />
+            {{ tab.label }}
+          </AppButton>
+        </div>
+      </aside>
     <div
       id="settings-panel"
       :aria-labelledby="`settings-tab-${activeTab}`"
@@ -767,54 +782,106 @@ async function onReset(): Promise<void> {
         <ResidentServicesPanel ref="residentPanel" />
       </template>
     </div>
+    </div>
   </main>
 </template>
 
 <style scoped>
 .settings {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 40px;
+  padding: 1.5rem 1rem 2rem;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  max-width: 1080px;
+  gap: 1rem;
+  width: min(100%, 80rem);
+  margin-inline: auto;
+}
+
+.settings-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.settings-nav-wrap {
+  min-width: 0;
 }
 
 .settings-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
+  gap: 0.25rem;
+  overflow-x: auto;
+}
+
+.settings-tab {
+  justify-content: flex-start;
+  gap: 0.5rem;
 }
 
 .settings-tabs button[aria-selected="true"] {
-  color: var(--text);
-  border-color: var(--signal);
-  background: var(--surface2);
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 .settings-panel {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  padding: 0.25rem;
 }
 
 .settings-head {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
 }
 
 .settings-head h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
 }
 
-.spacer {
-  flex: 1;
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+@media (min-width: 1024px) {
+  .settings-body {
+    flex-direction: row;
+    gap: 3rem;
+  }
+
+  .settings-nav-wrap {
+    position: sticky;
+    top: 0;
+    width: 16rem;
+    flex: none;
+    align-self: flex-start;
+  }
+
+  .settings-tabs {
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .settings-tab {
+    width: 100%;
+  }
 }
 
 .config-path {
@@ -840,10 +907,11 @@ async function onReset(): Promise<void> {
 }
 
 .card {
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
+  border-radius: calc(var(--radius) + 4px);
+  padding: 1.25rem 1.5rem;
+  box-shadow: 0 1px 2px var(--shadow);
 }
 
 .card-head {

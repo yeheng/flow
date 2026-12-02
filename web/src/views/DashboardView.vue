@@ -11,9 +11,10 @@ import { usePolling } from "../state/polling";
 import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { ApprovalItem, RunRecord, RunStats } from "../types";
+import { Activity, CircleCheck, ListTree, Workflow } from "@lucide/vue";
 import AppButton from "../components/AppButton.vue";
 import ApprovalCard from "../components/ApprovalCard.vue";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 /** 仪表盘：全局概览。统计来自 run.stats（服务端 GROUP BY 精确计数）；
  *  最近运行表只是展示窗口，走 run.list(limit 10) */
@@ -129,9 +130,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page space-y-4">
     <div class="page-header">
-      <h2>仪表盘</h2>
+      <div>
+        <h2>仪表盘</h2>
+        <p class="page-desc">工作流、运行和待审批的当前状态。</p>
+      </div>
       <AppButton @click="refresh()">刷新</AppButton>
     </div>
 
@@ -143,57 +147,65 @@ onUnmounted(() => {
       <AppButton @click="refresh()">重试</AppButton>
     </div>
 
-    <section v-if="firstRun" class="first-run">
-      <h3>从这里开始</h3>
-      <p>
-        Flow 把流程编排成可发布的 DAG：编辑画布 → 发布 → 运行，在运行详情看节点、日志与输入输出；
-        外部操作结果不明时会挂起等你裁决。
-      </p>
-      <div class="first-run-actions">
+    <Card v-if="firstRun" class="border-dashed shadow-none">
+      <CardHeader>
+        <CardTitle>从这里开始</CardTitle>
+        <CardDescription>
+          Flow 把流程编排成可发布的 DAG：编辑画布 → 发布 → 运行，在运行详情看节点、日志与输入输出；
+          外部操作结果不明时会挂起等你裁决。
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="flex flex-wrap items-baseline gap-3">
         <RouterLink class="link first-run-cta" to="/workflows">新建或导入工作流</RouterLink>
-        <span class="muted">从左侧「工作流」进入，点「新建」即可开始。</span>
-      </div>
-    </section>
+        <span class="text-muted-foreground text-sm">从左侧「工作流」进入，点「新建」即可开始。</span>
+      </CardContent>
+    </Card>
 
     <div class="cards grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Card class="card gap-2 py-4 shadow-sm">
-        <CardHeader class="px-6 pb-0">
-          <CardTitle class="card-label text-sm font-medium">工作流</CardTitle>
+      <Card class="gap-2 py-4 shadow-sm">
+        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
+          <CardTitle class="text-sm font-medium">工作流</CardTitle>
+          <Workflow class="text-muted-foreground size-4" />
         </CardHeader>
         <CardContent class="px-6">
-          <div class="card-value text-2xl font-bold">{{ editor.workflows.length }}</div>
+          <div class="text-2xl font-bold tabular-nums">{{ editor.workflows.length }}</div>
+          <p class="text-muted-foreground text-xs">已保存的流程定义</p>
         </CardContent>
       </Card>
-      <Card class="card gap-2 py-4 shadow-sm">
-        <CardHeader class="px-6 pb-0">
-          <CardTitle class="card-label text-sm font-medium">运行总数</CardTitle>
+      <Card class="gap-2 py-4 shadow-sm">
+        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
+          <CardTitle class="text-sm font-medium">运行总数</CardTitle>
+          <ListTree class="text-muted-foreground size-4" />
         </CardHeader>
         <CardContent class="px-6">
-          <div class="card-value text-2xl font-bold">{{ summary.total }}</div>
+          <div class="text-2xl font-bold tabular-nums">{{ summary.total }}</div>
+          <p class="text-muted-foreground text-xs">run.stats 精确计数</p>
         </CardContent>
       </Card>
-      <Card class="card gap-2 py-4 shadow-sm">
-        <CardHeader class="px-6 pb-0">
-          <CardTitle class="card-label text-sm font-medium">成功率</CardTitle>
+      <Card class="gap-2 py-4 shadow-sm">
+        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
+          <CardTitle class="text-sm font-medium">成功率</CardTitle>
+          <CircleCheck class="text-muted-foreground size-4" />
         </CardHeader>
         <CardContent class="px-6">
-          <div class="card-value ok text-2xl font-bold">{{ fmtRate(summary.successRate) }}</div>
+          <div class="text-2xl font-bold tabular-nums text-[var(--ok)]">{{ fmtRate(summary.successRate) }}</div>
+          <p class="text-muted-foreground text-xs">成功 / 已结束</p>
         </CardContent>
       </Card>
-      <Card class="card gap-2 py-4 shadow-sm">
-        <CardHeader class="px-6 pb-0">
-          <CardTitle class="card-label text-sm font-medium">进行中</CardTitle>
+      <Card class="gap-2 py-4 shadow-sm">
+        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
+          <CardTitle class="text-sm font-medium">进行中</CardTitle>
+          <Activity class="text-muted-foreground size-4" />
         </CardHeader>
         <CardContent class="px-6">
-          <div class="card-value running text-2xl font-bold">{{ summary.active }}</div>
+          <div class="text-2xl font-bold tabular-nums text-[var(--run)]">{{ summary.active }}</div>
+          <p class="capacity text-muted-foreground text-xs" :class="{ warn: capacity.warn }" :title="capacityTitle">
+            非终态 {{ capacity.active }} / {{ RUN_CAP }}
+            <span class="capacity-sub">在飞派发上限 {{ DISPATCH_CAP }}</span>
+          </p>
         </CardContent>
       </Card>
     </div>
-
-    <p v-if="!firstRun" class="capacity" :class="{ warn: capacity.warn }" :title="capacityTitle">
-      非终态 {{ capacity.active }} / {{ RUN_CAP }}
-      <span class="capacity-sub">在飞派发上限 {{ DISPATCH_CAP }}</span>
-    </p>
 
     <!-- 待审批收件箱：有等待项才占屏；卡片可直接裁决，也可跳 run 详情 -->
     <section v-if="pendingApprovals.length > 0" class="section">
@@ -226,124 +238,92 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section class="section">
-      <h3>最近运行</h3>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Run</th>
-            <th>工作流</th>
-            <th>状态</th>
-            <th>开始时间</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in runs" :key="r.id">
-            <td>
-              <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
-                {{ r.id.slice(0, 8) }}…
-              </button>
-            </td>
-            <td class="wf-cell">
-              {{ workflowNames.get(r.workflow_id) ?? r.workflow_id }}
-              <span class="muted">v{{ r.workflow_version }}</span>
-            </td>
-            <td>
-              <span class="badge" :class="runBadgeClass(r.status)">
-                {{ runStatusLabel(r.status) }}
-              </span>
-            </td>
-            <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
-            <td class="actions">
-              <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-if="!loaded" class="wf-empty">加载中…</p>
-      <p v-else-if="!error && runs.length === 0" class="wf-empty">暂无运行记录</p>
-    </section>
+    <Card class="gap-4 py-4 shadow-sm">
+      <CardHeader class="px-6">
+        <CardTitle>最近运行</CardTitle>
+        <CardDescription>最近 10 次运行，不是全量统计。</CardDescription>
+      </CardHeader>
+      <CardContent class="px-0">
+        <div class="table-shell mx-6">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>工作流</th>
+                <th>状态</th>
+                <th>开始时间</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in runs" :key="r.id">
+                <td>
+                  <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
+                    {{ r.id.slice(0, 8) }}…
+                  </button>
+                </td>
+                <td class="wf-cell">
+                  {{ workflowNames.get(r.workflow_id) ?? r.workflow_id }}
+                  <span class="muted">v{{ r.workflow_version }}</span>
+                </td>
+                <td>
+                  <span class="badge" :class="runBadgeClass(r.status)">
+                    {{ runStatusLabel(r.status) }}
+                  </span>
+                </td>
+                <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
+                <td class="actions">
+                  <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-if="!loaded" class="wf-empty px-6">加载中…</p>
+        <p v-else-if="!error && runs.length === 0" class="wf-empty px-6">暂无运行记录</p>
+      </CardContent>
+    </Card>
 
-    <section class="section">
-      <h3>按工作流成功率</h3>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>工作流</th>
-            <th>运行数</th>
-            <th>成功数</th>
-            <th>成功率</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in rates" :key="r.workflowId">
-            <td>
-              <RouterLink class="link" :to="`/workflows/${r.workflowId}`">
-                {{ workflowName(r) }}
-              </RouterLink>
-            </td>
-            <td>{{ r.total }}</td>
-            <td>{{ r.succeeded }}</td>
-            <td>{{ fmtRate(r.successRate) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-if="!loaded" class="wf-empty">加载中…</p>
-      <p v-else-if="!error && rates.length === 0" class="wf-empty">暂无数据</p>
-    </section>
+    <Card class="gap-4 py-4 shadow-sm">
+      <CardHeader class="px-6">
+        <CardTitle>按工作流成功率</CardTitle>
+        <CardDescription>按工作流汇总，不按最近窗口。</CardDescription>
+      </CardHeader>
+      <CardContent class="px-0">
+        <div class="table-shell mx-6">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>工作流</th>
+                <th>运行数</th>
+                <th>成功数</th>
+                <th>成功率</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in rates" :key="r.workflowId">
+                <td>
+                  <RouterLink class="link" :to="`/workflows/${r.workflowId}`">
+                    {{ workflowName(r) }}
+                  </RouterLink>
+                </td>
+                <td>{{ r.total }}</td>
+                <td>{{ r.succeeded }}</td>
+                <td>{{ fmtRate(r.successRate) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-if="!loaded" class="wf-empty px-6">加载中…</p>
+        <p v-else-if="!error && rates.length === 0" class="wf-empty px-6">暂无数据</p>
+      </CardContent>
+    </Card>
   </div>
 </template>
 
 <style scoped>
-
-.cards {
-  margin-bottom: 16px;
-}
-
-.first-run {
-  margin-bottom: 20px;
-  padding: 4px 0 8px 14px;
-  border-left: 2px solid var(--signal);
-  max-width: 62ch;
-}
-
-.first-run h3 {
-  margin: 0 0 6px;
-}
-
-.first-run p {
-  margin: 0 0 10px;
-  color: var(--text2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.first-run-actions {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 .first-run-cta {
   font-weight: 600;
-}
-
-.card-value {
-  font-variant-numeric: tabular-nums;
-}
-
-.card-value.ok {
-  color: var(--ok);
-}
-
-.card-value.running {
-  color: var(--run);
-}
-
-.section {
-  margin-bottom: 24px;
 }
 
 /* 待审批收件箱：窄卡纵排（审批卡自带操作区，横排会挤） */
@@ -413,3 +393,4 @@ onUnmounted(() => {
   word-break: break-all;
 }
 </style>
+

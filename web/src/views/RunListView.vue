@@ -248,6 +248,7 @@ watch(() => props.workflowId, resetAndRefresh);
         </span>
       </div>
     </div>
+    <div class="table-shell">
     <table class="data-table">
       <thead>
         <tr>
@@ -304,6 +305,7 @@ watch(() => props.workflowId, resetAndRefresh);
         </tr>
       </tbody>
     </table>
+    </div>
     <p v-if="degraded" class="degraded-hint">
       列表含超大值，已降级为原始快照扫描（手动刷新；单次最多扫描 8192 条）。
       <AppButton variant="link" @click="resetAndRefresh">刷新</AppButton>

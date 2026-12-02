@@ -112,7 +112,10 @@ async function onFileChange(event: Event): Promise<void> {
 <template>
   <div class="page">
     <div class="page-header">
-      <h2>工作流</h2>
+      <div>
+        <h2>工作流</h2>
+        <p class="page-desc">新建、导入，或打开已有流程。</p>
+      </div>
       <span class="header-actions">
         <AppButton :disabled="importing" @click="onPickFile">
           {{ importing ? "导入中…" : "导入" }}
@@ -132,6 +135,7 @@ async function onFileChange(event: Event): Promise<void> {
       <span>加载工作流失败：{{ error }}</span>
       <AppButton @click="refresh()">重试</AppButton>
     </div>
+    <div class="table-shell">
     <table class="data-table">
       <thead>
         <tr>
@@ -169,6 +173,7 @@ async function onFileChange(event: Event): Promise<void> {
         </tr>
       </tbody>
     </table>
+    </div>
     <p v-if="!loaded" class="wf-empty">加载中…</p>
     <p v-else-if="!error && editor.workflows.length === 0" class="wf-empty">
       暂无工作流，点击「新建」开始

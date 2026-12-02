@@ -502,6 +502,7 @@ onUnmounted(() => {
           新建调度
         </AppButton>
       </form>
+      <div class="table-shell">
       <table class="data-table">
         <thead>
           <tr>
@@ -575,6 +576,7 @@ onUnmounted(() => {
           </template>
         </tbody>
       </table>
+      </div>
       <p v-if="!loaded" class="wf-empty">加载中…</p>
       <p v-else-if="!error && schedules.length === 0" class="wf-empty">
         暂无调度。调度按本地时间触发，每次触发运行当前已发布版本。
@@ -588,6 +590,7 @@ onUnmounted(() => {
           新建 webhook
         </AppButton>
       </div>
+      <div class="table-shell">
       <table class="data-table">
         <thead>
           <tr>
@@ -739,6 +742,7 @@ onUnmounted(() => {
           </template>
         </tbody>
       </table>
+      </div>
       <p v-if="!loaded" class="wf-empty">加载中…</p>
       <p v-else-if="!error && webhooks.length === 0" class="wf-empty">
         暂无 webhook。POST 请求体（JSON）会作为 run 的 input，触发当前已发布版本。

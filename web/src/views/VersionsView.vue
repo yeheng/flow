@@ -211,6 +211,7 @@ async function copyChecksum(checksum: string): Promise<void> {
       <AppButton @click="load()">重试</AppButton>
     </div>
 
+    <div class="table-shell">
     <table class="data-table">
       <thead>
         <tr>
@@ -256,6 +257,7 @@ async function copyChecksum(checksum: string): Promise<void> {
         </tr>
       </tbody>
     </table>
+    </div>
     <p v-if="!loaded" class="wf-empty">加载中…</p>
     <p v-else-if="!error && versions.length === 0" class="wf-empty">该工作流还没有保存过版本</p>
 

@@ -219,6 +219,7 @@ onUnmounted(() => {
       <AppButton variant="ghost" @click="invitation = null">关闭</AppButton>
     </div>
     <div class="agent-list">
+      <div class="table-shell">
       <table class="data-table" aria-label="Agent 节点列表">
         <thead>
           <tr>
@@ -277,6 +278,7 @@ onUnmounted(() => {
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
     <form class="entry" @submit.prevent="perform(() => client.call('agents.permission', permission))">
       <h4>Workflow 执行权限</h4>

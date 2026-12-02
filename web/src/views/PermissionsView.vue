@@ -157,7 +157,8 @@ watch(
       <ul v-if="effective.diagnostics.length > 0" class="eff-diagnostics">
         <li v-for="d in effective.diagnostics" :key="d">{{ d }}</li>
       </ul>
-      <table v-if="effective.nodes.length > 0" class="data-table">
+      <div v-if="effective.nodes.length > 0" class="table-shell">
+      <table class="data-table">
         <thead>
           <tr>
             <th>节点</th>
@@ -183,6 +184,7 @@ watch(
           </tr>
         </tbody>
       </table>
+      </div>
     </section>
   </div>
 </template>

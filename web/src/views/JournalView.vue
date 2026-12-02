@@ -218,7 +218,8 @@ onBeforeUnmount(() => {
             <AppButton type="button" :disabled="busy" @click="act(load)">刷新</AppButton>
           </div>
           <p class="muted journal-hint">每次最多展示 64 条，选择一行开始审计。</p>
-          <table v-if="runs.length" class="data-table">
+          <div v-if="runs.length" class="table-shell">
+          <table class="data-table">
             <thead>
               <tr>
                 <th>run id</th>
@@ -251,6 +252,7 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
+          </div>
           <p v-else class="muted journal-hint">暂无运行记录</p>
         </section>
       </div>
@@ -318,14 +320,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .page-title {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  flex-direction: column;
+  gap: 0.25rem;
   min-width: 0;
 }
 
 .page-sub {
   margin: 0;
-  font-size: 11px;
 }
 
 .journal-endpoint {

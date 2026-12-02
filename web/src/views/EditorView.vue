@@ -583,10 +583,11 @@ aside.left.collapsed {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
-  row-gap: 6px;
-  padding: 8px 12px;
-  background: var(--surface);
+  gap: 0.75rem;
+  row-gap: 0.5rem;
+  min-height: 4rem;
+  padding: 0.5rem 1rem;
+  background: var(--background);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }

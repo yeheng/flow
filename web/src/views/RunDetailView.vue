@@ -660,12 +660,12 @@ onUnmounted(() => {
 }
 
 .run-header {
-  padding: 12px 16px;
-  background: var(--surface);
+  padding: 0.75rem 1rem;
+  background: var(--background);
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0.5rem;
   flex-shrink: 0;
 }
 
