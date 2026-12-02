@@ -9,7 +9,6 @@ import ConfigDrawer from "./components/layout/ConfigDrawer.vue";
 import HeaderBar from "./components/layout/HeaderBar.vue";
 import NavUser from "./components/layout/NavUser.vue";
 import ProfileMenu from "./components/layout/ProfileMenu.vue";
-import ThemeSwitch from "./components/layout/ThemeSwitch.vue";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { environments, refreshEnvironments, selectedEnvironment } from "./state/environments";
 import { refreshSecrets } from "./state/editor";
@@ -48,7 +47,6 @@ watch(
       <HeaderBar v-if="!instrument">
         <div class="ms-auto flex items-center gap-3">
           <NavUser />
-          <ThemeSwitch />
           <ConfigDrawer />
           <ProfileMenu />
         </div>

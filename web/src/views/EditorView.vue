@@ -30,6 +30,7 @@ import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
 import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import RawWorkflowEditor from "../components/RawWorkflowEditor.vue";
 import CanvasPermissionsModal from "../components/CanvasPermissionsModal.vue";
 import type { ValidationError } from "../state/validation";
@@ -334,6 +335,7 @@ const legacyPermissions = computed(
 <template>
   <div class="editor-page">
     <div class="editor-topbar">
+      <SidebarTrigger class="-ms-1" />
       <button
         class="palette-toggle"
         :title="paletteCollapsed ? '展开节点面板 (⌘B)' : '收起节点面板 (⌘B)'"

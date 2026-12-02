@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from "vue";
-import { CircleCheck, RotateCcw, Settings } from "@lucide/vue";
+import { CircleCheck, Moon, RotateCcw, Sun } from "@lucide/vue";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,11 +83,18 @@ function resetAll(): void {
 <template>
   <Sheet>
     <SheetTrigger as-child>
-      <Button size="icon" variant="ghost" type="button" class="rounded-full" aria-label="打开主题设置">
-        <Settings aria-hidden="true" />
+      <Button size="icon" variant="ghost" type="button" class="relative rounded-full" aria-label="打开主题设置">
+        <Sun
+          aria-hidden="true"
+          class="size-[1.2rem] scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90"
+        />
+        <Moon
+          aria-hidden="true"
+          class="absolute size-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0"
+        />
       </Button>
     </SheetTrigger>
-    <SheetContent class="flex flex-col">
+    <SheetContent side="right" class="flex flex-col">
       <SheetHeader class="pb-0 text-start">
         <SheetTitle>主题设置</SheetTitle>
         <SheetDescription>调整外观和布局。</SheetDescription>

@@ -78,4 +78,35 @@ describe("App 顶栏文案与连接状态", () => {
     expect(conn.text()).not.toContain("://"); // 地址不再常显在正文
     w.unmount();
   });
+
+  it("侧栏边缘不再有调整侧栏的 rail 和原生提示", () => {
+    state.path = "/";
+    const w = mountApp();
+    expect(w.find("[data-slot='sidebar-rail']").exists()).toBe(false);
+    expect(w.find("[data-sidebar='rail']").exists()).toBe(false);
+    expect(w.findAll("[title]").filter((el) => el.attributes("title") === "调整侧栏")).toHaveLength(0);
+    w.unmount();
+  });
+
+  it("页头折叠按钮真的把侧栏收成图标", async () => {
+    state.path = "/";
+    const w = mountApp();
+    const sidebar = () => w.find("[data-slot='sidebar']");
+    expect(sidebar().attributes("data-state")).toBe("expanded");
+    await w.get("[data-slot='sidebar-trigger']").trigger("click");
+    expect(sidebar().attributes("data-state")).toBe("collapsed");
+    expect(sidebar().attributes("data-collapsible")).toBe("icon");
+    w.unmount();
+  });
+
+  it("主题只有一个入口：合并后的主题按钮打开右侧抽屉", () => {
+    state.path = "/";
+    const w = mountApp();
+    // 旧的独立下拉主题切换按钮已删除，只保留打开抽屉的合并按钮。
+    expect(w.findAll("button[aria-label='切换主题']")).toHaveLength(0);
+    const trigger = w.find("button[aria-label='打开主题设置']");
+    expect(trigger.exists()).toBe(true);
+    expect(trigger.find("svg").exists()).toBe(true);
+    w.unmount();
+  });
 });

@@ -24,6 +24,7 @@ import NodeInspector from "../components/NodeInspector.vue";
 import ResizeHandle from "../components/ResizeHandle.vue";
 import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import RegressionDialog from "../components/RegressionDialog.vue";
 import RunComparePanel from "../components/RunComparePanel.vue";
 import { usePanelResize } from "../state/panel-resize";
@@ -383,6 +384,7 @@ onUnmounted(() => {
   <div class="run-detail">
     <div v-if="record" class="run-header">
       <div class="run-header-row">
+        <SidebarTrigger class="-ms-1" />
         <RouterLink class="link run-back" to="/runs">← 运行记录</RouterLink>
         <span class="badge" :class="runBadgeClass(currentStatus)">
           {{ runStatusLabel(currentStatus) }}
@@ -429,6 +431,7 @@ onUnmounted(() => {
             比较运行
           </AppButton>
         </span>
+        <NavUser class="ms-auto" />
       </div>
       <div class="run-header-row run-header-meta">
         <span>开始 {{ fmtTime(record.started_at) }}</span>

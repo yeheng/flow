@@ -29,7 +29,6 @@ export { default as SidebarMenuSub } from "./SidebarMenuSub.vue"
 export { default as SidebarMenuSubButton } from "./SidebarMenuSubButton.vue"
 export { default as SidebarMenuSubItem } from "./SidebarMenuSubItem.vue"
 export { default as SidebarProvider } from "./SidebarProvider.vue"
-export { default as SidebarRail } from "./SidebarRail.vue"
 export { default as SidebarSeparator } from "./SidebarSeparator.vue"
 export { default as SidebarTrigger } from "./SidebarTrigger.vue"
 
