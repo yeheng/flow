@@ -1,5 +1,5 @@
 //! One immutable discovery result shared by list, routing and validation.
-use flow_config::plugin_manifest::{manifest_path, parse, FieldDecl, PluginManifest};
+use flow_config::custom_node_manifest::{manifest_path, parse, FieldDecl, CustomNodeManifest};
 use flow_domain::NodeType;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,15 +11,15 @@ use std::{
 
 /// Route admitted by the scan, including the identity used for grants and spawn checks.
 #[derive(Debug, Clone)]
-pub struct DiscoveredPlugin {
-    pub manifest: PluginManifest,
+pub struct DiscoveredCustomNode {
+    pub manifest: CustomNodeManifest,
     pub source: PathBuf,
     pub content_hash: String,
 }
 
-impl DiscoveredPlugin {
+impl DiscoveredCustomNode {
     pub fn entry(&self) -> PathBuf {
-        self.source.join(&self.manifest.plugin.entry)
+        self.source.join(&self.manifest.package.entry)
     }
 }
 
@@ -63,7 +63,8 @@ pub fn content_hash_path(manifest: &[u8], entry: &Path) -> io::Result<String> {
 pub struct BundledRoute {
     pub node_type: &'static str,
     pub plugin_id: &'static str,
-    pub binary_env: &'static str,
+    binary_env: &'static str,
+    legacy_binary_env: &'static str,
     pub sibling: &'static str,
     pub invoke: &'static str,
     pub manifest: &'static str,
@@ -75,7 +76,8 @@ pub const BUNDLED_ROUTES: &[BundledRoute] = &[
     BundledRoute {
         node_type: "harness",
         plugin_id: "harness-agent",
-        binary_env: "FLOW_AGENT_PLUGIN_BIN",
+        binary_env: "FLOW_HARNESS_NODE_BIN",
+        legacy_binary_env: "FLOW_AGENT_PLUGIN_BIN",
         sibling: "flow-harness-node",
         invoke: "agent/runTurn",
         manifest: include_str!("../../../custom-nodes/harness/node/custom-node.toml"),
@@ -85,7 +87,8 @@ pub const BUNDLED_ROUTES: &[BundledRoute] = &[
     BundledRoute {
         node_type: "llm",
         plugin_id: "llm",
-        binary_env: "FLOW_LLM_PLUGIN_BIN",
+        binary_env: "FLOW_LLM_NODE_BIN",
+        legacy_binary_env: "FLOW_LLM_PLUGIN_BIN",
         sibling: "flow-llm-node",
         invoke: "llm/invoke",
         manifest: include_str!("../../../custom-nodes/llm/node/custom-node.toml"),
@@ -107,6 +110,13 @@ impl BundledRoute {
         [self.sibling, self.legacy_sibling].iter()
             .map(|name| directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
+    }
+
+    pub fn binary_override(
+        &self,
+        environment: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<std::ffi::OsString> {
+        environment(self.binary_env).or_else(|| environment(self.legacy_binary_env))
     }
 
     /// Match the actual executor environment and its sibling binary layout.
@@ -133,7 +143,7 @@ pub fn default_routes(
         .iter()
         .filter(|route| {
             route
-                .binary(program, environment(route.binary_env))
+                .binary(program, route.binary_override(&environment))
                 .is_some()
         })
         .map(|route| (route.node_type.into(), route.plugin_id.into()))
@@ -150,8 +160,8 @@ pub struct ScanRow {
     pub entry_contained: bool,
     pub entry_symlink: bool,
     pub entry_oversize: bool,
-    pub manifest: Option<PluginManifest>,
-    pub plugin: Option<DiscoveredPlugin>,
+    pub manifest: Option<CustomNodeManifest>,
+    pub plugin: Option<DiscoveredCustomNode>,
 }
 impl ScanRow {
     pub fn annotate(&self, mut value: Value) -> Value {
@@ -169,15 +179,15 @@ impl ScanRow {
     }
 }
 #[derive(Clone)]
-pub struct PluginSnapshot {
+pub struct CustomNodeSnapshot {
     pub rows: Vec<ScanRow>,
 }
-impl PluginSnapshot {
+impl CustomNodeSnapshot {
     pub fn dynamic_types(&self) -> BTreeSet<String> {
         self.rows
             .iter()
             .filter_map(|r| r.plugin.as_ref())
-            .flat_map(|p| p.manifest.plugin.node_types.iter().cloned())
+            .flat_map(|p| p.manifest.package.node_types.iter().cloned())
             .filter(|name| NodeType::parse(name).is_none())
             .collect()
     }
@@ -195,7 +205,7 @@ impl PluginSnapshot {
 pub fn scan_unlocked(
     root: &Path,
     defaults: &BTreeMap<String, String>,
-) -> io::Result<PluginSnapshot> {
+) -> io::Result<CustomNodeSnapshot> {
     let mut directories = std::fs::read_dir(root)?
         .map(|e| e.map(|e| e.path()))
         .collect::<io::Result<Vec<_>>>()?;
@@ -231,22 +241,22 @@ pub fn scan_unlocked(
             manifest: None,
             plugin: None,
         };
-        let result = (|| -> Result<DiscoveredPlugin, String> {
+        let result = (|| -> Result<DiscoveredCustomNode, String> {
             let bytes = read_manifest(&path).map_err(|e| e.to_string())?;
             let manifest = parse(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-            row.id = manifest.plugin.id.clone();
+            row.id = manifest.package.id.clone();
             row.manifest = Some(manifest.clone());
-            if manifest.plugin.protocol >> 16 != flow_custom_node_sdk::PROTOCOL_VERSION >> 16 {
+            if manifest.package.protocol >> 16 != flow_custom_node_sdk::PROTOCOL_VERSION >> 16 {
                 return Err("protocol major mismatch".into());
             }
-            if manifest.plugin.node_types.iter().any(|name| {
+            if manifest.package.node_types.iter().any(|name| {
                 NodeType::parse(name).is_some()
                     && !BUNDLED_ROUTES.iter().any(|route| route.node_type == name)
             }) {
                 return Err("node_types contains builtin type".into());
             }
-            let entry = PathBuf::from(&manifest.plugin.entry);
+            let entry = PathBuf::from(&manifest.package.entry);
             let entry = if entry.is_absolute() {
                 entry
             } else {
@@ -266,7 +276,7 @@ pub fn scan_unlocked(
                 .starts_with(directory.canonicalize().map_err(|e| e.to_string())?);
             row.entry_oversize = metadata.len() > 256 * 1024 * 1024;
             let content_hash = content_hash_path(&bytes, &entry).map_err(|e| e.to_string())?;
-            Ok(DiscoveredPlugin {
+            Ok(DiscoveredCustomNode {
                 manifest,
                 source: directory,
                 content_hash,
@@ -300,7 +310,7 @@ pub fn scan_unlocked(
         };
         if let Some(other) = plugin
             .manifest
-            .plugin
+            .package
             .node_types
             .iter()
             .filter_map(|n| occupied.get(n))
@@ -311,14 +321,14 @@ pub fn scan_unlocked(
             row.plugin = None;
             continue;
         }
-        for name in &plugin.manifest.plugin.node_types {
+        for name in &plugin.manifest.package.node_types {
             occupied.insert(name.clone(), row.id.clone());
         }
     }
-    Ok(PluginSnapshot { rows })
+    Ok(CustomNodeSnapshot { rows })
 }
-pub fn scan(root: &Path, defaults: &BTreeMap<String, String>) -> io::Result<PluginSnapshot> {
-    let _lease = flow_config::plugin_fs::RootLease::shared(root)?;
+pub fn scan(root: &Path, defaults: &BTreeMap<String, String>) -> io::Result<CustomNodeSnapshot> {
+    let _lease = flow_config::custom_node_fs::RootLease::shared(root)?;
     scan_unlocked(root, defaults)
 }
 
@@ -337,7 +347,7 @@ struct ScanStamp {
 struct CachedSnapshot {
     defaults: BTreeMap<String, String>,
     stamps: Vec<ScanStamp>,
-    snapshot: PluginSnapshot,
+    snapshot: CustomNodeSnapshot,
 }
 static SNAPSHOTS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedSnapshot>>> =
     std::sync::OnceLock::new();
@@ -354,7 +364,7 @@ fn stamp(path: &Path) -> io::Result<Option<FileStamp>> {
         Err(error) => Err(error),
     }
 }
-fn scan_stamps(root: &Path, snapshot: &PluginSnapshot) -> io::Result<Vec<ScanStamp>> {
+fn scan_stamps(root: &Path, snapshot: &CustomNodeSnapshot) -> io::Result<Vec<ScanStamp>> {
     let mut stamps = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let directory = entry?.path();
@@ -374,7 +384,7 @@ fn scan_stamps(root: &Path, snapshot: &PluginSnapshot) -> io::Result<Vec<ScanSta
             .find(|row| row.source == directory)
             .and_then(|row| row.manifest.as_ref())
             .map(|m| {
-                let path = directory.join(&m.plugin.entry);
+                let path = directory.join(&m.package.entry);
                 stamp(&path).map(|value| (path, value))
             })
             .transpose()?;
@@ -389,9 +399,9 @@ fn scan_stamps(root: &Path, snapshot: &PluginSnapshot) -> io::Result<Vec<ScanSta
 }
 /// Listing/recheck optimization only. Same-length writes preserving timestamps
 /// can be missed. Never use this cache to authorize a spawn or managed publication.
-pub fn scan_cached(root: &Path, defaults: &BTreeMap<String, String>) -> io::Result<PluginSnapshot> {
+pub fn scan_cached(root: &Path, defaults: &BTreeMap<String, String>) -> io::Result<CustomNodeSnapshot> {
     let root = root.canonicalize()?;
-    let _lease = flow_config::plugin_fs::RootLease::shared(&root)?;
+    let _lease = flow_config::custom_node_fs::RootLease::shared(&root)?;
     let old = cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -429,6 +439,31 @@ pub fn invalidate(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_binary_override_prefers_the_custom_node_variable() {
+        use std::ffi::OsString;
+
+        for (route, current, legacy) in [
+            (&BUNDLED_ROUTES[0], "FLOW_HARNESS_NODE_BIN", "FLOW_AGENT_PLUGIN_BIN"),
+            (&BUNDLED_ROUTES[1], "FLOW_LLM_NODE_BIN", "FLOW_LLM_PLUGIN_BIN"),
+        ] {
+            let current_path = Some(OsString::from("current"));
+            let legacy_path = Some(OsString::from("legacy"));
+            assert_eq!(
+                route.binary_override(|key| match key {
+                    key if key == current => current_path.clone(),
+                    key if key == legacy => legacy_path.clone(),
+                    _ => None,
+                }),
+                current_path
+            );
+            assert_eq!(
+                route.binary_override(|key| (key == legacy).then(|| OsString::from("legacy"))),
+                legacy_path
+            );
+        }
+    }
     fn plugin(root: &Path, directory: &str, id: &str, node: &str) {
         let path = root.join(directory);
         std::fs::create_dir(&path).unwrap();

@@ -1,79 +1,79 @@
-//! 插件注册（master 侧）：manifest 发现、动态节点类型与参数校验。
+//! 自定义节点包注册（master 侧）：manifest 发现、动态节点类型与参数校验。
 //!
-//! 与运行时注册表（flow-node-runtime/plugin_registry）的分工：
-//! - 运行时按 manifest **路由派发**（spawn 插件进程）；
+//! 与运行时注册表（flow-node-runtime/custom_node_registry）的分工：
+//! - 运行时按 manifest **路由派发**（spawn 节点包进程）；
 //! - master 按同一份 manifest **接受/校验定义**（publish 期动态类型逃生）、
-//!   合并 `nodetypes.list`、暴露 `plugins.list`。
+//!   合并 `nodetypes.list`、暴露 `custom_nodes.list`。
 //!
-//! 两侧同源（plugins 目录 + 内置 harness 副本），规则一致：显式部署
+//! 两侧同源（自定义节点目录与自带节点包），规则一致：显式部署
 //! 胜过内置副本；解析失败 loud。
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use flow_config::plugin_manifest::ParamsFormDecl;
-use flow_config::plugin_manifest::{parse, FieldDecl, PluginManifest, Widget};
+use flow_config::custom_node_manifest::ParamsFormDecl;
+use flow_config::custom_node_manifest::{parse, FieldDecl, CustomNodeManifest, Widget};
 use serde_json::{json, Value};
 
-pub use flow_custom_node_catalog::{content_hash, DiscoveredPlugin};
+pub use flow_custom_node_catalog::{content_hash, DiscoveredCustomNode};
 use flow_custom_node_catalog::{content_hash_path, default_routes, BUNDLED_ROUTES};
 
-/// 扫描 plugins 目录（FLOW_PLUGINS_DIR → <flow_home>/plugins）。
+/// 扫描自定义节点目录（FLOW_CUSTOM_NODES_DIR → <FLOW_HOME>/custom-nodes）。
 ///
 /// harness 的内置副本**不**在这里注入：发现函数只看显式部署；内置
-/// 兜底仅 harness 配置解析使用（plugin_config），动态类型/列表只认
-/// 已部署 manifest——没部署的插件不该出现在调色板里。
+/// 兜底仅 harness 配置解析使用（custom_node_config），动态类型/列表只认
+/// 已部署 manifest——没部署的自定义节点包不该出现在调色板里。
 impl crate::journal::JournalBackend {
     /// Defaults match the actual IPC executor program; remote/unstarted hosts add none.
-    pub fn plugin_defaults(&self) -> BTreeMap<String, String> {
+    pub fn custom_node_defaults(&self) -> BTreeMap<String, String> {
         let program = self
             .plugin_executor_program
             .read()
             .unwrap_or_else(|e| e.into_inner());
         default_routes(program.as_deref(), |name| std::env::var_os(name))
     }
-    pub fn plugin_snapshot(&self) -> crate::plugin_scan::PluginSnapshot {
-        installed_snapshot_with_defaults(&self.plugin_defaults())
+    pub fn plugin_snapshot(&self) -> crate::custom_node_catalog::CustomNodeSnapshot {
+        installed_snapshot_with_defaults(&self.custom_node_defaults())
     }
 }
-pub fn installed_snapshot() -> crate::plugin_scan::PluginSnapshot {
+pub fn installed_snapshot() -> crate::custom_node_catalog::CustomNodeSnapshot {
     installed_snapshot_with_defaults(&BTreeMap::new())
 }
 pub fn installed_snapshot_with_defaults(
     defaults: &BTreeMap<String, String>,
-) -> crate::plugin_scan::PluginSnapshot {
+) -> crate::custom_node_catalog::CustomNodeSnapshot {
     snapshot_with_defaults(defaults, false)
 }
 pub fn installed_snapshot_cached_with_defaults(
     defaults: &BTreeMap<String, String>,
-) -> crate::plugin_scan::PluginSnapshot {
+) -> crate::custom_node_catalog::CustomNodeSnapshot {
     snapshot_with_defaults(defaults, true)
 }
 fn snapshot_with_defaults(
     defaults: &BTreeMap<String, String>,
     cached: bool,
-) -> crate::plugin_scan::PluginSnapshot {
-    let empty = || crate::plugin_scan::PluginSnapshot { rows: Vec::new() };
-    let Some(root) = flow_config::plugin_fs::plugins_root() else {
+) -> crate::custom_node_catalog::CustomNodeSnapshot {
+    let empty = || crate::custom_node_catalog::CustomNodeSnapshot { rows: Vec::new() };
+    let Some(root) = flow_config::custom_node_fs::custom_nodes_root() else {
         return empty();
     };
     if !root.exists() {
         return empty();
     }
     match if cached {
-        crate::plugin_scan::scan_cached(&root, defaults)
+        crate::custom_node_catalog::scan_cached(&root, defaults)
     } else {
-        crate::plugin_scan::scan(&root, defaults)
+        crate::custom_node_catalog::scan(&root, defaults)
     } {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            tracing::warn!(%error, ?root, "plugin scan failed");
+            tracing::warn!(%error, ?root, "custom-node scan failed");
             empty()
         }
     }
 }
 
-pub fn discover_plugins() -> Vec<DiscoveredPlugin> {
+pub fn discover_custom_nodes() -> Vec<DiscoveredCustomNode> {
     installed_snapshot()
         .rows
         .into_iter()
@@ -83,9 +83,9 @@ pub fn discover_plugins() -> Vec<DiscoveredPlugin> {
 
 /// 动态节点类型集合：已部署 manifest 声明且**不在**编译枚举内的类型名。
 pub fn dynamic_node_types() -> BTreeSet<String> {
-    discover_plugins()
+    discover_custom_nodes()
         .into_iter()
-        .flat_map(|plugin| plugin.manifest.plugin.node_types)
+        .flat_map(|plugin| plugin.manifest.package.node_types)
         .filter(|name| flow_domain::NodeType::parse(name).is_none())
         .collect()
 }
@@ -93,7 +93,7 @@ pub fn dynamic_node_types() -> BTreeSet<String> {
 /// 各动态类型的参数表单（校验与 listing 共用）。
 pub fn dynamic_params_forms() -> BTreeMap<String, Vec<FieldDecl>> {
     let mut forms = BTreeMap::new();
-    for plugin in discover_plugins() {
+    for plugin in discover_custom_nodes() {
         for form in plugin.manifest.ui.params_forms {
             if flow_domain::NodeType::parse(&form.node_type).is_none() {
                 forms.insert(form.node_type.clone(), form.fields);
@@ -185,10 +185,10 @@ pub fn validate_dynamic_params(
 
 /// manifest 条目 → NodeTypeDesc 形状（listing 合并用）。
 ///
-/// 端口缺省单入单出（插件节点暂不声明多端口；需要那天在 manifest [ui]
+/// 端口缺省单入单出（自定义节点暂不声明多端口；需要那天在 manifest [ui]
 /// 加 ports 声明，宿主版本）。params_schema 由表单字段转 JSON-Schema 子集
 /// （x-widget/x-secret 与既有 ModalFields 渲染约定一致）。
-pub fn manifest_to_node_type_desc(manifest: &PluginManifest, form: &ParamsFormDecl) -> Value {
+pub fn manifest_to_node_type_desc(manifest: &CustomNodeManifest, form: &ParamsFormDecl) -> Value {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     for field in &form.fields {
@@ -204,10 +204,10 @@ pub fn manifest_to_node_type_desc(manifest: &PluginManifest, form: &ParamsFormDe
                 property.insert(
                     "x-format".into(),
                     json!(match format {
-                        flow_config::plugin_manifest::CodeFormat::Text => "text",
-                        flow_config::plugin_manifest::CodeFormat::Js => "js",
-                        flow_config::plugin_manifest::CodeFormat::Json => "json",
-                        flow_config::plugin_manifest::CodeFormat::Shell => "shell",
+                        flow_config::custom_node_manifest::CodeFormat::Text => "text",
+                        flow_config::custom_node_manifest::CodeFormat::Js => "js",
+                        flow_config::custom_node_manifest::CodeFormat::Json => "json",
+                        flow_config::custom_node_manifest::CodeFormat::Shell => "shell",
                     }),
                 );
             }
@@ -242,10 +242,10 @@ pub fn manifest_to_node_type_desc(manifest: &PluginManifest, form: &ParamsFormDe
     }
     json!({
         "type": form.node_type,
-        "label": if manifest.plugin.name.is_empty() {
+        "label": if manifest.package.name.is_empty() {
             form.node_type.clone()
         } else {
-            manifest.plugin.name.clone()
+            manifest.package.name.clone()
         },
         "category": manifest.ui.palette.as_ref()
             .map(|palette| palette.category.clone())
@@ -256,35 +256,35 @@ pub fn manifest_to_node_type_desc(manifest: &PluginManifest, form: &ParamsFormDe
             "required": required,
             "properties": Value::Object(properties),
         },
-        // 插件标记：前端/诊断可区分「编译内置」与「插件提供」。
-        "x-plugin": manifest.plugin.id,
+        // 自定义节点包标记：前端/诊断可区分「编译内置」与「自定义节点包提供」。
+        "x-plugin": manifest.package.id,
     })
 }
 
-/// `plugins.list` 的条目形状。
-pub fn plugin_list_entry(plugin: &DiscoveredPlugin) -> Value {
-    plugin_list_entry_with_grant(plugin, None, false)
+/// `custom_nodes.list` 的条目形状。
+pub fn custom_node_list_entry(plugin: &DiscoveredCustomNode) -> Value {
+    custom_node_list_entry_with_grant(plugin, None, false)
 }
 
 /// 带授予状态的列表条目（grant = 当前内容哈希命中的授予记录；
-/// hash_mismatch = 该插件存在旧哈希的授予 → 升级后待重授予）。
-pub fn plugin_list_entry_with_grant(
-    plugin: &DiscoveredPlugin,
+/// hash_mismatch = 该自定义节点包存在旧哈希的授予 → 升级后待重授予）。
+pub fn custom_node_list_entry_with_grant(
+    plugin: &DiscoveredCustomNode,
     grant: Option<&flow_domain::journal_state::PluginGrant>,
     hash_mismatch: bool,
 ) -> Value {
     let manifest = &plugin.manifest;
     json!({
-        "id": manifest.plugin.id,
-        "name": if manifest.plugin.name.is_empty() {
-            manifest.plugin.id.clone()
+        "id": manifest.package.id,
+        "name": if manifest.package.name.is_empty() {
+            manifest.package.id.clone()
         } else {
-            manifest.plugin.name.clone()
+            manifest.package.name.clone()
         },
-        "version": manifest.plugin.version,
-        "node_types": manifest.plugin.node_types,
+        "version": manifest.package.version,
+        "node_types": manifest.package.node_types,
         "invoke": manifest.methods.invoke,
-        "protocol": manifest.plugin.protocol,
+        "protocol": manifest.package.protocol,
         "config_fields": manifest.config_fields.iter().map(field_summary).collect::<Vec<_>>(),
         "ui": serde_json::to_value(manifest.ui_projection()).unwrap_or(Value::Null),
         "source": plugin.source.display().to_string(),
@@ -327,14 +327,14 @@ fn field_summary(field: &FieldDecl) -> Value {
     })
 }
 
-pub fn plugins_for_definition(
+pub fn custom_nodes_for_definition(
     definition: &Value,
 ) -> Vec<flow_domain::journal_state::AgentPluginSnapshot> {
-    plugins_for_definition_with_plugins(definition, discover_plugins())
+    custom_nodes_for_definition_with_catalog(definition, discover_custom_nodes())
 }
-pub fn plugins_for_definition_with_plugins(
+pub fn custom_nodes_for_definition_with_catalog(
     definition: &Value,
-    plugins: Vec<DiscoveredPlugin>,
+    plugins: Vec<DiscoveredCustomNode>,
 ) -> Vec<flow_domain::journal_state::AgentPluginSnapshot> {
     let nodes = definition["nodes"].as_array().cloned().unwrap_or_default();
     let mut wanted: BTreeSet<String> = BTreeSet::new();
@@ -350,21 +350,21 @@ pub fn plugins_for_definition_with_plugins(
         .filter(|plugin| {
             plugin
                 .manifest
-                .plugin
+                .package
                 .node_types
                 .iter()
                 .any(|node_type| wanted.contains(node_type))
         })
         .map(|plugin| {
-            let DiscoveredPlugin {
+            let DiscoveredCustomNode {
                 manifest,
                 source: _,
                 content_hash,
             } = plugin;
             let ui = serde_json::to_value(manifest.ui_projection()).ok();
             flow_domain::journal_state::AgentPluginSnapshot {
-                id: manifest.plugin.id.clone(),
-                version: manifest.plugin.version.clone(),
+                id: manifest.package.id.clone(),
+                version: manifest.package.version.clone(),
                 ui,
                 permissions: manifest.permissions_projection(),
                 content_hash: Some(content_hash),
@@ -373,12 +373,12 @@ pub fn plugins_for_definition_with_plugins(
         .collect()
 }
 
-/// 插件的授予身份：内容哈希 + 声明能力（legacy 插件无声明）。
-pub struct PluginIdentity {
+/// 自定义节点包的授予身份：内容哈希 + 声明能力（legacy 自定义节点包无声明）。
+pub struct CustomNodeIdentity {
     pub plugin_id: String,
     pub content_hash: String,
     pub legacy: bool,
-    pub capabilities: Option<Vec<flow_config::plugin_manifest::ManifestCapability>>,
+    pub capabilities: Option<Vec<flow_config::custom_node_manifest::ManifestCapability>>,
 }
 
 /// manifest 权限段的来源标记（内置副本 vs 部署目录）。
@@ -387,17 +387,17 @@ pub enum ManifestPermissionsSource {
     Discovered,
 }
 
-/// 按节点类型反查插件 id（动态类型 + 内置 llm/harness）。
+/// 按节点类型反查包 ID（动态类型 + 内置 llm/harness）。
 pub fn bundled_or_discovered_by_type(node_type: &str) -> Option<String> {
-    if let Some(found) = discover_plugins().into_iter().find(|plugin| {
+    if let Some(found) = discover_custom_nodes().into_iter().find(|plugin| {
         plugin
             .manifest
-            .plugin
+            .package
             .node_types
             .iter()
             .any(|t| t == node_type)
     }) {
-        return Some(found.manifest.plugin.id);
+        return Some(found.manifest.package.id);
     }
     BUNDLED_ROUTES
         .iter()
@@ -405,31 +405,31 @@ pub fn bundled_or_discovered_by_type(node_type: &str) -> Option<String> {
         .map(|route| route.plugin_id.to_owned())
 }
 
-/// 按插件 id 取授予身份：部署目录优先（发现结果带内容哈希）；内置副本
+/// 按包 ID 取授予身份：部署目录优先（发现结果带内容哈希）；内置副本
 /// （harness 嵌入 manifest / llm 嵌入 manifest + 入口二进制）兜底——两者
 /// 必须算出与执行器侧一致的哈希（manifest 字节 ‖ entry 字节）。
-pub fn bundled_or_discovered(plugin_id: &str) -> Option<PluginIdentity> {
-    bundled_or_discovered_with_plugins(plugin_id, &discover_plugins())
+pub fn bundled_or_discovered(plugin_id: &str) -> Option<CustomNodeIdentity> {
+    bundled_or_discovered_with_plugins(plugin_id, &discover_custom_nodes())
 }
 pub fn bundled_or_discovered_with_plugins(
     plugin_id: &str,
-    plugins: &[DiscoveredPlugin],
-) -> Option<PluginIdentity> {
+    plugins: &[DiscoveredCustomNode],
+) -> Option<CustomNodeIdentity> {
     if let Some(found) = plugins
         .iter()
-        .find(|plugin| plugin.manifest.plugin.id == plugin_id)
+        .find(|plugin| plugin.manifest.package.id == plugin_id)
     {
         let legacy = matches!(
             found.manifest.permissions,
-            flow_config::plugin_manifest::ManifestPermissions::Legacy
+            flow_config::custom_node_manifest::ManifestPermissions::Legacy
         );
         let capabilities = match &found.manifest.permissions {
-            flow_config::plugin_manifest::ManifestPermissions::Legacy => None,
-            flow_config::plugin_manifest::ManifestPermissions::Declared(section) => {
+            flow_config::custom_node_manifest::ManifestPermissions::Legacy => None,
+            flow_config::custom_node_manifest::ManifestPermissions::Declared(section) => {
                 Some(section.capabilities.clone())
             }
         };
-        return Some(PluginIdentity {
+        return Some(CustomNodeIdentity {
             plugin_id: plugin_id.to_string(),
             content_hash: found.content_hash.clone(),
             legacy,
@@ -444,7 +444,7 @@ pub fn bundled_or_discovered_with_plugins(
     // 部署布局是同目录。cargo test 的最终 bin 在 target/[<triple>/]debug/。
     // Cargo 1.100 把测试二进制放在 build/<pkg>/<hash>/out/，固定上溯两级
     // 会停在 hash 目录。
-    let entry = std::env::var_os(route.binary_env)
+    let entry = route.binary_override(|name| std::env::var_os(name))
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::current_exe().ok().and_then(|exe| {
@@ -473,15 +473,15 @@ pub fn bundled_or_discovered_with_plugins(
     let content_hash = content_hash_path(manifest_text.as_bytes(), &entry).ok()?;
     let legacy = matches!(
         manifest.permissions,
-        flow_config::plugin_manifest::ManifestPermissions::Legacy
+        flow_config::custom_node_manifest::ManifestPermissions::Legacy
     );
     let capabilities = match &manifest.permissions {
-        flow_config::plugin_manifest::ManifestPermissions::Legacy => None,
-        flow_config::plugin_manifest::ManifestPermissions::Declared(section) => {
+        flow_config::custom_node_manifest::ManifestPermissions::Legacy => None,
+        flow_config::custom_node_manifest::ManifestPermissions::Declared(section) => {
             Some(section.capabilities.clone())
         }
     };
-    Some(PluginIdentity {
+    Some(CustomNodeIdentity {
         plugin_id: plugin_id.to_string(),
         content_hash,
         legacy,

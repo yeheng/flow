@@ -70,7 +70,7 @@ pub enum EventKind {
     RunApprovalRemoved,
     /// 工作流权限块变化（谁在何时改了能力上限）；与 WorkflowUpdated 同事务。
     WorkflowPermissionsChanged,
-    /// 插件能力授予（09 §7）：按 (plugin_id, content_hash) 键；只写 journal，
+    /// 自定义节点包能力授予（09 §7）：按 (plugin_id, content_hash) 键；只写 journal，
     /// 不回写 plugin.toml。
     PluginGrantUpserted,
 }

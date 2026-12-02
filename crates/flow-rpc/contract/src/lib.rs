@@ -109,9 +109,9 @@ methods! {
         NodetypesList => "nodetypes.list",
         ServicesList => "services.list",
         ServicesEvents => "services.events",
-        PluginsList => "custom_nodes.list",
-        PluginsDeployment => "custom_nodes.deployment",
-        PluginsRecheck => "custom_nodes.recheck",
+        CustomNodesList => "custom_nodes.list",
+        CustomNodesDeployment => "custom_nodes.deployment",
+        CustomNodesRecheck => "custom_nodes.recheck",
         AgentsList => "agents.list",
         AgentsOperations => "agents.operations",
         // 09 权限模型：待审批收件箱与有效权限（只读，不含 secret 值）。
@@ -120,8 +120,8 @@ methods! {
         PermissionsAuditPage => "permissions.audit.page",
     }
     write {
-        PluginsInstall => "custom_nodes.install",
-        PluginsUninstall => "custom_nodes.uninstall",
+        CustomNodesInstall => "custom_nodes.install",
+        CustomNodesUninstall => "custom_nodes.uninstall",
         AgentsInvite => "agents.invite",
         AgentsConfigure => "agents.configure",
         AgentsDrain => "agents.drain",
@@ -164,7 +164,7 @@ methods! {
         RunApprove => "run.approve",
         RunDeny => "run.deny",
         RunApprovalsRevoke => "run.approvals.revoke",
-        // 09 §7：插件能力授予（管理员显式批准；只写 journal 不回写部署文件）。
+        // 09 §7：自定义节点包能力授予（管理员显式批准；只写 journal 不回写部署文件）。
         PermissionsGrant => "permissions.grant",
     }
 }
@@ -172,11 +172,11 @@ methods! {
 impl Method {
     pub const fn legacy_name(self) -> Option<&'static str> {
         match self {
-            Self::PluginsList => Some("plugins.list"),
-            Self::PluginsDeployment => Some("plugins.deployment"),
-            Self::PluginsRecheck => Some("plugins.recheck"),
-            Self::PluginsInstall => Some("plugins.install"),
-            Self::PluginsUninstall => Some("plugins.uninstall"),
+            Self::CustomNodesList => Some("plugins.list"),
+            Self::CustomNodesDeployment => Some("plugins.deployment"),
+            Self::CustomNodesRecheck => Some("plugins.recheck"),
+            Self::CustomNodesInstall => Some("plugins.install"),
+            Self::CustomNodesUninstall => Some("plugins.uninstall"),
             _ => None,
         }
     }

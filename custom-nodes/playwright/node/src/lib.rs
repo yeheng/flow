@@ -1,7 +1,7 @@
 //! flow-playwright-node 库面：方法层契约类型 + 执行核心。
 //!
 //! bin（main.rs）只是壳：通道引导 + 会话循环。契约常量与错误码在这里，
-//! 供两侧对齐（另一侧在 manifest `plugin.toml` 与 runtime 的
+//! 供两侧对齐（另一侧在 manifest `custom-node.toml` 与 runtime 的
 //! `plugin_node` 派发里各自声明并注释互指）。
 //!
 //! 方法层契约（`playwright/invoke`）：
@@ -18,7 +18,7 @@
 //!   未拷 / wrapper 以退出码 3 收尾，确定类：直接失败，不进 Uncertain）。
 //!
 //! 超时纪律：runtime 的 `plugin_node` 不掐表（`let _ = timeout_ms;`），
-//! 本插件是**唯一的一只钟**——到点杀整个进程组（node + 浏览器子进程），
+//! 本自定义节点包是**唯一的一只钟**——到点杀整个进程组（node + 浏览器子进程），
 //! 不留孤儿。wrapper.js 侧不设第二只钟（与 runtime 对反向裁决的纪律
 //! 一致：单钟，不猜）。
 
@@ -43,14 +43,14 @@ pub const TIMEOUT_ERROR: i64 = -32023;
 /// 环境缺失：node 解释器或 playwright runtime 不可用。
 pub const ENVIRONMENT_ERROR: i64 = -32024;
 
-/// 超时下限（与 plugin.toml `timeout_ms` 的 min 对齐）。
+/// 超时下限（与 custom-node.toml `timeout_ms` 的 min 对齐）。
 pub const TIMEOUT_MIN_MS: u64 = 1_000;
-/// 超时上限（与 plugin.toml max 及 flow-engine `HTTP_TIMEOUT_MAX_MS` 对齐：
+/// 超时上限（与 custom-node.toml max 及 flow-engine `HTTP_TIMEOUT_MAX_MS` 对齐：
 /// 三处必须同改）。
 pub const TIMEOUT_MAX_MS: u64 = 600_000;
-/// 缺省超时（与 plugin.toml default 对齐）。
+/// 缺省超时（与 custom-node.toml default 对齐）。
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
-/// 脚本长度上限（字节；与 plugin.toml `script` 的 max_len 对齐）。
+/// 脚本长度上限（字节；与 custom-node.toml `script` 的 max_len 对齐）。
 pub const SCRIPT_MAX_BYTES: usize = 262_144;
 /// 输出捕获上限：与 runtime `plugin_node` 的 `store_value` 预算（8 MiB）
 /// 同值。跨进程契约值：两侧各自声明，改动必须双侧同步。
@@ -138,21 +138,21 @@ impl InvokeError {
     }
 }
 
-/// wrapper 的 argv 形态（跨进程契约）：插件固定以 `node runtime/wrapper.js`
-/// 启动执行器——cwd = 插件根，argv 恒为这个相对串。manifest 的
+/// wrapper 的 argv 形态（跨进程契约）：自定义节点包固定以 `node runtime/wrapper.js`
+/// 启动执行器——cwd = 自定义节点包根，argv 恒为这个相对串。manifest 的
 /// `pw-exec` 能力声明与此同值（声明 ≠ 真实命令 = 授权记账失真）。
 pub const WRAPPER_ARG: &str = "runtime/wrapper.js";
 
-/// 定位插件根目录：插件二进制（`<dir>/bin/flow-playwright-node`）的上
-/// 两级。部署布局由 install-plugins.sh 钉死：`<plugin>/bin/`、
-/// `<plugin>/runtime/`、`<plugin>/plugin.toml`。
+/// 定位自定义节点包根目录：自定义节点包二进制（`<dir>/bin/flow-playwright-node`）的上
+/// 两级。部署布局由 install-custom-nodes.sh 钉死：`<package>/bin/`、
+/// `<package>/runtime/`、`<package>/custom-node.toml`。
 pub fn plugin_root_near(exe: &Path) -> Option<PathBuf> {
     exe.parent() // bin/
-        .and_then(|bin| bin.parent()) // 插件目录
+        .and_then(|bin| bin.parent()) // 节点包目录
         .map(Path::to_path_buf)
 }
 
-/// 跑一次浏览器自动化：spawn `node runtime/wrapper.js`（cwd = 插件根，
+/// 跑一次浏览器自动化：spawn `node runtime/wrapper.js`（cwd = 自定义节点包根，
 /// stdin 喂参数），收哨兵信封。
 ///
 /// - `node_bin`：Node 解释器（生产走 PATH 的 `node`；测试可注入 stub）；
@@ -169,7 +169,7 @@ pub async fn run_playwright(
         return Err(InvokeError::new(
             ENVIRONMENT_ERROR,
             format!(
-                "playwright runtime 缺失（{} 不存在）：部署时拷入 runtime/ 并安装依赖，见插件 README",
+                "playwright runtime 缺失（{} 不存在）：部署时拷入 runtime/ 并安装依赖，见自定义节点包 README",
                 wrapper.display()
             ),
         ));
@@ -181,7 +181,7 @@ pub async fn run_playwright(
         "timeout_ms": params.timeout.as_millis() as u64,
     });
     let mut command = tokio::process::Command::new(node_bin);
-    // argv 固定为相对串（与 manifest pw-exec 声明同值）；cwd = 插件根。
+    // argv 固定为相对串（与 manifest pw-exec 声明同值）；cwd = 自定义节点包根。
     // wrapper 里 require('playwright') 按脚本自身目录解析，不受 cwd 影响。
     command
         .arg(WRAPPER_ARG)
@@ -375,7 +375,7 @@ pub fn fit_output_budget(mut envelope: Value) -> Result<Value, InvokeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_config::plugin_manifest::Widget;
+    use flow_config::custom_node_manifest::Widget;
     use serde_json::json;
 
     /// manifest 是宿主在 spawn 前读的声明：这里钉住它**能被宿主解析器
@@ -384,9 +384,9 @@ mod tests {
     #[test]
     fn manifest_parses_and_matches_contract() {
         let text = include_str!("../custom-node.toml");
-        let manifest = flow_config::plugin_manifest::parse(text).expect("manifest 合法");
-        assert_eq!(manifest.plugin.id, "playwright");
-        assert_eq!(manifest.plugin.node_types, vec!["playwright".to_string()]);
+        let manifest = flow_config::custom_node_manifest::parse(text).expect("manifest 合法");
+        assert_eq!(manifest.package.id, "playwright");
+        assert_eq!(manifest.package.node_types, vec!["playwright".to_string()]);
         assert_eq!(manifest.methods.invoke, INVOKE_METHOD);
         let form = &manifest
             .ui
@@ -419,12 +419,12 @@ mod tests {
             manifest.ui.palette.as_ref().expect("palette").category,
             "integration"
         );
-        // 受管插件：exec 必需（与真实命令 argv 同值），net/file 为
+        // 受管自定义节点包：exec 必需（与真实命令 argv 同值），net/file 为
         // optional 族级上限（信息性声明，诚实条款见 manifest 注释）。
-        let flow_config::plugin_manifest::ManifestPermissions::Declared(permissions) =
+        let flow_config::custom_node_manifest::ManifestPermissions::Declared(permissions) =
             &manifest.permissions
         else {
-            panic!("playwright 必须声明 [permissions]（受管插件）");
+            panic!("playwright 必须声明 [permissions]（受管自定义节点包）");
         };
         let pw_exec = permissions
             .capabilities
@@ -525,7 +525,7 @@ mod tests {
     }
 
     /// 超时路径：node_bin 换成休眠 stub，超时必须整组击杀并回
-    /// TIMEOUT_ERROR。这钉住「插件是唯一一只钟」的契约。
+    /// TIMEOUT_ERROR。这钉住「自定义节点包是唯一一只钟」的契约。
     #[tokio::test]
     async fn timeout_kills_stub_and_reports() {
         let dir = std::env::temp_dir();
@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn output_budget_matches_runtime_store_value_budget() {
         let runtime_src =
-            include_str!("../../../../crates/flow-node-runtime/src/task/plugins.rs");
+            include_str!("../../../../crates/flow-node-runtime/src/task/custom_nodes.rs");
         // plugin_node 的输出落账行：`store_value(audit, &self.journal_id, &output_value, <budget>)`
         // runtime 侧预算是裸字面量 `8 * 1024 * 1024`（无具名常量可引）。
         // 这里把它按字面写死并断言两处同值：任一侧改了，这个测试就红，
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(
             OUTPUT_MAX_BYTES,
             8 * 1024 * 1024,
-            "插件侧 OUTPUT_MAX_BYTES 与本测试钉的 runtime 字面量分叉"
+            "自定义节点包侧 OUTPUT_MAX_BYTES 与本测试钉的 runtime 字面量分叉"
         );
         let line = runtime_src
             .lines()
@@ -683,7 +683,7 @@ mod tests {
         let normalized: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             normalized.contains(&format!(", {RUNTIME_LITERAL})")),
-            "plugin_node 输出预算变了（不再是 {RUNTIME_LITERAL}）：插件侧 OUTPUT_MAX_BYTES 必须同改。行：{line}"
+            "plugin_node 输出预算变了（不再是 {RUNTIME_LITERAL}）：自定义节点包侧 OUTPUT_MAX_BYTES 必须同改。行：{line}"
         );
     }
 

@@ -2,11 +2,11 @@
 
 /// Optional v8 advertisement. An absent inventory denotes an older peer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PluginInventory {
+pub struct CustomNodeInventory {
     entries: std::collections::BTreeMap<String, (String, String)>,
 }
 
-impl PluginInventory {
+impl CustomNodeInventory {
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.entries
             .iter()
@@ -32,10 +32,10 @@ impl PluginInventory {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err("invalid plugin inventory identity");
+            return Err("invalid custom-node inventory identity");
         }
         if self.entries.len() >= Self::MAX_ENTRIES || self.entries.contains_key(node) {
-            return Err("plugin inventory exceeds its limit or repeats a node type");
+            return Err("custom-node inventory exceeds its limit or repeats a node type");
         }
         self.entries.insert(node.into(), (id.into(), hash.into()));
         Ok(())
@@ -51,10 +51,10 @@ impl PluginInventory {
             let mut parts = entry.splitn(3, ':');
             let (Some(node), Some(id), Some(hash)) = (parts.next(), parts.next(), parts.next())
             else {
-                return Err("malformed plugin inventory entry");
+                return Err("malformed custom-node inventory entry");
             };
             if !has_marker {
-                return Err("plugin inventory marker missing");
+                return Err("custom-node inventory marker missing");
             }
             inventory.insert(node, id, hash)?;
         }
@@ -78,16 +78,16 @@ impl PluginInventory {
 
 /// A probe result and the shared publication revision visible when probing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PluginOffer {
-    pub inventory: Option<PluginInventory>,
+pub struct CustomNodeOffer {
+    pub inventory: Option<CustomNodeInventory>,
     pub revision: Option<String>,
 }
 
-impl PluginOffer {
+impl CustomNodeOffer {
     const PREFIX: &'static str = "plugin-revision-v1:";
 
     pub fn from_capabilities(capabilities: &[String]) -> Result<Self, &'static str> {
-        let inventory = PluginInventory::from_capabilities(capabilities)?;
+        let inventory = CustomNodeInventory::from_capabilities(capabilities)?;
         let mut revision = None;
         for token in capabilities
             .iter()
@@ -101,7 +101,7 @@ impl PluginOffer {
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
             {
-                return Err("invalid plugin publication revision");
+                return Err("invalid custom-node publication revision");
             }
             revision = Some(token.to_owned());
         }
@@ -114,7 +114,7 @@ impl PluginOffer {
     pub fn capabilities(&self) -> impl Iterator<Item = String> + '_ {
         self.inventory
             .iter()
-            .flat_map(PluginInventory::capabilities)
+            .flat_map(CustomNodeInventory::capabilities)
             .chain(
                 self.revision
                     .iter()
@@ -124,44 +124,44 @@ impl PluginOffer {
 }
 
 #[cfg(test)]
-mod plugin_inventory_tests {
-    use super::{PluginInventory, PluginOffer};
+mod custom_node_inventory_tests {
+    use super::{CustomNodeInventory, CustomNodeOffer};
 
     #[test]
     fn publication_revision_requires_an_inventory() {
-        let offer = PluginOffer {
-            inventory: Some(PluginInventory::default()),
+        let offer = CustomNodeOffer {
+            inventory: Some(CustomNodeInventory::default()),
             revision: Some("1234-abcd".into()),
         };
         let caps: Vec<_> = offer.capabilities().collect();
-        assert_eq!(PluginOffer::from_capabilities(&caps), Ok(offer));
+        assert_eq!(CustomNodeOffer::from_capabilities(&caps), Ok(offer));
         assert_eq!(
-            PluginOffer::from_capabilities(&[]),
-            Ok(PluginOffer::default())
+            CustomNodeOffer::from_capabilities(&[]),
+            Ok(CustomNodeOffer::default())
         );
-        assert!(PluginOffer::from_capabilities(&caps[1..]).is_err());
+        assert!(CustomNodeOffer::from_capabilities(&caps[1..]).is_err());
     }
 
     #[test]
     fn inventory_distinguishes_legacy_empty_and_exact_matches() {
-        assert_eq!(PluginInventory::from_capabilities(&[]), Ok(None));
-        let empty = PluginInventory::default();
+        assert_eq!(CustomNodeInventory::from_capabilities(&[]), Ok(None));
+        let empty = CustomNodeInventory::default();
         let caps: Vec<_> = empty.capabilities().collect();
-        assert_eq!(PluginInventory::from_capabilities(&caps), Ok(Some(empty)));
+        assert_eq!(CustomNodeInventory::from_capabilities(&caps), Ok(Some(empty)));
 
         let hash = "3".repeat(64);
-        let mut inventory = PluginInventory::default();
+        let mut inventory = CustomNodeInventory::default();
         inventory.insert("ocr", "vision", &hash).unwrap();
         assert!(inventory.matches("ocr", "vision", &hash));
         assert!(!inventory.matches("ocr", "vision", &"4".repeat(64)));
 
         let mut caps: Vec<_> = inventory.capabilities().collect();
         assert_eq!(
-            PluginInventory::from_capabilities(&caps),
+            CustomNodeInventory::from_capabilities(&caps),
             Ok(Some(inventory))
         );
-        assert!(PluginInventory::from_capabilities(&caps[1..]).is_err());
+        assert!(CustomNodeInventory::from_capabilities(&caps[1..]).is_err());
         caps.push(caps[1].clone());
-        assert!(PluginInventory::from_capabilities(&caps).is_err());
+        assert!(CustomNodeInventory::from_capabilities(&caps).is_err());
     }
 }

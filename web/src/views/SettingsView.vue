@@ -12,13 +12,12 @@ import type {
   AgentCredential,
   ConfigView,
   FlowConfig,
-  PluginInfo,
-  PluginViolation,
+  CustomNodePackageInfo,
+  CustomNodeViolation,
   RemoteExecutionConfig,
 } from "../types";
 import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
-import WorkflowAgentsPanel from "../components/WorkflowAgentsPanel.vue";
 import AppButton from "../components/AppButton.vue";
 
 /**
@@ -65,14 +64,14 @@ const tabs = [
   { id: "environments", label: "运行环境" },
   { id: "variables", label: "环境变量" },
   { id: "secrets", label: "密钥" },
-  { id: "plugins", label: "自定义节点与服务" },
-  { id: "agents", label: "Agent 节点" },
+  { id: "custom-nodes", label: "自定义节点与服务" },
 ] as const;
 type SettingsTab = (typeof tabs)[number]["id"];
-const visibleTabs = tabs.filter((tab) => !isDesktop() || (tab.id !== "service" && tab.id !== "agents"));
+const visibleTabs = tabs.filter((tab) => tab.id !== "service" || !isDesktop());
 const tabKey = "flow.settings-tab";
+const savedTab = sessionStorage.getItem(tabKey);
 const activeTab = ref<SettingsTab>(
-  visibleTabs.find((tab) => tab.id === sessionStorage.getItem(tabKey))?.id ?? visibleTabs[0].id,
+  visibleTabs.find((tab) => tab.id === (savedTab === "plugins" ? "custom-nodes" : savedTab))?.id ?? visibleTabs[0].id,
 );
 const configTab = computed(
   () =>
@@ -133,91 +132,91 @@ interface SectionDesc {
   fields: FieldDesc[];
 }
 
-const plugins = ref<PluginInfo[]>([]);
-const pluginViolations = ref<PluginViolation[] | null>(null);
-const pluginError = ref("");
+const customNodes = ref<CustomNodePackageInfo[]>([]);
+const customNodeViolations = ref<CustomNodeViolation[] | null>(null);
+const customNodeError = ref("");
 
-const pluginSource = ref("");
-const pluginReplace = ref(false);
-const pluginBusy = ref(false);
-const pluginMutationError = ref("");
+const customNodeSource = ref("");
+const customNodeReplace = ref(false);
+const customNodeBusy = ref(false);
+const customNodeMutationError = ref("");
 const residentPanel = ref<InstanceType<typeof ResidentServicesPanel> | null>(null);
-type PluginMutation = { requestId: string } & (
+type CustomNodeMutation = { requestId: string } & (
   | { kind: "install"; source: string; replace: boolean }
-  | { kind: "uninstall"; pluginId: string; stopFirst: boolean }
+  | { kind: "uninstall"; customNodeId: string; stopFirst: boolean }
 );
-const pluginPending = ref<PluginMutation | null>(null);
-async function runPluginMutation(): Promise<void> {
-  const pending = pluginPending.value;
-  if (!pending || pluginBusy.value) return;
-  pluginBusy.value = true;
-  pluginMutationError.value = "";
+const customNodePending = ref<CustomNodeMutation | null>(null);
+async function runCustomNodeMutation(): Promise<void> {
+  const pending = customNodePending.value;
+  if (!pending || customNodeBusy.value) return;
+  customNodeBusy.value = true;
+  customNodeMutationError.value = "";
   try {
     const result =
       pending.kind === "install"
-        ? await api.installPlugin(pending.source, pending.replace, pending.requestId)
-        : await api.uninstallPlugin(pending.pluginId, pending.stopFirst, pending.requestId);
-    pluginPending.value = null;
-    await Promise.all([loadPlugins(), residentPanel.value?.refresh()]);
-    toast.info(pending.kind === "install" ? "插件安装完成" : "插件已卸载，授予记录已保留");
-    if (result.executor_reload_required) toast.info("节点插件已发布，执行器将在后续派发时轮换");
+        ? await api.installCustomNode(pending.source, pending.replace, pending.requestId)
+        : await api.uninstallCustomNode(pending.customNodeId, pending.stopFirst, pending.requestId);
+    customNodePending.value = null;
+    await Promise.all([loadCustomNodes(), residentPanel.value?.refresh()]);
+    toast.info(pending.kind === "install" ? "自定义节点包安装完成" : "自定义节点包已卸载，授予记录已保留");
+    if (result.executor_reload_required) toast.info("自定义节点包已发布，执行器将在后续派发时轮换");
   } catch (error) {
-    pluginMutationError.value = errText(error);
-    await loadPlugins();
+    customNodeMutationError.value = errText(error);
+    await loadCustomNodes();
   } finally {
-    pluginBusy.value = false;
+    customNodeBusy.value = false;
   }
 }
-async function installPlugin(): Promise<void> {
-  if (pluginPending.value || !pluginSource.value.trim()) return;
+async function installCustomNode(): Promise<void> {
+  if (customNodePending.value || !customNodeSource.value.trim()) return;
   if (
-    pluginReplace.value &&
+    customNodeReplace.value &&
     !(await confirmDialog("替换已有自定义节点？运行中的服务需要先停止。", {
       danger: true,
       confirmText: "替换",
     }))
   )
     return;
-  pluginPending.value = {
+  customNodePending.value = {
     kind: "install",
-    source: pluginSource.value.trim(),
-    replace: pluginReplace.value,
+    source: customNodeSource.value.trim(),
+    replace: customNodeReplace.value,
     requestId: crypto.randomUUID(),
   };
-  await runPluginMutation();
+  await runCustomNodeMutation();
 }
-async function uninstallPlugin(plugin: PluginInfo): Promise<void> {
-  if (pluginPending.value || plugin.id_matches_directory === false) return;
+async function uninstallCustomNode(nodePackage: CustomNodePackageInfo): Promise<void> {
+  if (customNodePending.value || nodePackage.id_matches_directory === false) return;
   if (
     !(await confirmDialog(
-      plugin.running
-        ? `停止服务并卸载 ${plugin.id}？授予记录和在飞运行会保留。`
-        : `卸载 ${plugin.id}？授予记录和在飞运行会保留。`,
-      { danger: true, confirmText: plugin.running ? "停止并卸载" : "卸载" },
+      nodePackage.running
+        ? `停止服务并卸载 ${nodePackage.id}？授予记录和在飞运行会保留。`
+        : `卸载 ${nodePackage.id}？授予记录和在飞运行会保留。`,
+      { danger: true, confirmText: nodePackage.running ? "停止并卸载" : "卸载" },
     ))
   )
     return;
-  pluginPending.value = {
+  customNodePending.value = {
     kind: "uninstall",
-    pluginId: plugin.directory_name ?? plugin.id,
-    stopFirst: !!plugin.running,
+    customNodeId: nodePackage.directory_name ?? nodePackage.id,
+    stopFirst: !!nodePackage.running,
     requestId: crypto.randomUUID(),
   };
-  await runPluginMutation();
+  await runCustomNodeMutation();
 }
 
-async function loadPlugins(): Promise<void> {
+async function loadCustomNodes(): Promise<void> {
   try {
-    plugins.value = await api.listPlugins();
-    pluginError.value = "";
+    customNodes.value = await api.listCustomNodes();
+    customNodeError.value = "";
   } catch (e) {
-    pluginError.value = errText(e);
+    customNodeError.value = errText(e);
   }
 }
 
-async function recheckPlugins(): Promise<void> {
+async function recheckCustomNodes(): Promise<void> {
   try {
-    pluginViolations.value = await api.recheckPlugins();
+    customNodeViolations.value = await api.recheckCustomNodes();
     toast.info("重校验完成");
   } catch (e) {
     toast.error(`重校验失败：${errText(e)}`);
@@ -265,31 +264,6 @@ const sections: SectionDesc[] = [
     ],
   },
   {
-    sect: "agent",
-    label: "Agent（远程执行）",
-    fields: [
-      { key: "control_addr", label: "control 地址" },
-      { key: "agent_id", label: "agent 身份", help: "须与客户端证书 CN 一致" },
-      { key: "ca_cert", label: "CA 证书路径" },
-      { key: "cert", label: "证书路径" },
-      { key: "key", label: "私钥路径" },
-      { key: "slots", label: "本机执行槽位", type: "number" },
-      { key: "wss_url", label: "WSS 上联地址", help: "设置后优先于 mTLS 直连" },
-      {
-        key: "token",
-        label: "WSS 接入令牌",
-        type: "password",
-        help: "master 侧按 token→agent_id 映射反查身份",
-      },
-      {
-        key: "data_addr",
-        label: "data 地址",
-        deprecated: true,
-        help: "已废弃，仅存量兼容（v3 收敛为单条 TLS 连接，值被忽略）",
-      },
-    ],
-  },
-  {
     sect: "journal",
     label: "Journal 服务",
     hideOnDesktop: true,
@@ -310,7 +284,7 @@ const sections: SectionDesc[] = [
 const visibleSections = computed(() =>
   sections.filter(({ sect, hideOnDesktop }) => {
     if (hideOnDesktop && isDesktop()) return false;
-    if (activeTab.value === "execution") return sect === "execution" || sect === "agent";
+    if (activeTab.value === "execution") return sect === "execution";
     if (activeTab.value === "harness") return sect === "harness";
     return sect === "server" || sect === "storage" || sect === "journal";
   }),
@@ -388,7 +362,7 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
 watch(
   activeTab,
   (tab) => {
-    if (tab === "plugins") void loadPlugins();
+    if (tab === "custom-nodes") void loadCustomNodes();
   },
   { immediate: true },
 );
@@ -417,15 +391,6 @@ function isOverridden(sect: string): boolean {
       "FLOW_REMOTE_CERT",
       "FLOW_REMOTE_KEY",
       "FLOW_REMOTE_ATTACH_TIMEOUT_MS",
-    ],
-    agent: [
-      "FLOW_AGENT_CONTROL_ADDR",
-      "FLOW_AGENT_DATA_ADDR",
-      "FLOW_AGENT_ID",
-      "FLOW_AGENT_CA",
-      "FLOW_AGENT_CERT",
-      "FLOW_AGENT_KEY",
-      "FLOW_AGENT_SLOTS",
     ],
     journal: ["FLOW_JOURNAL_ADDR", "FLOW_JOURNAL_HTTP_ADDR", "FLOW_JOURNAL_DATA_DIR"],
   };
@@ -697,52 +662,52 @@ async function onReset(): Promise<void> {
           </section>
         </template>
       </template>
-      <template v-if="activeTab === 'plugins'">
+      <template v-if="activeTab === 'custom-nodes'">
         <section class="card">
           <div class="card-head">
             <h3>自定义节点</h3>
-            <AppButton variant="ghost" @click="recheckPlugins">重校验发布定义</AppButton>
+            <AppButton variant="ghost" @click="recheckCustomNodes">重校验发布定义</AppButton>
           </div>
-          <form class="field" @submit.prevent="installPlugin">
-            <label for="plugin-source">宿主上的自定义节点包目录</label>
+          <form class="field" @submit.prevent="installCustomNode">
+            <label for="custom-node-source">宿主上的自定义节点包目录</label>
             <input
-              id="plugin-source"
-              v-model="pluginSource"
-              placeholder="/absolute/path/to/plugin"
-              :disabled="!!pluginPending"
+              id="custom-node-source"
+              v-model="customNodeSource"
+              placeholder="/absolute/path/to/custom-node"
+              :disabled="!!customNodePending"
               required
             />
             <label
-              ><input v-model="pluginReplace" type="checkbox" :disabled="!!pluginPending" />
+              ><input v-model="customNodeReplace" type="checkbox" :disabled="!!customNodePending" />
               替换已有自定义节点</label
             >
-            <AppButton type="submit" :disabled="!!pluginPending || !pluginSource.trim()"
+            <AppButton type="submit" :disabled="!!customNodePending || !customNodeSource.trim()"
               >安装自定义节点</AppButton
             >
           </form>
-          <div v-if="pluginMutationError" role="alert" class="empty">{{ pluginMutationError }}</div>
-          <div v-if="pluginPending" class="field">
-            <code>请求 ID：{{ pluginPending.requestId }}</code>
+          <div v-if="customNodeMutationError" role="alert" class="empty">{{ customNodeMutationError }}</div>
+          <div v-if="customNodePending" class="field">
+            <code>请求 ID：{{ customNodePending.requestId }}</code>
             <p>响应未确认时，可使用原请求重试。</p>
-            <AppButton :disabled="pluginBusy" @click="runPluginMutation">按原参数重试</AppButton>
+            <AppButton :disabled="customNodeBusy" @click="runCustomNodeMutation">按原参数重试</AppButton>
             <AppButton
               variant="ghost"
-              :disabled="pluginBusy"
+              :disabled="customNodeBusy"
               @click="
-                pluginPending = null;
-                pluginMutationError = '';
+                customNodePending = null;
+                customNodeMutationError = '';
               "
               >结束本次操作</AppButton
             >
           </div>
-          <div v-if="pluginError" class="empty">自定义节点清单加载失败：{{ pluginError }}</div>
-          <div v-else-if="plugins.length === 0" class="empty">
-            暂无已部署插件（plugins 目录见运维文档）。
+          <div v-if="customNodeError" class="empty">自定义节点清单加载失败：{{ customNodeError }}</div>
+          <div v-else-if="customNodes.length === 0" class="empty">
+            暂无已部署的自定义节点包。
           </div>
           <table v-else class="table">
             <thead>
               <tr>
-                <th>插件</th>
+                <th>自定义节点包</th>
                 <th>版本</th>
                 <th>节点类型</th>
                 <th>状态</th>
@@ -751,7 +716,7 @@ async function onReset(): Promise<void> {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="p in plugins" :key="p.source">
+              <tr v-for="p in customNodes" :key="p.source">
                 <td>
                   <code>{{ p.id }}</code>
                 </td>
@@ -767,7 +732,7 @@ async function onReset(): Promise<void> {
                   }}{{ p.running ? " · 运行中" : "" }}{{ p.draining ? " · 排空中" : "" }}
                   <div v-if="p.load_error">{{ p.load_error }}</div>
                   <div v-if="p.grant_state">授予：{{ p.grant_state }}</div>
-                  <div v-if="p.entry_contained === false">入口位于插件目录外</div>
+                  <div v-if="p.entry_contained === false">入口位于包目录外</div>
                   <div v-if="p.entry_symlink">入口是符号链接</div>
                   <div v-if="p.entry_oversize">入口超过 256 MiB</div>
                 </td>
@@ -775,33 +740,32 @@ async function onReset(): Promise<void> {
                 <td>
                   <AppButton
                     variant="ghost"
-                    :disabled="!!pluginPending || p.id_matches_directory === false"
-                    @click="uninstallPlugin(p)"
+                    :disabled="!!customNodePending || p.id_matches_directory === false"
+                    @click="uninstallCustomNode(p)"
                     >{{ p.running ? "停止并卸载" : "卸载" }}</AppButton
                   >
                   <div v-if="p.id_matches_directory === false">
-                    目录名与插件 ID 不一致，请手工处理：{{ p.source }}
+                    目录名与包 ID 不一致，请手工处理：{{ p.source }}
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
-          <div v-if="pluginViolations && pluginViolations.length > 0" class="empty">
-            {{ pluginViolations.length }} 处已发布定义与当前插件不符（详见运行日志）：
+          <div v-if="customNodeViolations && customNodeViolations.length > 0" class="empty">
+            {{ customNodeViolations.length }} 处已发布定义与当前节点包不符（详见运行日志）：
             <ul>
-              <li v-for="v in pluginViolations.slice(0, 5)" :key="`${v.workflow_id}:${v.node_id}`">
+              <li v-for="v in customNodeViolations.slice(0, 5)" :key="`${v.workflow_id}:${v.node_id}`">
                 {{ v.workflow_id }} v{{ v.version }} · {{ v.node_id }}（{{ v.node_type }}）：{{
                   v.reason
                 }}
               </li>
             </ul>
           </div>
-          <div v-else-if="pluginViolations" class="env-tag">全部已发布定义与当前插件一致</div>
+          <div v-else-if="customNodeViolations" class="env-tag">全部已发布定义与当前节点包一致</div>
         </section>
 
         <ResidentServicesPanel ref="residentPanel" />
       </template>
-      <WorkflowAgentsPanel v-if="activeTab === 'agents'" />
     </div>
   </main>
 </template>

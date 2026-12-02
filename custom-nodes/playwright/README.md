@@ -1,8 +1,8 @@
-# flow playwright 插件
+# flow playwright 自定义节点包
 
 [playwright](https://playwright.dev) 节点：在工作流里跑一段浏览器自动化脚本。
 部署后节点面板出现「Playwright 浏览器」节点（集成分组）；节点参数里配置
-JS 脚本，run 时插件进程拉起 `node runtime/wrapper.js`（cwd = 插件根），
+JS 脚本，run 时节点包进程拉起 `node runtime/wrapper.js`（cwd = 自定义节点包根），
 用 Playwright 打开浏览器执行脚本，输出落 journal 供下游节点消费。
 
 ```
@@ -13,12 +13,12 @@ start ──▶ playwright ──▶ script（读 nodes.pw.result）──▶ en
 
 ```
 custom-nodes/playwright/
-  plugin/            # Rust 插件进程（flow-playwright-node）：协议壳 + 超时执法
-    plugin.toml      # manifest：节点类型 / 参数表单 / 权限声明
+  node/            # Rust 节点包进程（flow-playwright-node）：协议壳 + 超时执法
+    custom-node.toml      # manifest：节点类型 / 参数表单 / 权限声明
     src/lib.rs       # 契约常量 + 执行核心（spawn node、整组击杀、信封解析）
     src/main.rs      # 通道引导 + initialize 握手 + 会话循环
     tests/self_test.rs
-  runtime/           # Node 执行环境（部署时随插件拷走）
+  runtime/           # Node 执行环境（部署时随自定义节点包拷走）
     wrapper.js       # 执行器：stdin 收参数 → 跑脚本 → stdout 哨兵行回信封
     package.json     # 依赖 playwright（npm install 装进部署目录，不入库不入内容哈希）
 ```
@@ -30,14 +30,14 @@ custom-nodes/playwright/
 cargo build -p flow-playwright-node
 
 # 2. 部署到 <flow_home>/custom-nodes/playwright/（幂等脚本，已装则跳过）
-scripts/install-plugins.sh
+scripts/install-custom_nodes.sh
 
 # 3. 装 Node 依赖与浏览器（在部署目录里，一次性）
 cd ~/.flow/custom-nodes/playwright/runtime
 npm install                     # 网络不畅可加 --ignore-scripts 跳过 fsevents 编译
 npx playwright install chromium # 只下无头壳可加 --only-shell
 
-# 4. 授予插件（管理员）：Web 设置页操作，或 JSON-RPC
+# 4. 授予自定义节点包（管理员）：Web 设置页操作，或 JSON-RPC
 #    {"method": "permissions.grant", "params": {"plugin_id": "playwright", "request_id": "<id>"}}
 ```
 
@@ -59,7 +59,7 @@ touch ~/Library/Caches/ms-playwright/chromium_headless_shell-<rev>/INSTALLATION_
 | `script` | code(js) | 是 | — | JS 函数体，见下方契约 |
 | `browser` | enum | 否 | `chromium` | `chromium` / `firefox` / `webkit` |
 | `headless` | boolean | 否 | `true` | 有头模式需要完整浏览器（`npx playwright install chromium` 不带 `--only-shell`） |
-| `timeout_ms` | number | 否 | `60000` | 1000..600000；**插件侧强制执行**（到点整组击杀 node+浏览器，runtime 对插件节点不掐表） |
+| `timeout_ms` | number | 否 | `60000` | 1000..600000；**自定义节点包侧强制执行**（到点整组击杀 node+浏览器，runtime 对自定义节点不掐表） |
 
 ### 脚本契约
 
@@ -78,7 +78,7 @@ return {
 ```
 
 返回值必须是可 JSON 序列化的（`undefined` → `null`，BigInt → 字符串）；
-循环引用报错不静默丢数据。进程工作目录 = 插件根（`~/.flow/plugins/playwright`），
+循环引用报错不静默丢数据。进程工作目录 = 自定义节点包根（`~/.flow/custom-nodes/playwright`），
 脚本里的相对路径从这里解析；`require('playwright')` 也可直接用。
 
 ### 输出（下游引用）
@@ -100,7 +100,7 @@ nodes.pw = {
 
 ## 工作流权限块（必写）
 
-playwright 节点是副作用节点：定义必须带顶层 `permissions`，且要覆盖插件
+playwright 节点是副作用节点：定义必须带顶层 `permissions`，且要覆盖自定义节点包
 声明的必需能力 `pw-exec`（exec，`program = "node"`，
 `argv_exact = ["runtime/wrapper.js"]`）。workflow 层镜像写法（`executable`
 填执行机上的 node 绝对路径，`which node` 查）：
@@ -139,11 +139,11 @@ playwright 节点是副作用节点：定义必须带顶层 `permissions`，且�
 }
 ```
 
-插件未部署 / 未授予 / 定义没写权限块 → `run.start` 拒绝（`-32020`）。
+自定义节点包未部署 / 未授予 / 定义没写权限块 → `run.start` 拒绝（`-32020`）。
 
 ## 已知约束（读一遍再写脚本）
 
-1. **脚本里别写 JS 模板字面量 `` `${x}` ``**：引擎对插件节点参数做全量
+1. **脚本里别写 JS 模板字面量 `` `${x}` ``**：引擎对自定义节点参数做全量
    `${}` 模板展开（展开失败 = 节点直接失败）。反面是 feature：上游数据可以
    注进脚本文本，如 `"await page.goto('${nodes.fetch.body.url}')"`。要字面
    `$` 就用 `'$' + '{x}'` 拼接。
@@ -152,7 +152,7 @@ playwright 节点是副作用节点：定义必须带顶层 `permissions`，且�
    是 manifest 信息性声明）。
 3. **输出 ≤ 8 MiB**（journal 捕获预算）：超限报 `-32021`，logs 先截、
    `result` 不截（不静默给你半截数据）。
-4. **超时单钟**：只有插件掐表，到点 SIGKILL 整个进程组（node + 浏览器），
+4. **超时单钟**：只有自定义节点包掐表，到点 SIGKILL 整个进程组（node + 浏览器），
    信封不会送达——超时的 run 拿到 `-32023`。**仅 unix 整组击杀**；
    Windows 退化为只杀 node，浏览器子进程可能残留（见 6）。
 5. **stdout 是结果通道**：wrapper 在 stdout 末行打 `__FLOW_PW__<JSON>`；
@@ -172,5 +172,5 @@ playwright 节点是副作用节点：定义必须带顶层 `permissions`，且�
 | `-32024` | 环境缺失（确定类，直接失败）：node 不在 PATH / runtime 未拷 / playwright 未 npm install（wrapper 退出码 3） |
 
 脚本失败时节点按 Uncertain 收口（副作用状态未知，run 挂起等裁决）；
-错误详情（插件名 + 脚本错误 + 堆栈 + 捕获的 console）会透传进 run
+错误详情（自定义节点包名 + 脚本错误 + 堆栈 + 捕获的 console）会透传进 run
 错误与执行器日志，排障直接看 run 详情。

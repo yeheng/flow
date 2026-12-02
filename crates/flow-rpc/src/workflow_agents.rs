@@ -1,103 +1,167 @@
-use std::sync::Arc;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
     http::{header, HeaderMap, StatusCode},
-    routing::post,
-    Json, Router,
+    response::Response,
+    routing::get,
+    Router,
 };
-use flow_backend::{dispatcher_manager::DispatchError, journal::JournalBackend};
-use flow_dispatcher::workflow_agent::{AgentReport, AgentState, Enrollment, CONTROL_PATH};
+use flow_backend::{
+    dispatcher_manager::{DispatchError, DispatcherManager},
+    journal::JournalBackend,
+};
+use flow_dispatcher::workflow_agent::{
+    valid_digest, valid_name, AgentState, ControlReply, ControlRequest, Enrollment, CONTROL_PATH,
+    MAX_CONTROL_BYTES,
+};
 use flow_rpc_contract::Method;
 use jsonrpsee::types::ErrorObjectOwned;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub(crate) fn router(backend: Arc<JournalBackend>) -> Router {
-    Router::new().nest(
-        CONTROL_PATH,
-        Router::new()
-            .route("/enroll", post(enroll))
-            .route("/report", post(report))
-            .route("/pickup", post(pickup))
-            .route("/received", post(received))
-            .route("/outstanding", post(outstanding))
-            .route(
-                "/progress",
-                post(progress).layer(DefaultBodyLimit::max(1024 * 1024)),
-            )
-            .route("/fact-cursor", post(fact_cursor))
-            .route(
-                "/facts",
-                post(facts).layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
-            )
-            .route("/commands", post(commands))
-            .route("/command-ack", post(command_ack))
-            .route("/authorize", post(authorize))
-            .route(
-                "/credentials",
-                post(credentials).layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
-            )
-            .route(
-                "/finish",
-                post(finish).layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
-            )
-            .with_state(backend),
-    )
+#[derive(Clone)]
+struct RunnerService {
+    backend: Arc<JournalBackend>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    sessions: Arc<Mutex<BTreeSet<String>>>,
 }
 
-async fn fact_cursor(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(trigger): Json<flow_backend::workflow_run::TriggerAuthorization>,
-) -> Result<Json<flow_backend::workflow_run::AgentFactCursor>, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    Ok(Json(
-        manager
-            .fact_cursor(credential, &trigger)
-            .await
-            .map_err(http_error)?,
-    ))
+/// Serve outbound Runner sessions on the Journal HTTP listener.
+pub fn router(
+    backend: Arc<JournalBackend>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Router {
+    Router::new()
+        .route(CONTROL_PATH, get(connect))
+        .with_state(RunnerService {
+            backend,
+            shutdown,
+            sessions: Arc::default(),
+        })
 }
 
-async fn facts(
-    State(backend): State<Arc<JournalBackend>>,
+async fn connect(
+    State(RunnerService {
+        backend,
+        shutdown,
+        sessions,
+    }): State<RunnerService>,
     headers: HeaderMap,
-    Json(batch): Json<flow_backend::workflow_run::AgentFactBatch>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    let credential = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| valid_digest(token))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let agent_id = headers
+        .get("x-flow-agent-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|id| valid_name(id))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
     let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .record_facts(&backend, credential, batch)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    match manager.authenticate(credential).await {
+        Ok(id) if id == agent_id => {}
+        Ok(_) => return Err(StatusCode::UNAUTHORIZED),
+        Err(DispatchError::Unauthorized) => {
+            let token = headers
+                .get("x-flow-enrollment-token")
+                .and_then(|token| token.to_str().ok())
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            manager
+                .enroll(
+                    token,
+                    Enrollment {
+                        agent_id: agent_id.to_owned(),
+                        credential: credential.to_owned(),
+                    },
+                )
+                .await
+                .map_err(http_error)?;
+        }
+        Err(error) => return Err(http_error(error)),
+    }
+    let agent_id = agent_id.to_owned();
+    if !sessions.lock().unwrap().insert(agent_id.clone()) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let session = RunnerSession { agent_id, sessions };
+    let credential = credential.to_owned();
+    Ok(upgrade
+        .max_frame_size(MAX_CONTROL_BYTES)
+        .max_message_size(MAX_CONTROL_BYTES)
+        .max_write_buffer_size(2 * MAX_CONTROL_BYTES)
+        .on_upgrade(move |socket| async move {
+            let _session = session;
+            serve(socket, backend, credential, shutdown).await;
+        }))
 }
 
-async fn progress(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(progress): Json<flow_backend::workflow_run::AgentRunProgress>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .progress(&backend, credential, progress)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
+struct RunnerSession {
+    agent_id: String,
+    sessions: Arc<Mutex<BTreeSet<String>>>,
 }
 
-async fn commands(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<flow_backend::workflow_run::QueuedRunCommand>>, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    Ok(Json(
-        manager.commands(credential).await.map_err(http_error)?,
-    ))
+impl Drop for RunnerSession {
+    fn drop(&mut self) {
+        self.sessions.lock().unwrap().remove(&self.agent_id);
+    }
+}
+
+async fn serve(
+    mut socket: WebSocket,
+    backend: Arc<JournalBackend>,
+    credential: String,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let Ok(manager) = backend.workflow_dispatcher().await else {
+        return;
+    };
+    loop {
+        let next = tokio::select! {
+            _ = shutdown.wait_for(|closing| *closing) => return,
+            next = tokio::time::timeout(Duration::from_secs(20), socket.recv()) => next,
+        };
+        let Ok(Some(Ok(message))) = next else { break };
+        let Message::Text(text) = message else {
+            if matches!(message, Message::Ping(_) | Message::Pong(_)) {
+                continue;
+            }
+            break;
+        };
+        let result = match serde_json::from_str(&text) {
+            Ok(request) => dispatch(&backend, &manager, &credential, request).await,
+            Err(_) => Err(StatusCode::BAD_REQUEST),
+        };
+        let reply = result.unwrap_or_else(|status| ControlReply {
+            status: status.as_u16(),
+            value: serde_json::value::RawValue::NULL.to_owned(),
+        });
+        let Ok(body) = serde_json::to_string(&reply) else {
+            break;
+        };
+        if body.len() > MAX_CONTROL_BYTES
+            || !matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    socket.send(Message::Text(body.into()))
+                )
+                .await,
+                Ok(Ok(()))
+            )
+        {
+            break;
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -107,145 +171,118 @@ struct CommandAck {
     error: Option<String>,
 }
 
-async fn command_ack(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(message): Json<CommandAck>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .acknowledge_command(credential, &message.command_id, message.error.as_deref())
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn credentials(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(command): Json<flow_backend::workflow_run::AgentOperation>,
-) -> Result<impl axum::response::IntoResponse, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    let values = manager
-        .authorize_operation(&backend, credential, &command)
-        .await
-        .map_err(http_error)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(values)))
-}
-
-async fn outstanding(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<String>>, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    Ok(Json(
-        manager
-            .outstanding_runs(credential)
-            .await
-            .map_err(http_error)?,
-    ))
-}
-
-async fn pickup(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-) -> Result<Json<Option<flow_backend::workflow_run::RunBundle>>, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    Ok(Json(
-        manager
-            .pickup(&backend, credential)
-            .await
-            .map_err(http_error)?,
-    ))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Received {
     assignment_id: String,
 }
 
-async fn received(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(message): Json<Received>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .acknowledge(credential, &message.assignment_id)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
+async fn dispatch(
+    backend: &Arc<JournalBackend>,
+    manager: &DispatcherManager,
+    credential: &str,
+    request: ControlRequest,
+) -> Result<ControlReply, StatusCode> {
+    fn params<T: DeserializeOwned>(
+        request: &ControlRequest,
+        limit: usize,
+    ) -> Result<T, StatusCode> {
+        let body = request.params.get();
+        if body.len() > limit {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        serde_json::from_str(body).map_err(|_| StatusCode::BAD_REQUEST)
+    }
 
-async fn authorize(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(message): Json<flow_backend::workflow_run::TriggerAuthorization>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .authorize(&backend, credential, &message)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
+    fn reply(value: impl Serialize) -> Result<ControlReply, StatusCode> {
+        Ok(ControlReply {
+            status: StatusCode::OK.as_u16(),
+            value: serde_json::value::to_raw_value(&value)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        })
+    }
 
-async fn finish(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(result): Json<flow_backend::workflow_run::AgentRunResult>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .finish(&backend, credential, result)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
+    const METADATA_LIMIT: usize = 2 * 1024 * 1024;
+    const DATA_LIMIT: usize = 9 * 1024 * 1024;
 
-async fn enroll(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(registration): Json<Enrollment>,
-) -> Result<StatusCode, StatusCode> {
-    let token = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .enroll(token, registration)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn report(
-    State(backend): State<Arc<JournalBackend>>,
-    headers: HeaderMap,
-    Json(report): Json<AgentReport>,
-) -> Result<StatusCode, StatusCode> {
-    let credential = bearer(&headers)?;
-    let manager = backend.workflow_dispatcher().await.map_err(http_error)?;
-    manager
-        .report(credential, report)
-        .await
-        .map_err(http_error)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-fn bearer(headers: &HeaderMap) -> Result<&str, StatusCode> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|token| flow_dispatcher::workflow_agent::valid_digest(token))
-        .ok_or(StatusCode::UNAUTHORIZED)
+    match request.method.as_str() {
+        "report" => {
+            manager
+                .report(credential, params(&request, METADATA_LIMIT)?)
+                .await
+        }
+        "pickup" => {
+            return reply(
+                manager
+                    .pickup(backend, credential)
+                    .await
+                    .map_err(http_error)?,
+            )
+        }
+        "received" => {
+            let message: Received = params(&request, METADATA_LIMIT)?;
+            manager
+                .acknowledge(credential, &message.assignment_id)
+                .await
+        }
+        "outstanding" => {
+            return reply(
+                manager
+                    .outstanding_runs(credential)
+                    .await
+                    .map_err(http_error)?,
+            )
+        }
+        "progress" => {
+            manager
+                .progress(backend, credential, params(&request, 1024 * 1024)?)
+                .await
+        }
+        "fact-cursor" => {
+            return reply(
+                manager
+                    .fact_cursor(credential, &params(&request, METADATA_LIMIT)?)
+                    .await
+                    .map_err(http_error)?,
+            )
+        }
+        "facts" => {
+            manager
+                .record_facts(backend, credential, params(&request, DATA_LIMIT)?)
+                .await
+        }
+        "commands" => return reply(manager.commands(credential).await.map_err(http_error)?),
+        "command-ack" => {
+            let message: CommandAck = params(&request, METADATA_LIMIT)?;
+            manager
+                .acknowledge_command(credential, &message.command_id, message.error.as_deref())
+                .await
+        }
+        "authorize" => {
+            manager
+                .authorize(backend, credential, &params(&request, METADATA_LIMIT)?)
+                .await
+        }
+        "credentials" => {
+            return reply(
+                manager
+                    .authorize_operation(backend, credential, &params(&request, DATA_LIMIT)?)
+                    .await
+                    .map_err(http_error)?,
+            )
+        }
+        "finish" => {
+            manager
+                .finish(backend, credential, params(&request, DATA_LIMIT)?)
+                .await
+        }
+        _ => return Err(StatusCode::BAD_REQUEST),
+    }
+    .map(|()| ControlReply {
+        status: StatusCode::NO_CONTENT.as_u16(),
+        value: serde_json::value::RawValue::NULL.to_owned(),
+    })
+    .map_err(http_error)
 }
 
 #[derive(Deserialize)]

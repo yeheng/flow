@@ -46,9 +46,9 @@ use crate::observe::{ObservationBridge, ObservationClose};
 use crate::transfer::{store_bytes, store_value, IncomingTransfers};
 
 #[cfg(feature = "custom-nodes")]
-mod plugins;
+mod custom_nodes;
 #[cfg(feature = "custom-nodes")]
-pub(crate) use plugins::ToolReplySlot;
+pub(crate) use custom_nodes::ToolReplySlot;
 
 /// 输入面预算（与一期 materialize 8 MiB 一致）。
 ///
@@ -171,10 +171,10 @@ pub struct TaskRunner {
     /// 装配阶段重建的输入面（StoredValue 形态：Ref 保身份供输出回引，
     /// Local 已物化为 Inline）。resume 重建 Prepared、fresh prepare 都用它。
     pub face: Option<InputFace>,
-    /// 插件注册表（进程启动时加载一次，不热加载）：节点类型 → 插件
-    /// 注册的路由。执行器只做路由与供给，节点语义在插件进程里。
+    /// 自定义节点注册表（进程启动时加载一次，不热加载）：节点类型 → 自定义节点包
+    /// 注册的路由。执行器只做路由与供给，节点语义在节点包进程里。
     #[cfg(feature = "custom-nodes")]
-    pub plugins: std::sync::Arc<crate::plugin_registry::PluginRegistry>,
+    pub plugins: std::sync::Arc<crate::custom_node_registry::CustomNodeRegistry>,
 }
 
 /// v2 装配产物：输入面的 StoredValue 重建（值字节全部来自 data 通道）。
@@ -787,7 +787,7 @@ impl TaskRunner {
                     .egress_node(node, NodeType::Llm, prepared, inputs, audit, &logger)
                     .await;
                 #[cfg(not(feature = "custom-nodes"))]
-                return Err(plugins_disabled("llm"));
+                return Err(custom_nodes_disabled("llm"));
             }
             flow_domain::ExecutionSlot::Egress => {
                 let kind = node.kind().expect("egress node has a builtin kind");
@@ -801,7 +801,7 @@ impl TaskRunner {
                     .execute_plugin_node(node, prepared, audit, &logger)
                     .await;
                 #[cfg(not(feature = "custom-nodes"))]
-                return Err(plugins_disabled(if node.is_harness_agent() {
+                return Err(custom_nodes_disabled(if node.is_harness_agent() {
                     "harness agent"
                 } else {
                     &node.node_type
@@ -1320,7 +1320,7 @@ impl TaskRunner {
         logger.info(format!("→ {method} {url_label}"));
         let started = std::time::Instant::now();
         if kind == NodeType::Llm {
-            // 同一条授权与 outcome。字节走 llm 插件：捕获上限和二进制帧留在插件进程。
+            // 同一条授权与 outcome。字节走 llm 自定义节点包：捕获上限和二进制帧留在节点包进程。
             #[cfg(feature = "custom-nodes")]
             {
                 let timeout_ms = params["timeout_ms"]
@@ -1337,7 +1337,7 @@ impl TaskRunner {
             #[cfg(not(feature = "custom-nodes"))]
             {
                 let _ = (credential, started, logger);
-                return Err(plugins_disabled("llm"));
+                return Err(custom_nodes_disabled("llm"));
             }
         }
         // 带凭据重建：密钥值只在授权许可里出现，不进请求指纹与审计。
@@ -1457,7 +1457,7 @@ impl TaskRunner {
 
     /// 外部操作的请求发送与许可等待（http/harness 共用）：RequestOperation →
     /// OperationPermit（取消/断线唤醒）。返回许可携带的全部凭证
-    ///（http/llm/agent 按 `credential.secret_ref` 取用；插件节点按 manifest
+    ///（http/llm/agent 按 `credential.secret_ref` 取用；自定义节点按 manifest
     /// Secret 字段名取用，I37）。
     ///
     /// 请求字节走 data 通道分块发送（再小也走），控制帧只带身份与指纹：
@@ -1954,7 +1954,7 @@ impl TaskRunner {
 }
 
 #[cfg(not(feature = "custom-nodes"))]
-fn plugins_disabled(node_type: &str) -> TaskError {
+fn custom_nodes_disabled(node_type: &str) -> TaskError {
     TaskError::Business(format!(
         "executor was built without plugin support for node type {node_type}"
     ))

@@ -19,7 +19,7 @@
 | `SubWorkflow` | `sub_workflow` | 间接 | 是 | 子 run，等终态透传输出 |
 | `Harness` | `harness` | **是** | **否** | agent CLI/内置 runner：`mode=command` 跑外部 CLI（prompt 经 stdin，stdout 为输出）；`mode=agent` 由执行器内联驱动 conga-host 无头装配（typed 配置、密钥走参数、无独立 runner；配置冻结自 `[harness.agent]`；workdir 可选，缺省为每次派发的临时沙箱） |
 | `Email` | `email` | **是** | **否** | Resend 兼容 HTTP API |
-| `Llm` | `llm` | **是** | **否** | 一次持久录制的 HTTP JSON 模型调用；与 `http_call` / `email` 共用同一条授权与 outcome 路径，字节由 llm 插件传出；工具操作用独立节点 |
+| `Llm` | `llm` | **是** | **否** | 一次持久录制的 HTTP JSON 模型调用；与 `http_call` / `email` 共用同一条授权与 outcome 路径，字节由 llm 自定义节点包传出；工具操作用独立节点 |
 | `Parallel` | `parallel` | 否 | 是 | 分叉：把汇合后的前驱值原样交给全部出边，自己不等待。下游仍用各自的 `join` |
 
 **`has_side_effect()` 是 C3/C4 的开关**：这四种外部类型会走

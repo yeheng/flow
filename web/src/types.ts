@@ -84,8 +84,8 @@ export interface NodeTypeDesc {
   retry_scope?: "declared_repeatable_only" | string;
 }
 
-/** plugins.list 条目：已部署插件的 manifest 投影 */
-export interface PluginInfo {
+/** custom_nodes.list 条目：已部署自定义节点包的 manifest 投影 */
+export interface CustomNodePackageInfo {
   grant_state?: string;
   load_state?: 'loaded' | 'broken' | 'conflict';
   load_error?: string | null;
@@ -108,8 +108,8 @@ export interface PluginInfo {
   source: string;
 }
 
-/** plugins.recheck 违规项 */
-export interface PluginViolation {
+/** custom_nodes.recheck 违规项 */
+export interface CustomNodeViolation {
   workflow_id: string;
   version: number;
   node_id: string;
@@ -359,22 +359,6 @@ export interface ExecutionConfig {
   remote: RemoteExecutionConfig | null;
 }
 
-export interface AgentConfig {
-  control_addr: string | null;
-  agent_id: string | null;
-  ca_cert: string | null;
-  cert: string | null;
-  key: string | null;
-  executor_bin: string | null;
-  slots: number;
-  /** 已废弃（v3 收敛为单条 TLS 连接），仅存量兼容 */
-  data_addr?: string | null;
-  /** WSS 上联地址；设置后优先于 mTLS 直连 */
-  wss_url?: string | null;
-  /** WSS 接入令牌（master 侧按 token→agent_id 映射反查身份） */
-  token?: string | null;
-}
-
 export interface JournalConfig {
   addr: string;
   http_addr: string;
@@ -412,7 +396,6 @@ export interface FlowConfig {
   server: ServerConfig;
   storage: StorageConfig;
   execution: ExecutionConfig;
-  agent: AgentConfig;
   journal: JournalConfig;
   harness: HarnessConfig;
 }
@@ -613,7 +596,7 @@ export interface ApprovalItem {
   actor: ApprovalActor;
   /** 需求集合，全部渲染 */
   specs: ApprovalSpec[];
-  /** G4 插件节点：manifest 声明的需求（模式形状；specs 为空时展示） */
+  /** G4 自定义节点：manifest 声明的需求（模式形状；specs 为空时展示） */
   needs?: ApprovalSpec[];
   context: {
     run_id: string;

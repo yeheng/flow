@@ -166,7 +166,7 @@ pub struct Run {
     pub policy: Option<flow_dto::permission::FrozenPolicy>,
     /// Plugin dependencies of this run and its frozen child definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_bindings: Option<BTreeMap<String, PluginBinding>>,
+    pub plugin_bindings: Option<BTreeMap<String, CustomNodeBinding>>,
     /// Run 精确授权投影（RunApprovalUpserted/Removed 折叠；只免重复询问）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<flow_dto::permission::RunApproval>,
@@ -176,7 +176,7 @@ pub struct Run {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginBinding {
+pub struct CustomNodeBinding {
     pub plugin_id: String,
     pub content_hash: String,
     #[serde(deserialize_with = "flow_dto::permission::deserialize_plugin_capabilities")]
@@ -218,13 +218,13 @@ pub struct ExecutionSnapshot {
     /// 回归必须用同一份。旧 journal 反序列化为 None（未配置时代）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<flow_dto::AgentRunConfig>,
-    /// 插件声明冻结（U1）：历史 run 的 UI 渲染自持——插件升级/卸载/
+    /// 自定义节点包声明冻结（U1）：历史 run 的 UI 渲染自持——自定义节点包升级/卸载/
     /// agent 机消失都不影响旧 run 的详情展示。ui 是 UiProjection 的
-    /// 序列化（结构契约见 flow-config::plugin_manifest）；旧 journal
+    /// 序列化（结构契约见 flow-config::custom_node_manifest）；旧 journal
     /// 反序列化为 None（快照冻结之前的时代）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_plugin: Option<AgentPluginSnapshot>,
-    /// 本 run 引用的全部插件声明投影（动态节点类型的渲染自持源；
+    /// 本 run 引用的全部自定义节点包声明投影（动态节点类型的渲染自持源；
     /// harness/llm 由 agent_plugin 承载，此处收动态类型）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<AgentPluginSnapshot>,
@@ -244,18 +244,18 @@ pub struct OfflineGrant {
     pub signature: String,
 }
 
-/// 快照冻结的插件声明元数据（id/version/UI 投影）。
+/// 快照冻结的自定义节点包声明元数据（id/version/UI 投影）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AgentPluginSnapshot {
-    /// 插件 id（展示归属）。
+    /// 包 ID（展示归属）。
     pub id: String,
-    /// 插件版本（诊断展示；渲染永不回读插件目录）。
+    /// 自定义节点包版本（诊断展示；渲染永不回读节点包目录）。
     pub version: String,
     /// UiProjection 的序列化（palette/params/summary_keys）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<serde_json::Value>,
     /// PermissionProjection 的序列化（规范化能力需求 + required；
-    /// 09 §7.2）。None = legacy-unrestricted 插件（无权限声明）。
+    /// 09 §7.2）。None = legacy-unrestricted 自定义节点包（无权限声明）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<serde_json::Value>,
     /// manifest 内容哈希（安装身份；授予按 (plugin_id, content_hash) 键）。
@@ -461,7 +461,7 @@ impl ApprovalStatus {
 ///
 /// 审批 RPC 从这里取回完整请求重新评估（能力过期 → 直接拒绝），并用
 /// `operation_request` 构造 OperationAuthorized——审批卡片的每个字段都来自
-/// master 的持久请求，插件不能覆盖关键字段（§7.2）。
+/// master 的持久请求，自定义节点包不能覆盖关键字段（§7.2）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalState {
     /// `node`（G3 节点级）或 `tool`（G5 工具级）。
@@ -845,7 +845,7 @@ pub struct State {
     /// Zero means a journal written before the epoch event existed.
     #[serde(default, with = "snapshot_decimal")]
     pub master_epoch: u64,
-    /// 插件能力授予（09 §7，I35）：键 = `plugin_id:content_hash`。授予是
+    /// 自定义节点包能力授予（09 §7，I35）：键 = `plugin_id:content_hash`。授予是
     /// 安装期事实（谁在何时批准了哪个内容身份的哪些能力），run 冻结时
     /// 从这里取上限；不回写 plugin.toml。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -877,7 +877,7 @@ mod grant_capabilities {
     }
 }
 
-/// 一条插件授予记录（PluginGrantUpserted 的折叠产物）。
+/// 一条自定义节点包授予记录（PluginGrantUpserted 的折叠产物）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginGrant {
     pub plugin_id: String,
@@ -886,7 +886,7 @@ pub struct PluginGrant {
     /// 存在于授予/上限层，按 manifest 闭集解析）。
     #[serde(with = "grant_capabilities")]
     pub capabilities: Vec<flow_dto::permission::Capability>,
-    /// legacy-unrestricted 插件的显式风险确认（无声明可授）。
+    /// legacy-unrestricted 自定义节点包的显式风险确认（无声明可授）。
     #[serde(default)]
     pub legacy_confirmed: bool,
     pub granted_at: String,
@@ -2103,8 +2103,8 @@ impl State {
                 let asked: PermissionAskedPayload = serde_json::from_value(p.clone())?;
                 let request = &asked.request;
                 // 自报 hash 必须等于请求 canonical 摘要；请求上下文必须指向
-                // 本节点的当前派发（插件自报 node_id 不能改变 master 的绑定）。
-                // 动态插件节点（类型不在内置闭集内）无 concrete spec：需求是
+                // 本节点的当前派发（自定义节点包自报 node_id 不能改变 master 的绑定）。
+                // 动态自定义节点（类型不在内置闭集内）无 concrete spec：需求是
                 // manifest 声明的模式（G4），specs 合法为空。
                 let dynamic_plugin_node =
                     crate::model::NodeType::parse(&request.context.node_type).is_none();
@@ -2308,8 +2308,8 @@ pub fn validate_definition(value: &Value) -> Result<Definition> {
     validate_definition_with_dynamic(value, &Default::default())
 }
 
-/// 带动态（插件声明）节点类型的定义校验：backend 在写入口按已安装
-/// manifest 计算集合并传入；引擎自身不发现插件。
+/// 带动态（自定义节点包声明）节点类型的定义校验：backend 在写入口按已安装
+/// manifest 计算集合并传入；引擎自身不发现自定义节点包。
 pub fn validate_definition_with_dynamic(
     value: &Value,
     dynamic_types: &std::collections::BTreeSet<String>,

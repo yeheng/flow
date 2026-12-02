@@ -2,10 +2,10 @@
 //! until filesystem work and process reaping have actually finished.
 use crate::{
     journal::JournalBackend,
-    plugin_bundle::{self, BundleError, SealedBundle},
-    plugin_operation::{Operation, OperationError, Phase},
+    custom_node_bundle::{self, BundleError, SealedBundle},
+    custom_node_operation::{Operation, OperationError, Phase},
 };
-use flow_config::plugin_fs::RootLease;
+use flow_config::custom_node_fs::RootLease;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -19,8 +19,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| std::io::Error::other(e.to_string()))?
 }
 fn root() -> Result<PathBuf> {
-    flow_config::plugin_fs::plugins_root()
-        .ok_or_else(|| OperationError::Invalid("plugin root unavailable".into()))
+    flow_config::custom_node_fs::custom_nodes_root()
+        .ok_or_else(|| OperationError::Invalid("custom-node root unavailable".into()))
 }
 fn reservation(error: &str) -> OperationError {
     if error == "host is shutting down" {
@@ -58,37 +58,37 @@ async fn reject(mut op: Operation, error: OperationError) -> Result<Value> {
 }
 
 impl JournalBackend {
-    pub async fn plugin_deployment(
+    pub async fn custom_node_deployment(
         &self,
         plugin_id: &str,
     ) -> std::result::Result<Value, crate::journal::JournalError> {
-        let _catalog = self.plugin_catalog.read().await;
+        let _catalog = self.custom_node_catalog_lock.read().await;
         let id = plugin_id.to_owned();
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let (package, bundle_digest, revision, draining) = tokio::task::spawn_blocking(move || {
             use crate::journal::JournalError;
 
             let package =
-                crate::plugin_registry::installed_snapshot_cached_with_defaults(&defaults)
+                crate::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults)
                     .rows
                     .into_iter()
                     .filter_map(|row| row.plugin)
-                    .find(|plugin| plugin.manifest.plugin.id == id)
+                    .find(|plugin| plugin.manifest.package.id == id)
                     .ok_or_else(|| {
-                        flow_journal::Error::NotFound("installed plugin not found".into())
+                        flow_journal::Error::NotFound("installed custom-node package not found".into())
                     })?;
             let root = package
                 .source
                 .parent()
-                .ok_or_else(|| JournalError::Storage("plugin directory has no root".into()))?;
-            let draining = crate::plugin_operation::is_draining(root, &id)
+                .ok_or_else(|| JournalError::Storage("custom-node directory has no root".into()))?;
+            let draining = crate::custom_node_operation::is_draining(root, &id)
                 .map_err(|error| JournalError::Storage(error.to_string()))?;
-            let revision = flow_config::plugin_fs::publication_revision()
+            let revision = flow_config::custom_node_fs::publication_revision()
                 .map_err(|error| JournalError::Storage(error.to_string()))?;
-            let marker = package.source.join(plugin_bundle::MARKER);
+            let marker = package.source.join(custom_node_bundle::MARKER);
             let digest = match fs::read(marker) {
                 Ok(bytes) => Some(
-                    serde_json::from_slice::<crate::plugin_operation::Identity>(&bytes)?
+                    serde_json::from_slice::<crate::custom_node_operation::Identity>(&bytes)?
                         .bundle_digest,
                 ),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -98,13 +98,13 @@ impl JournalBackend {
         })
         .await
         .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))??;
-        let node_types = package.manifest.plugin.node_types;
-        let manager = self.plugin_remote_manager.read().unwrap().upgrade();
+        let node_types = package.manifest.package.node_types;
+        let manager = self.custom_node_remote_manager.read().unwrap().upgrade();
         let mode = if manager.is_some() { "remote" } else { "local" };
         let agents = match manager {
             Some(manager) if !node_types.is_empty() => {
                 manager
-                    .plugin_readiness(
+                    .custom_node_readiness(
                         plugin_id,
                         &package.content_hash,
                         &node_types,
@@ -126,7 +126,7 @@ impl JournalBackend {
         }))
     }
 
-    async fn plugin_blockers(&self, plugin_id: &str) -> Result<Vec<String>> {
+    async fn custom_node_blockers(&self, plugin_id: &str) -> Result<Vec<String>> {
         let (mut blockers, legacy) = self
             .inspect_committed(|state| {
                 let mut blockers = Vec::new();
@@ -227,7 +227,7 @@ impl JournalBackend {
                 .flatten();
             let id = match prior {
                 Some(receipt) => receipt.plugin_id,
-                None => plugin_bundle::bounded_manifest(&source_path)?.1.plugin.id,
+                None => custom_node_bundle::bounded_manifest(&source_path)?.1.package.id,
             };
             Ok((root, arguments, id, replay))
         })
@@ -235,7 +235,7 @@ impl JournalBackend {
         if let Some(result) = replay {
             return Ok(result);
         }
-        let _reservation = self.reserve_plugin_operation(&id).map_err(reservation)?;
+        let _reservation = self.reserve_custom_node_operation(&id).map_err(reservation)?;
         let running = self
             .services
             .lock()
@@ -247,7 +247,7 @@ impl JournalBackend {
                 "service already running; stop before replace".into(),
             ));
         }
-        let catalog = self.plugin_catalog.write().await;
+        let catalog = self.custom_node_catalog_lock.write().await;
         let mut op = blocking(move || {
             Operation::reconcile_pending(&root, &id)?;
             Operation::begin(&root, "plugins.install", &request_id, &arguments, &id)
@@ -265,8 +265,8 @@ impl JournalBackend {
                     if op.stage().try_exists()? {
                         fs::remove_dir_all(op.stage())?;
                     }
-                    let bundle = plugin_bundle::capture(&source_path, &op.stage(), op.root())?;
-                    if bundle.manifest.plugin.id != op.receipt.plugin_id {
+                    let bundle = custom_node_bundle::capture(&source_path, &op.stage(), op.root())?;
+                    if bundle.manifest.package.id != op.receipt.plugin_id {
                         return Err(OperationError::Conflict(
                             "source plugin id changed during capture".into(),
                         ));
@@ -291,7 +291,7 @@ impl JournalBackend {
             )
             .await;
         }
-        let _catalog = self.plugin_catalog.write().await;
+        let _catalog = self.custom_node_catalog_lock.write().await;
         let (op, changes_bundle) = blocking(move || {
             let mut op = op;
             let _lease = RootLease::exclusive(op.root())?;
@@ -313,13 +313,13 @@ impl JournalBackend {
         .await?;
         let plugin_id = op.receipt.plugin_id.clone();
         if changes_bundle {
-            let blockers = self.plugin_blockers(&plugin_id).await?;
+            let blockers = self.custom_node_blockers(&plugin_id).await?;
             if !blockers.is_empty() {
                 return drain(op, blockers).await;
             }
         }
         let mut op = op;
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let grants = self.inspect(|state| state.plugin_grants.clone()).await;
         blocking(move || {
             let _lease = RootLease::exclusive(op.root())?;
@@ -329,36 +329,36 @@ impl JournalBackend {
                     cleanup(op)?;
                     return Ok(result);
                 }
-                let bundle = plugin_bundle::inspect(&op.stage())?;
+                let bundle = custom_node_bundle::inspect(&op.stage())?;
                 if op.receipt.new_identity.as_ref().map(|i| &i.bundle_digest)
                     != Some(&bundle.bundle_digest)
                 {
                     return Err(OperationError::Conflict(
-                        "plugin operation superseded".into(),
+                        "custom-node operation superseded".into(),
                     ));
                 }
-                let snapshot = crate::plugin_scan::scan_unlocked(op.root(), &defaults)?;
+                let snapshot = crate::custom_node_catalog::scan_unlocked(op.root(), &defaults)?;
                 for row in &snapshot.rows {
                     if row.id == op.receipt.plugin_id && row.source != op.live() {
-                        return Err(OperationError::Conflict("duplicate plugin id".into()));
+                        return Err(OperationError::Conflict("duplicate custom-node package ID".into()));
                     }
                     if let Some(plugin) = &row.plugin {
-                        if plugin.manifest.plugin.id != op.receipt.plugin_id
+                        if plugin.manifest.package.id != op.receipt.plugin_id
                             && plugin
                                 .manifest
-                                .plugin
+                                .package
                                 .node_types
                                 .iter()
-                                .any(|node| bundle.manifest.plugin.node_types.contains(node))
+                                .any(|node| bundle.manifest.package.node_types.contains(node))
                         {
                             return Err(OperationError::Conflict(format!(
                                 "node type overlaps plugin {}",
-                                plugin.manifest.plugin.id
+                                plugin.manifest.package.id
                             )));
                         }
                     }
                 }
-                for node in &bundle.manifest.plugin.node_types {
+                for node in &bundle.manifest.package.node_types {
                     if let Some(owner) = defaults.get(node) {
                         if owner != &op.receipt.plugin_id {
                             return Err(OperationError::Conflict(format!(
@@ -372,7 +372,7 @@ impl JournalBackend {
                 if !snapshot.rows.iter().any(|row| row.source == op.live())
                     && snapshot.rows.len() >= 64
                 {
-                    return Err(BundleError::Limit("plugin limit reached".into()).into());
+                    return Err(BundleError::Limit("custom-node package limit reached".into()).into());
                 }
                 let key = flow_domain::journal_state::PluginGrant::key(
                     &op.receipt.plugin_id,
@@ -392,10 +392,10 @@ impl JournalBackend {
                     .as_ref()
                     .is_some_and(|old| old.bundle_digest == bundle.bundle_digest);
                 if old.is_some() && !replace && !same {
-                    return Err(OperationError::Conflict("plugin already installed".into()));
+                    return Err(OperationError::Conflict("custom-node package already installed".into()));
                 }
                 let result = install_result(&bundle, grant_state, old.is_some() && !same, same);
-                if !same || crate::plugin_operation::is_draining(op.root(), &op.receipt.plugin_id)? {
+                if !same || crate::custom_node_operation::is_draining(op.root(), &op.receipt.plugin_id)? {
                     op.record_drain(old.as_ref())?;
                 }
                 let result = if same {
@@ -437,7 +437,7 @@ impl JournalBackend {
     ) -> Result<Value> {
         let prepare_id = request_id.clone();
         let (root, arguments, id, replay) = blocking(move || {
-            crate::plugin_operation::validate_id(&plugin_id)?;
+            crate::custom_node_operation::validate_id(&plugin_id)?;
             let root = root()?;
             let arguments = json!({"plugin_id":plugin_id,"stop_first":stop_first});
             let prior = Operation::lookup(&root, "plugins.uninstall", &prepare_id, &arguments)?;
@@ -452,8 +452,8 @@ impl JournalBackend {
         if let Some(result) = replay {
             return Ok(result);
         }
-        let _reservation = self.reserve_plugin_operation(&id).map_err(reservation)?;
-        let _catalog = self.plugin_catalog.write().await;
+        let _reservation = self.reserve_custom_node_operation(&id).map_err(reservation)?;
+        let _catalog = self.custom_node_catalog_lock.write().await;
         let mut op = blocking(move || {
             Operation::reconcile_pending(&root, &id)?;
             Operation::begin(&root, "plugins.uninstall", &request_id, &arguments, &id)
@@ -483,7 +483,7 @@ impl JournalBackend {
         .await?;
         op = prepared;
         if installed {
-            let blockers = self.plugin_blockers(&op.receipt.plugin_id).await?;
+            let blockers = self.custom_node_blockers(&op.receipt.plugin_id).await?;
             if !blockers.is_empty() {
                 return drain(op, blockers).await;
             }
@@ -519,8 +519,8 @@ impl JournalBackend {
             let _lease = RootLease::exclusive(op.root())?;
             attempt(&mut op, |op| {
                 validate_target(op)?;
-                let reload = plugin_bundle::bounded_manifest(&op.live())
-                    .map(|(_, m)| !m.plugin.node_types.is_empty())
+                let reload = custom_node_bundle::bounded_manifest(&op.live())
+                    .map(|(_, m)| !m.package.node_types.is_empty())
                     .unwrap_or(true);
                 let old = op.target_identity()?;
                 let result = json!({"plugin_id":op.receipt.plugin_id,"removed":old.is_some(),
@@ -549,7 +549,7 @@ async fn drain(mut op: Operation, run_ids: Vec<String>) -> Result<Value> {
     blocking(move || {
         op.mark_draining()?;
         let error = OperationError::Conflict(format!(
-            "plugin is draining; active runs: {}",
+            "custom-node package is draining; active runs: {}",
             run_ids.join(", ")
         ));
         op.reject(&error)?;
@@ -564,12 +564,12 @@ fn install_result(
     replaced: bool,
     idempotent: bool,
 ) -> Value {
-    json!({"plugin_id":bundle.manifest.plugin.id,"version":bundle.manifest.plugin.version,
+    json!({"plugin_id":bundle.manifest.package.id,"version":bundle.manifest.package.version,
         "content_hash":bundle.content_hash,"bundle_digest":bundle.bundle_digest,
-        "node_types":bundle.manifest.plugin.node_types,
+        "node_types":bundle.manifest.package.node_types,
         "service":bundle.manifest.service.is_some(),"grant_state":grant_state,
         "entry_executable":bundle.entry_executable,
-        "executor_reload_required":!bundle.manifest.plugin.node_types.is_empty(),
+        "executor_reload_required":!bundle.manifest.package.node_types.is_empty(),
         "replaced":replaced,"idempotent":idempotent})
 }
 fn validate_target(op: &Operation) -> Result<()> {
@@ -587,8 +587,8 @@ fn validate_target(op: &Operation) -> Result<()> {
             "plugin target must be a direct regular child directory".into(),
         ));
     }
-    if let Ok((_, manifest)) = plugin_bundle::bounded_manifest(&path) {
-        if manifest.plugin.id != op.receipt.plugin_id {
+    if let Ok((_, manifest)) = custom_node_bundle::bounded_manifest(&path) {
+        if manifest.package.id != op.receipt.plugin_id {
             return Err(OperationError::Invalid(format!(
                 "plugin id does not match directory: source={}",
                 path.display()

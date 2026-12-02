@@ -117,3 +117,48 @@ pub struct AgentInvitation {
     pub enrollment_token: String,
     pub expires_at_ms: i64,
 }
+
+pub const MAX_CONTROL_BYTES: usize = 32 * 1024 * 1024 + 4096;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub method: String,
+    pub params: Box<serde_json::value::RawValue>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlReply {
+    pub status: u16,
+    pub value: Box<serde_json::value::RawValue>,
+}
+
+pub struct ControlCall {
+    pub request: ControlRequest,
+    pub reply: tokio::sync::oneshot::Sender<ControlReply>,
+}
+
+#[derive(Clone)]
+pub struct ControlClient(tokio::sync::mpsc::Sender<ControlCall>);
+
+impl ControlClient {
+    pub fn channel() -> (Self, tokio::sync::mpsc::Receiver<ControlCall>) {
+        let (send, receive) = tokio::sync::mpsc::channel(16);
+        (Self(send), receive)
+    }
+
+    pub async fn call(&self, method: &str, params: &impl Serialize) -> Option<ControlReply> {
+        let request = ControlRequest {
+            method: method.to_owned(),
+            params: serde_json::value::to_raw_value(params).ok()?,
+        };
+        let (reply, response) = tokio::sync::oneshot::channel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            self.0.send(ControlCall { request, reply }).await.ok()?;
+            response.await.ok()
+        })
+        .await
+        .ok()?
+    }
+}

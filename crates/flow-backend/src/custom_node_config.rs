@@ -1,8 +1,8 @@
-//! 插件配置三源合一（**单一入口**，R3）。
+//! 自定义节点包配置三源合一（**单一入口**，R3）。
 //!
-//! 设计（docs/plans/2026-11-06-plugin-system.md §5）：插件配置的合并
+//! 设计（docs/plans/2026-11-06-plugin-system.md §5）：自定义节点包配置的合并
 //! 只许发生在这里——manifest 声明（default/闭集/边界）+ 用户值
-//!（[harness.agent] 配置段）+ secret 引用（节点级，不在此层）。插件
+//!（[harness.agent] 配置段）+ secret 引用（节点级，不在此层）。自定义节点包
 //! 永远只见最终快照，不见合并过程；执行器结构性禁读 manifest，它收到的
 //! 就是 run 快照里冻结的 resolved 值。
 //!
@@ -13,21 +13,21 @@
 //! 停用判定在调用方：值对象为空 = 未启用（manifest 里 base_url/model
 //! 必填，空值集永远不可能解析通过，由调用方先行判定，本层只做纯合并）。
 
-use flow_config::plugin_manifest::{FieldDecl, PluginManifest, Widget};
+use flow_config::custom_node_manifest::{FieldDecl, CustomNodeManifest, Widget};
 use flow_config::HarnessAgentConfig;
 use serde_json::{json, Value};
 
 /// 随包内置的 harness-agent manifest 副本（编译期嵌入；显式部署可覆盖）。
 const EMBEDDED_HARNESS_MANIFEST: &str = include_str!("../../../custom-nodes/harness/node/custom-node.toml");
 
-/// 已安装插件的运行时形态：resolved 配置 + 快照冻结用的声明元数据。
+/// 已安装自定义节点包的运行时形态：resolved 配置 + 快照冻结用的声明元数据。
 #[derive(Debug, Clone, PartialEq)]
-pub struct InstalledAgentPlugin {
+pub struct InstalledHarnessAgent {
     /// 三源合一后的运行配置（随 run 快照冻结，派发时下发）。
     pub run_config: flow_dto::AgentRunConfig,
-    /// 插件 id（快照冻结：历史渲染的展示归属）。
+    /// 包 ID（快照冻结：历史渲染的展示归属）。
     pub plugin_id: String,
-    /// 插件版本（快照冻结：诊断展示；渲染永不回读插件目录）。
+    /// 自定义节点包版本（快照冻结：诊断展示；渲染永不回读节点包目录）。
     pub version: String,
     /// UI 投影（快照冻结的本体：palette/params/summary_keys）。
     pub ui: Option<Value>,
@@ -43,14 +43,17 @@ pub struct InstalledAgentPlugin {
 /// 显式部署的 manifest 解析失败 = 启动失败（部署坏了要让运维看见，
 /// 不静默回落内置副本——那会把坏部署变成幽灵配置）。
 /// harness-agent 的 (权限投影, 内容哈希)：部署目录优先，缺省回嵌入文本 +
-/// 入口二进制（env FLOW_AGENT_PLUGIN_BIN 或同目录兄弟文件）。
+/// 入口二进制（FLOW_HARNESS_NODE_BIN 或同目录兄弟文件）。
 pub fn harness_agent_identity(
-    manifest: &PluginManifest,
+    manifest: &CustomNodeManifest,
     manifest_text: Option<&str>,
 ) -> (Option<Value>, Option<String>) {
     let permissions = manifest.permissions_projection();
     let content_hash = manifest_text.and_then(|text| {
-        let entry = std::env::var_os("FLOW_AGENT_PLUGIN_BIN")
+        let entry = flow_custom_node_catalog::BUNDLED_ROUTES
+            .iter()
+            .find(|route| route.node_type == "harness")?
+            .binary_override(|name| std::env::var_os(name))
             .map(std::path::PathBuf::from)
             .or_else(|| {
                 std::env::current_exe()
@@ -58,13 +61,13 @@ pub fn harness_agent_identity(
                     .and_then(|exe| exe.parent().map(|dir| dir.join("flow-harness-node")))
             });
         let bytes = entry.and_then(|path| std::fs::read(path).ok());
-        bytes.map(|bytes| crate::plugin_registry::content_hash(text.as_bytes(), &bytes))
+        bytes.map(|bytes| crate::custom_node_registry::content_hash(text.as_bytes(), &bytes))
     });
     (permissions, content_hash)
 }
 
-pub fn harness_agent_manifest() -> Result<PluginManifest, String> {
-    let base = flow_config::plugin_fs::plugins_root();
+pub fn harness_agent_manifest() -> Result<CustomNodeManifest, String> {
+    let base = flow_config::custom_node_fs::custom_nodes_root();
     if let Some(manifest) = manifest_from(base.as_deref()) {
         return manifest;
     }
@@ -73,8 +76,8 @@ pub fn harness_agent_manifest() -> Result<PluginManifest, String> {
 
 /// 从指定 plugins 根发现 harness-agent manifest（测试注入目录用，
 /// 不碰全局环境变量——并行测试与全局 env 是经典赛跑）。
-fn manifest_from(base: Option<&std::path::Path>) -> Option<Result<PluginManifest, String>> {
-    let path = flow_config::plugin_manifest::manifest_path(&base?.join("harness-agent"));
+fn manifest_from(base: Option<&std::path::Path>) -> Option<Result<CustomNodeManifest, String>> {
+    let path = flow_config::custom_node_manifest::manifest_path(&base?.join("harness-agent"));
     if !path.is_file() {
         return None;
     }
@@ -82,13 +85,13 @@ fn manifest_from(base: Option<&std::path::Path>) -> Option<Result<PluginManifest
         .map_err(|error| format!("manifest 不可读 {}：{error}", path.display()))
         .ok()?;
     Some(
-        flow_config::plugin_manifest::parse(&text)
+        flow_config::custom_node_manifest::parse(&text)
             .map_err(|error| format!("manifest 解析失败 {}：{error}", path.display())),
     )
 }
 
-fn parse_embedded() -> Result<PluginManifest, String> {
-    flow_config::plugin_manifest::parse(EMBEDDED_HARNESS_MANIFEST)
+fn parse_embedded() -> Result<CustomNodeManifest, String> {
+    flow_config::custom_node_manifest::parse(EMBEDDED_HARNESS_MANIFEST)
         .map_err(|error| format!("内置 manifest 副本损坏（编译期漂移）：{error}"))
 }
 
@@ -105,18 +108,18 @@ fn parse_embedded() -> Result<PluginManifest, String> {
 ///
 /// # Errors
 /// 任一规则不过即 Err，消息面向配置编辑者（键名 + 原因）。
-pub fn resolve_plugin_config(
+pub fn resolve_custom_node_config(
     plugin_id: &str,
     fields: &[FieldDecl],
     values: &Value,
 ) -> Result<Value, String> {
     let values = values
         .as_object()
-        .ok_or_else(|| format!("插件 {plugin_id} 的配置值必须是对象"))?;
+        .ok_or_else(|| format!("自定义节点包 {plugin_id} 的配置值必须是对象"))?;
     for key in values.keys() {
         if !fields.iter().any(|field| &field.key == key) {
             return Err(format!(
-                "插件 {plugin_id} 的未知配置键 {key:?}（配置面以 manifest 为准）"
+                "自定义节点包 {plugin_id} 的未知配置键 {key:?}（配置面以 manifest 为准）"
             ));
         }
     }
@@ -129,7 +132,7 @@ pub fn resolve_plugin_config(
         }
         let Some(default) = &field.default else {
             if field.required {
-                return Err(format!("插件 {plugin_id} 缺少必填配置 {:?}", field.key));
+                return Err(format!("自定义节点包 {plugin_id} 缺少必填配置 {:?}", field.key));
             }
             continue;
         };
@@ -141,7 +144,7 @@ pub fn resolve_plugin_config(
 }
 
 fn validate_value(plugin_id: &str, field: &FieldDecl, value: &Value) -> Result<Value, String> {
-    let reject = |reason: String| Err(format!("插件 {plugin_id} 的配置 {:?} {reason}", field.key));
+    let reject = |reason: String| Err(format!("自定义节点包 {plugin_id} 的配置 {:?} {reason}", field.key));
     match &field.widget {
         Widget::Text { .. } | Widget::Code { .. } => {
             let text = value
@@ -202,7 +205,7 @@ fn validate_value(plugin_id: &str, field: &FieldDecl, value: &Value) -> Result<V
     }
 }
 
-/// `[harness.agent]`（用户值）→ resolved 插件配置。
+/// `[harness.agent]`（用户值）→ resolved 自定义节点包配置。
 ///
 /// 空配置 = 未启用（返回 None）；有值 = 过 manifest 闭集校验 + 既有
 /// 跨字段校验（成对/端点形态在 `HarnessAgentConfig::validate`，两道门
@@ -210,23 +213,23 @@ fn validate_value(plugin_id: &str, field: &FieldDecl, value: &Value) -> Result<V
 ///
 /// # Errors
 /// manifest 部署损坏或值违反闭集/边界时 Err（启动期显式失败）。
-pub fn harness_agent_plugin(
+pub fn harness_agent_package(
     config: &HarnessAgentConfig,
-) -> Result<Option<InstalledAgentPlugin>, String> {
+) -> Result<Option<InstalledHarnessAgent>, String> {
     config.validate()?;
     let values = harness_agent_values(config);
     if values.as_object().is_none_or(|map| map.is_empty()) {
         return Ok(None);
     }
     let manifest = harness_agent_manifest()?;
-    let resolved = resolve_plugin_config(&manifest.plugin.id, &manifest.config_fields, &values)?;
+    let resolved = resolve_custom_node_config(&manifest.package.id, &manifest.config_fields, &values)?;
     let run_config: flow_dto::AgentRunConfig = serde_json::from_value(resolved)
         .map_err(|error| format!("resolved 配置与 AgentRunConfig 形状不符：{error}"))?;
     let (permissions, content_hash) = harness_agent_identity(&manifest, None);
-    Ok(Some(InstalledAgentPlugin {
+    Ok(Some(InstalledHarnessAgent {
         run_config,
-        plugin_id: manifest.plugin.id.clone(),
-        version: manifest.plugin.version.clone(),
+        plugin_id: manifest.package.id.clone(),
+        version: manifest.package.version.clone(),
         ui: serde_json::to_value(manifest.ui_projection()).ok(),
         permissions,
         content_hash,
@@ -265,13 +268,13 @@ fn harness_agent_values(config: &HarnessAgentConfig) -> Value {
 /// manifest 部署损坏时 Err（元数据补不齐宁可失败：快照冻结不写半截）。
 pub fn installed_from_run_config(
     run_config: flow_dto::AgentRunConfig,
-) -> Result<InstalledAgentPlugin, String> {
+) -> Result<InstalledHarnessAgent, String> {
     let manifest = harness_agent_manifest()?;
     let (permissions, content_hash) = harness_agent_identity(&manifest, None);
-    Ok(InstalledAgentPlugin {
+    Ok(InstalledHarnessAgent {
         run_config,
-        plugin_id: manifest.plugin.id.clone(),
-        version: manifest.plugin.version.clone(),
+        plugin_id: manifest.package.id.clone(),
+        version: manifest.package.version.clone(),
         ui: serde_json::to_value(manifest.ui_projection()).ok(),
         permissions,
         content_hash,
@@ -281,7 +284,7 @@ pub fn installed_from_run_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_config::plugin_manifest;
+    use flow_config::custom_node_manifest;
 
     fn harness_fields() -> Vec<FieldDecl> {
         parse_embedded()
@@ -296,7 +299,7 @@ mod tests {
         let plugin = "harness-agent";
 
         // 默认垫底：只给必填，api 取 manifest default。
-        let resolved = resolve_plugin_config(
+        let resolved = resolve_custom_node_config(
             plugin,
             &fields,
             &json!({"base_url": "http://llm.local", "model": "m"}),
@@ -306,7 +309,7 @@ mod tests {
         assert!(resolved.get("proxy").is_none(), "可选未给 = 缺省不出现");
 
         // 枚举拒绝（不静默回退 default）。
-        let error = resolve_plugin_config(
+        let error = resolve_custom_node_config(
             plugin,
             &fields,
             &json!({"base_url": "http://x", "model": "m", "api": "gemini"}),
@@ -324,7 +327,7 @@ mod tests {
             ("max_tokens", json!(1_000_001)),
             ("tool_timeout_secs", json!(0)),
         ] {
-            let error = resolve_plugin_config(
+            let error = resolve_custom_node_config(
                 plugin,
                 &fields,
                 &json!({"base_url": "http://x", "model": "m", key: bad}),
@@ -334,7 +337,7 @@ mod tests {
         }
 
         // 未知键：配置面以 manifest 为准。
-        let error = resolve_plugin_config(
+        let error = resolve_custom_node_config(
             plugin,
             &fields,
             &json!({"base_url": "http://x", "model": "m", "temperature": 0.7}),
@@ -344,18 +347,18 @@ mod tests {
 
         // 必填缺失与空白。
         assert!(
-            resolve_plugin_config(plugin, &fields, &json!({"base_url": "http://x"}))
+            resolve_custom_node_config(plugin, &fields, &json!({"base_url": "http://x"}))
                 .unwrap_err()
                 .contains("model")
         );
         assert!(
-            resolve_plugin_config(plugin, &fields, &json!({"base_url": "   ", "model": "m"}))
+            resolve_custom_node_config(plugin, &fields, &json!({"base_url": "   ", "model": "m"}))
                 .unwrap_err()
                 .contains("空白")
         );
 
         // 数值类型强校验（字符串数字不接受——TOML 值本来就是类型的）。
-        assert!(resolve_plugin_config(
+        assert!(resolve_custom_node_config(
             plugin,
             &fields,
             &json!({"base_url": "http://x", "model": "m", "max_turns": "8"})
@@ -416,7 +419,7 @@ mod tests {
             max_tokens: None,
             tool_timeout_secs: None,
         };
-        let installed = harness_agent_plugin(&config)
+        let installed = harness_agent_package(&config)
             .expect("解析成功")
             .expect("启用");
         assert_eq!(installed.run_config.api, "openai", "default 垫底");
@@ -427,12 +430,12 @@ mod tests {
         assert_eq!(ui["run_view"]["summary_keys"][0], "agent.model");
 
         // 空配置 = 未启用。
-        assert!(harness_agent_plugin(&HarnessAgentConfig::default())
+        assert!(harness_agent_package(&HarnessAgentConfig::default())
             .unwrap()
             .is_none());
 
         // typed 校验先行：base_url 有 model 无 → 成对报错。
-        assert!(harness_agent_plugin(&HarnessAgentConfig {
+        assert!(harness_agent_package(&HarnessAgentConfig {
             base_url: Some("http://x".into()),
             ..Default::default()
         })
@@ -464,7 +467,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // 部署副本的收紧边界真实生效：8 在内置合法、在部署非法。
-        let error = resolve_plugin_config(
+        let error = resolve_custom_node_config(
             "harness-agent",
             &fields,
             &json!({"base_url": "http://x", "model": "m", "max_turns": 8}),
@@ -485,8 +488,8 @@ mod tests {
     /// manifest 解析器出口与投影序列化的冒烟（include_str 副本健康）。
     #[test]
     fn embedded_manifest_parses() {
-        let manifest = plugin_manifest::parse(EMBEDDED_HARNESS_MANIFEST).expect("内置副本合法");
-        assert_eq!(manifest.plugin.id, "harness-agent");
+        let manifest = custom_node_manifest::parse(EMBEDDED_HARNESS_MANIFEST).expect("内置副本合法");
+        assert_eq!(manifest.package.id, "harness-agent");
         assert_eq!(manifest.methods.invoke, "agent/runTurn");
     }
 }

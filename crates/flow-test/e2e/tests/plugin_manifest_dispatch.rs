@@ -1,11 +1,11 @@
-//! 插件注册表 e2e：**manifest 驱动**的 harness 派发（R1/R2 验收）。
+//! 自定义节点注册表 e2e：**manifest 驱动**的 harness 派发（R1/R2 验收）。
 //!
 //! 与 agent_provider.rs 的区别：本用例不依赖内置默认注册（兄弟二进制
 //! 定位），而是把 `FLOW_PLUGINS_DIR` 指向临时目录，写入一份 entry 为
 //! **绝对路径**的 manifest（指向共享 target 里的 flow-harness-node）——
 //! 验证「发现 → 校验 → 路由 → spawn → 握手 → runTurn → 摘要」整条
 //! manifest 路径。同时钉两条拒绝路径：内置类型名被拒、坏 manifest 不
-//! 影响其他插件。
+//! 影响其他自定义节点包。
 
 use flow_backend::journal::JournalBackend;
 use flow_domain::journal_state::RunStatus;
@@ -150,7 +150,7 @@ async fn manifest_discovered_plugin_routes_harness_dispatch() {
         run.error
     );
 
-    // 摘要走的是 manifest 声明的 invoke 方法（agent/runTurn）→ 插件 →
+    // 摘要走的是 manifest 声明的 invoke 方法（agent/runTurn）→ 自定义节点包 →
     // mock provider：单轮终答即可证明整条链。
     assert_eq!(provider.hits(), 1, "单轮 provider 调用");
     let node_output = match run.nodes["a"].output.clone() {

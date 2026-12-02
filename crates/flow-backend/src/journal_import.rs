@@ -196,9 +196,9 @@ async fn baseline(b: &JournalBackend, key: &str, data: Value) -> Result<()> {
                 .as_str()
                 .ok_or("legacy definition must be JSON text")?,
         )?;
-        let defaults = b.plugin_defaults();
+        let defaults = b.custom_node_defaults();
         let dynamic = tokio::task::spawn_blocking(move || {
-            crate::plugin_registry::installed_snapshot_with_defaults(&defaults).dynamic_types()
+            crate::custom_node_registry::installed_snapshot_with_defaults(&defaults).dynamic_types()
         })
         .await?;
         flow_domain::journal_state::validate_definition_with_dynamic(&definition, &dynamic)?;

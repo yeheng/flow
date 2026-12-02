@@ -1,5 +1,7 @@
 **状态：设计评审稿，供确认方向；尚未迁移代码。**
 
+> 历史设计记录。当前结构和命名见[自定义节点与 crate 架构](../design/01-architecture.md#21-crate-与二进制)，部署见[运维手册](../OPS.md#13-部署自定义节点)。
+
 2026-11-08 修订：明确 `flow-node-runtime` 的归属；改为赞成将 store 合入 journal、将插件协议与 IPC 合成 SDK；保留 RPC 独立。上一版将模块边界直接等同于 crate 边界，拆分过度。以下目录与判断为修订后的目标方案。
 
 评审范围：根 workspace、`crates/`、`agent-plugin/`、`llm-plugin/`，以及测试、CI、构建和插件部署的依赖关系。依据当前源码及本地 Cargo 输出，不把旧设计稿中的“已完成”当作实现证据。

@@ -149,12 +149,12 @@ pub struct JournalBackend {
     /// Plugin ids whose start is past the admission check and not yet installed.
     /// This is a std mutex so a guard can release the reservation on drop.
     pub(crate) plugin_executor_program: std::sync::RwLock<Option<std::path::PathBuf>>,
-    pub(crate) plugin_remote_manager:
+    pub(crate) custom_node_remote_manager:
         std::sync::RwLock<std::sync::Weak<crate::execution::remote::AgentManager>>,
     pub plugin_ops: std::sync::Mutex<std::collections::BTreeSet<String>>,
     plugin_ops_changed: Notify,
     /// Serialize managed plugin publication with the snapshot and commit of new runs.
-    pub(crate) plugin_catalog: RwLock<()>,
+    pub(crate) custom_node_catalog_lock: RwLock<()>,
     pub(crate) environment_metadata: RwLock<()>,
     pub environments: std::sync::OnceLock<Arc<crate::environments::EnvironmentStore>>,
     pub store: Arc<Store>,
@@ -177,7 +177,7 @@ pub struct JournalBackend {
     /// 启动时安装的 `[harness.agent]` 运行配置：**新 run 快照的唯一来源**。
     /// 派发时从 `run.execution.agent` 读冻结值，不从这里现取——配置在进程
     /// 重启后修改只影响新 run，in-flight run 的重试/恢复身份不变。
-    harness_agent: std::sync::OnceLock<Option<crate::plugin_config::InstalledAgentPlugin>>,
+    harness_agent: std::sync::OnceLock<Option<crate::custom_node_config::InstalledHarnessAgent>>,
     /// 审批等待 TTL（09 §6，`[permissions] approval_ttl_ms`）：新询问的绝对
     /// deadline = 询问时刻 + 该值；已登记的询问 deadline 随事实持久，配置
     /// 修改与重启都不刷新它（I34）。
@@ -202,8 +202,8 @@ impl Drop for ServiceStartGuard {
     }
 }
 
-/// harness agent 插件的快照元数据（五元组命名别名，避免长元组类型）。
-pub(crate) struct HarnessAgentPluginMeta {
+/// harness agent 自定义节点包的快照元数据（五元组命名别名，避免长元组类型）。
+pub(crate) struct HarnessAgentMeta {
     pub id: String,
     pub version: String,
     pub ui: Option<serde_json::Value>,
@@ -334,19 +334,19 @@ impl JournalBackend {
         &self,
         config: Option<flow_dto::AgentRunConfig>,
     ) -> std::result::Result<(), &'static str> {
-        // typed 注入（e2e/dev）：补齐插件元数据——manifest 坏时降级为
+        // typed 注入（e2e/dev）：补齐自定义节点包元数据——manifest 坏时降级为
         // 无元数据（typed 值自身已过校验，快照只少冻结展示层），warn 留痕。
         let installed = match config {
             Some(run_config) => {
-                let meta = crate::plugin_config::harness_agent_manifest()
+                let meta = crate::custom_node_config::harness_agent_manifest()
                     .ok()
                     .map(|manifest| {
                         let ui = serde_json::to_value(manifest.ui_projection()).ok();
                         let (permissions, content_hash) =
-                            crate::plugin_config::harness_agent_identity(&manifest, None);
+                            crate::custom_node_config::harness_agent_identity(&manifest, None);
                         (
-                            manifest.plugin.id,
-                            manifest.plugin.version,
+                            manifest.package.id,
+                            manifest.package.version,
                             ui,
                             permissions,
                             content_hash,
@@ -354,7 +354,7 @@ impl JournalBackend {
                     });
                 match meta {
                     Some((plugin_id, version, ui, permissions, content_hash)) => {
-                        Some(crate::plugin_config::InstalledAgentPlugin {
+                        Some(crate::custom_node_config::InstalledHarnessAgent {
                             run_config,
                             plugin_id,
                             version,
@@ -364,8 +364,8 @@ impl JournalBackend {
                         })
                     }
                     None => {
-                        tracing::warn!("harness agent 插件元数据补齐失败（快照将缺 UI 投影）");
-                        Some(crate::plugin_config::InstalledAgentPlugin {
+                        tracing::warn!("harness agent 自定义节点包元数据补齐失败（快照将缺 UI 投影）");
+                        Some(crate::custom_node_config::InstalledHarnessAgent {
                             run_config,
                             plugin_id: "harness-agent".into(),
                             version: "unknown".into(),
@@ -378,13 +378,13 @@ impl JournalBackend {
             }
             None => None,
         };
-        self.install_harness_agent_plugin(installed)
+        self.install_harness_agent_package(installed)
     }
 
     /// resolved 形态的安装口（start_execution 走这里，无二次转换）。
-    pub fn install_harness_agent_plugin(
+    pub fn install_harness_agent_package(
         &self,
-        installed: Option<crate::plugin_config::InstalledAgentPlugin>,
+        installed: Option<crate::custom_node_config::InstalledHarnessAgent>,
     ) -> std::result::Result<(), &'static str> {
         self.harness_agent
             .set(installed)
@@ -401,13 +401,13 @@ impl JournalBackend {
             .map(|installed| installed.run_config)
     }
 
-    /// 新 run 快照冻结的插件声明元数据（U1：历史渲染自持）。
-    pub(crate) fn harness_agent_plugin_meta(&self) -> Option<HarnessAgentPluginMeta> {
+    /// 新 run 快照冻结的自定义节点包声明元数据（U1：历史渲染自持）。
+    pub(crate) fn harness_agent_meta(&self) -> Option<HarnessAgentMeta> {
         self.harness_agent
             .get()
             .cloned()
             .flatten()
-            .map(|installed| HarnessAgentPluginMeta {
+            .map(|installed| HarnessAgentMeta {
                 id: installed.plugin_id,
                 version: installed.version,
                 ui: installed.ui,
@@ -452,10 +452,10 @@ impl JournalBackend {
             harness_agent: std::sync::OnceLock::new(),
             services: tokio::sync::Mutex::new(Default::default()),
             plugin_executor_program: std::sync::RwLock::new(None),
-            plugin_remote_manager: std::sync::RwLock::default(),
+            custom_node_remote_manager: std::sync::RwLock::default(),
             plugin_ops: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             plugin_ops_changed: Notify::new(),
-            plugin_catalog: RwLock::default(),
+            custom_node_catalog_lock: RwLock::default(),
             service_ui: tokio::sync::Mutex::new(Default::default()),
             environments: std::sync::OnceLock::new(),
             environment_metadata: RwLock::new(()),
@@ -749,7 +749,7 @@ impl JournalBackend {
         let root = self.journal.root().to_path_buf();
         let upper = self.journal.durable_lsn();
         let stored = definition.clone();
-        let defaults = check_installed_types.then(|| self.plugin_defaults());
+        let defaults = check_installed_types.then(|| self.custom_node_defaults());
         let parsed = tokio::task::spawn_blocking(move || {
             let value = flow_journal::value::materialize(
                 &root,
@@ -763,7 +763,7 @@ impl JournalBackend {
                 })?;
             let dynamic = match defaults {
                 Some(defaults) => {
-                    crate::plugin_registry::installed_snapshot_with_defaults(&defaults)
+                    crate::custom_node_registry::installed_snapshot_with_defaults(&defaults)
                         .dynamic_types()
                 }
                 // Previously accepted types are part of the frozen graph, independently
@@ -1209,15 +1209,15 @@ impl JournalBackend {
         self: &Arc<Self>,
         id: &str,
     ) -> std::result::Result<ServiceStartGuard, &'static str> {
-        self.reserve_plugin_operation(id).map_err(|error| {
-            if error == "plugin operation in progress" {
+        self.reserve_custom_node_operation(id).map_err(|error| {
+            if error == "custom-node operation in progress" {
                 "service start already in progress"
             } else {
                 error
             }
         })
     }
-    pub fn reserve_plugin_operation(
+    pub fn reserve_custom_node_operation(
         self: &Arc<Self>,
         id: &str,
     ) -> std::result::Result<ServiceStartGuard, &'static str> {
@@ -1226,14 +1226,14 @@ impl JournalBackend {
             return Err("host is shutting down");
         }
         if !operations.insert(id.into()) {
-            return Err("plugin operation in progress");
+            return Err("custom-node operation in progress");
         }
         Ok(ServiceStartGuard {
             backend: self.clone(),
             id: id.into(),
         })
     }
-    async fn drain_plugin_operations(&self) {
+    async fn drain_custom_node_operations(&self) {
         loop {
             let notified = self.plugin_ops_changed.notified();
             tokio::pin!(notified);
@@ -1255,7 +1255,7 @@ impl JournalBackend {
     /// 反过来会让执行器在权威库关闭后仍尝试写入。
     pub async fn close(&self) -> Result<()> {
         self.cancellation().cancel();
-        self.drain_plugin_operations().await;
+        self.drain_custom_node_operations().await;
         let services = std::mem::take(&mut *self.services.lock().await);
         for (_, service) in services {
             service.shutdown().await;
@@ -1592,16 +1592,16 @@ mod plugin_operation_tests {
         let backend = JournalBackend::open(dir.path(), Default::default())
             .await
             .unwrap();
-        let operation = backend.reserve_plugin_operation("example").unwrap();
+        let operation = backend.reserve_custom_node_operation("example").unwrap();
         assert_eq!(
             backend.reserve_service_start("example").err(),
             Some("service start already in progress")
         );
         assert_eq!(
-            backend.reserve_plugin_operation("example").err(),
-            Some("plugin operation in progress")
+            backend.reserve_custom_node_operation("example").err(),
+            Some("custom-node operation in progress")
         );
-        let another = backend.reserve_plugin_operation("another").unwrap();
+        let another = backend.reserve_custom_node_operation("another").unwrap();
         drop(another);
         let closing = backend.clone();
         let mut close = tokio::spawn(async move { closing.close().await });

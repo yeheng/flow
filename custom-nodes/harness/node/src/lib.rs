@@ -1,4 +1,4 @@
-//! agent-plugin：harness agent 的插件服务进程逻辑。
+//! agent-plugin：harness agent 的常驻服务进程逻辑。
 //!
 //! 职责一句话：**把一次 agent 回合变成一条 JSON-RPC 请求的生命周期**——
 //! `agent/runTurn` 请求进来，`agent/event` 通知流出去，摘要响应收口。
@@ -29,7 +29,7 @@ use flow_custom_node_sdk::protocol::PROTOCOL_VERSION;
 
 /// 把一条 `AgentEvent` 投影成 wire 事件；不适合过线的事件返回 `None`。
 ///
-/// 计时在这里做（插件侧有精确的请求/工具起点），宿主只负责展示。
+/// 计时在这里做（自定义节点包侧有精确的请求/工具起点），宿主只负责展示。
 pub fn project_event(event: &AgentEvent, clocks: &EventClocks) -> Option<WireEvent> {
     match event {
         AgentEvent::TurnStart => Some(WireEvent::TurnStart),
@@ -262,7 +262,7 @@ pub fn initialize_result(
     flow_custom_node_sdk::protocol::handshake::InitializeResult {
         protocol_version: PROTOCOL_VERSION,
         // 09 §8：受管工具协议。宿主按此协商 `permission/request` 反向通道；
-        // 旧宿主忽略能力名，插件侧未收到受管回合时按本地 fail-closed 装配。
+        // 旧宿主忽略能力名，自定义节点包侧未收到受管回合时按本地 fail-closed 装配。
         capabilities: vec![flow_custom_node_sdk::protocol::handshake::Capability::MasterPermitV1],
         server_info: serde_json::json!({"name": "flow-harness-node", "version": "0.1.0"}),
         session_token: token,

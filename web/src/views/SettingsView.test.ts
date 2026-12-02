@@ -48,18 +48,6 @@ function config(): FlowConfig {
         agents: [{ id: "a1", token: "t1" }],
       },
     },
-    agent: {
-      control_addr: null,
-      agent_id: null,
-      ca_cert: null,
-      cert: null,
-      key: null,
-      executor_bin: null,
-      slots: 2,
-      data_addr: null,
-      wss_url: null,
-      token: null,
-    },
     journal: {
       addr: "127.0.0.1:9802",
       http_addr: "127.0.0.1:9803",
@@ -120,7 +108,7 @@ afterEach(() => {
   wrappers.splice(0).forEach((w) => w.unmount());
 });
 
-describe("settings execution/agent fields", () => {
+describe("settings execution fields", () => {
   it("prewarm 开关 round-trip：整包 config.update 带回开关值且不丢未编辑字段", async () => {
     const w = create();
     await w.get('#settings-tab-execution').trigger("click");
@@ -147,7 +135,7 @@ describe("settings execution/agent fields", () => {
     expect(patch.execution?.executor_bin).toBeNull();
     expect(patch.execution?.remote?.attach_timeout_ms).toBe(5000);
     expect(patch.execution?.remote?.agents).toEqual([{ id: "a1", token: "t1" }]);
-    expect(patch.agent?.slots).toBe(2);
+    expect(patch).not.toHaveProperty("agent");
     expect(patch.journal?.addr).toBe("127.0.0.1:9802");
   });
 
@@ -177,28 +165,22 @@ describe("settings execution/agent fields", () => {
     expect(patch.execution?.remote?.agents).toEqual([{ id: "a2", token: "t2" }]);
   });
 
-  it("agent.wss_url / token 可编辑；data_addr 标已废弃且只读（存量值不丢）", async () => {
+  it("执行器页保留远程 Worker 设置，移除 Runner 本机配置表单", async () => {
     const w = create();
-    await w.get('#settings-tab-execution').trigger("click");
+    await w.get("#settings-tab-execution").trigger("click");
     await flushPromises();
 
-    await field(w, "WSS 上联地址").find("input").setValue("wss://agent-up");
-    await field(w, "WSS 接入令牌").find("input").setValue("agent-token");
-
-    // remote.data_addr 与 agent.data_addr 两处只读提示
+    expect(w.text()).not.toContain("WSS 上联地址");
     const deprecated = w.findAll("input.deprecated");
-    expect(deprecated.length).toBe(2);
-    for (const el of deprecated) expect(el.attributes("disabled")).toBeDefined();
-    expect(w.text()).toContain("已废弃，仅存量兼容");
+    expect(deprecated).toHaveLength(1);
+    expect(deprecated[0].attributes("disabled")).toBeDefined();
+    await field(w, "预热执行器").find("input").setValue(true);
 
     await buttonByText(w, "保存（重启后生效）").trigger("click");
     await flushPromises();
 
     const patch = vi.mocked(api.updateConfig).mock.calls[0][0];
-    expect(patch.agent?.wss_url).toBe("wss://agent-up");
-    expect(patch.agent?.token).toBe("agent-token");
-    // 已废弃字段只读回显，随整包原样保留
-    expect(patch.agent?.data_addr).toBeNull();
+    expect(patch).not.toHaveProperty("agent");
     expect(patch.execution?.remote?.data_addr).toBe("legacy-addr");
   });
 });
@@ -240,5 +222,17 @@ describe("settings harness.agent fields", () => {
     await w.get('#settings-tab-harness').trigger("click");
     await flushPromises();
     expect(w.text()).toContain("与 model 成对配置才启用");
+  });
+});
+
+describe("settings 页签", () => {
+  it("Agent 节点已迁到独立页面 /agents：设置页不再有该页签与面板", async () => {
+    const w = create();
+    await flushPromises();
+    const ids = w.findAll('[role="tab"]').map((tab) => tab.attributes("id"));
+    expect(ids).toContain("settings-tab-service");
+    expect(ids).not.toContain("settings-tab-agents");
+    expect(w.find("#settings-tab-agents").exists()).toBe(false);
+    expect(w.text()).not.toContain("生成注册邀请");
   });
 });

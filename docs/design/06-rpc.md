@@ -28,13 +28,17 @@ key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（重启生效，无管理
 分类的实际效果是「写面有幂等键与提交游标，读面没有」——因为只有写面会改变权威
 状态、才需要重放保护。
 
-插件目录管理的写方法返回普通 JSON，回执持久化在插件根的 `.ops`，不进入 journal Command，也不由 `command.status` 查询：
+节点包目录管理的写方法返回普通 JSON，回执持久化在自定义节点包根的 `.ops`，不进入 journal Command，也不由 `command.status` 查询：
 
 | 方法 | 参数 | 权限 |
 | --- | --- | --- |
-| `plugins.install` | `request_id`, `source`, `replace?:false` | admin |
-| `plugins.uninstall` | `request_id`, `plugin_id`, `stop_first?:false` | admin |
-| `plugins.deployment` | `plugin_id` | admin |
+| `custom_nodes.list` | 无，返回 `{plugins: [...]}` | read |
+| `custom_nodes.recheck` | 无，返回 `{violations: [...]}` | read |
+| `custom_nodes.install` | `request_id`, `source`, `replace?:false` | admin |
+| `custom_nodes.uninstall` | `request_id`, `plugin_id`, `stop_first?:false` | admin |
+| `custom_nodes.deployment` | `plugin_id` | admin |
+
+旧 `plugins.*` 方法名兼容相同参数与返回结构。`plugin_id` 表示自定义节点包 ID。
 
 ### 11.2 幂等：`request_id`
 
@@ -148,7 +152,7 @@ body ≤ 8 MiB。
 | `run.approve` | 写 | 裁决当前 pending 实例（`scope` once/run；幂等按 `request_hash`） |
 | `run.deny` | 写 | 拒绝当前 pending 实例（reason 必填 ≤4096B） |
 | `run.approvals.revoke` | 写 | 撤销一条 Run 精确授权 |
-| `permissions.grant` | 写 | 插件能力授予（admin；只写 journal 不回写 plugin.toml） |
+| `permissions.grant` | 写 | 自定义节点包能力授予（admin；只写 journal 不回写 custom-node.toml） |
 
 `run.audit.page` 新增 `filter:"permission"` 模式（权限事件闭集分页）。
 

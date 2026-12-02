@@ -44,7 +44,7 @@ pub fn pair() -> io::Result<(Channel, Channel)> {
 
 /// 接管继承来的通道 fd（unix 子进程侧）。
 ///
-/// 接管后立即恢复 CLOEXEC：插件之后还会再 fork 出自己的子进程，那些
+/// 接管后立即恢复 CLOEXEC：自定义节点包之后还会再 fork 出自己的子进程，那些
 /// 进程不应看到这条会话的 fd。
 #[cfg(unix)]
 pub fn adopt_raw_fd(fd: i32) -> io::Result<Channel> {

@@ -10,7 +10,7 @@ mkdir -p "$DIST/bin"
 for bin in $BINS; do
   cp "$ROOT/target/release/$bin" "$DIST/bin/$bin"
 done
-# Ship manifests and their relative entry points as complete installable plugins.
+# Ship manifests and their relative entry points as complete installable custom-node packages.
 for spec in "harness-agent:harness:flow-harness-node" "llm:llm:flow-llm-node"; do
   id=${spec%%:*}
   rest=${spec#*:}

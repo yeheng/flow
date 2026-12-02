@@ -20,7 +20,7 @@ use flow_dispatcher::execution_protocol::contract::{
     ExecutorInvocation, WorkerProfile, DRAIN_GRACE_MS, PROTOCOL_VERSION,
 };
 use flow_dispatcher::execution_protocol::message::Message;
-use flow_dispatcher::execution_protocol::plugin_inventory::PluginOffer;
+use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeOffer;
 use flow_dispatcher::execution_protocol::remote::{
     Capacity, ResumeAction, ResumeItem, ResumeState, RESUME_PAGE_MAX,
 };
@@ -30,7 +30,7 @@ use crate::pool::{self, ExecutorHandle};
 use crate::relay::{Relay, RelayError, UPLINK_OUT_QUEUE};
 use crate::tls;
 
-type SharedInventory = Arc<parking_lot::RwLock<PluginOffer>>;
+type SharedInventory = Arc<parking_lot::RwLock<CustomNodeOffer>>;
 
 pub struct AgentConfig {
     pub agent_id: String,
@@ -62,14 +62,14 @@ pub async fn run_agent(config: AgentConfig, shutdown: CancellationToken) -> Stri
             Err(error) => return format!("worker capability probe failed: {error}"),
         }
     };
-    let offer = PluginOffer {
+    let offer = CustomNodeOffer {
         revision: inventory.as_ref().and(revision.clone()),
         inventory,
     };
     let inventory = Arc::new(parking_lot::RwLock::new(offer));
     let inventory_shutdown = shutdown.child_token();
     let _stop_inventory = inventory_shutdown.clone().drop_guard();
-    if worker_profile == WorkerProfile::Plugins {
+    if worker_profile == WorkerProfile::CustomNodes {
         tokio::spawn(refresh_inventory(
             config.executor.clone(),
             inventory.clone(),
@@ -167,7 +167,7 @@ pub async fn run_agent(config: AgentConfig, shutdown: CancellationToken) -> Stri
 }
 
 async fn read_publication_revision() -> std::io::Result<Option<String>> {
-    tokio::task::spawn_blocking(flow_config::plugin_fs::publication_revision)
+    tokio::task::spawn_blocking(flow_config::custom_node_fs::publication_revision)
         .await
         .map_err(std::io::Error::other)?
 }
@@ -193,8 +193,8 @@ async fn refresh_inventory(
         }
         // Let an already-started probe finish and reap its child on shutdown.
         match pool::probe_worker(&executor).await {
-            Ok((WorkerProfile::Plugins, Some(updated))) => {
-                *inventory.write() = PluginOffer {
+            Ok((WorkerProfile::CustomNodes, Some(updated))) => {
+                *inventory.write() = CustomNodeOffer {
                     inventory: Some(updated),
                     revision: current.clone(),
                 };
@@ -212,7 +212,7 @@ async fn connect(
     config: &AgentConfig,
     agent_boot_id: &str,
     worker_profile: WorkerProfile,
-    offer: &PluginOffer,
+    offer: &CustomNodeOffer,
 ) -> std::result::Result<(FrameTransport, String, String, u64, u64), String> {
     if config.wss_url.is_some() {
         return connect_wss(config, agent_boot_id, worker_profile, offer).await;
@@ -247,7 +247,7 @@ async fn connect_wss(
     config: &AgentConfig,
     agent_boot_id: &str,
     worker_profile: WorkerProfile,
-    offer: &PluginOffer,
+    offer: &CustomNodeOffer,
 ) -> std::result::Result<(FrameTransport, String, String, u64, u64), String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -297,7 +297,7 @@ async fn handshake(
     config: &AgentConfig,
     agent_boot_id: &str,
     worker_profile: WorkerProfile,
-    offer: &PluginOffer,
+    offer: &CustomNodeOffer,
 ) -> std::result::Result<(FrameTransport, String, String, u64, u64), String> {
     let hello = Message::agent_hello(
         agent_boot_id,
@@ -577,7 +577,7 @@ async fn serve_with_worker_profile(
     budget: std::sync::Arc<crate::relay::UplinkBudget>,
     shutdown: CancellationToken,
 ) -> String {
-    let mut reported = PluginOffer::default();
+    let mut reported = CustomNodeOffer::default();
     let mut draining = None;
     let mut pending: Option<(mpsc::Sender<Message>, Message)> = None;
     // 出站积压（T03）：上联队列满时按 FIFO 有界暂存，不让阻塞中的 send

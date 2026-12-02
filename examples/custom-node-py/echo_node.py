@@ -15,7 +15,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from plugin_rpc import (  # noqa: E402
+from node_rpc import (  # noqa: E402
     KIND_RPC,
     MAX_FRAME_BYTES,
     ProtocolError,
@@ -84,7 +84,7 @@ def main() -> int:
                 }
             sock.sendall(encode_frame(KIND_RPC, encode_message(reply)))
     except ProtocolError as error:
-        print(f"echo plugin session end: {error}", file=sys.stderr)
+        print(f"echo node session end: {error}", file=sys.stderr)
         return 0
     finally:
         sock.close()

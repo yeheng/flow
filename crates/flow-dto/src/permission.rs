@@ -52,7 +52,7 @@ pub enum Principal {
     Trigger { source: String, id: String },
     /// 远程执行 agent（mTLS CN 或 WSS token 反查）。
     Agent { id: String },
-    /// 插件进程：身份 = id + 版本 + 内容哈希（§7）。
+    /// 节点包进程：身份 = id + 版本 + 内容哈希（§7）。
     Plugin {
         id: String,
         version: String,
@@ -276,7 +276,7 @@ impl OperationSpec {
 /// 按 Action 区分的 matcher（§3.4 闭集表）。tagged 形状由 `Serialize` 派生；
 /// `Deserialize` 在 [`parse_capability`] 中手写（闭集校验集中在那里）。
 ///
-/// 仅 manifest 层（插件需求上限）允许 [`ResourcePattern::Any`] 与
+/// 仅 manifest 层（自定义节点包需求上限）允许 [`ResourcePattern::Any`] 与
 /// [`ResourcePattern::ExecProgram`]；workflow/node 层的校验会拒绝它们。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -773,7 +773,7 @@ fn validate_capabilities_in(
         }
         if !manifest_layer && capability.pattern.is_manifest_only() {
             return Err(format!(
-                "{layer}能力 {} 使用了仅插件 manifest 层可用的 matcher",
+                "{layer}能力 {} 使用了仅自定义节点包 manifest 层可用的 matcher",
                 capability.id
             ));
         }
@@ -957,7 +957,7 @@ pub struct RunApproval {
     pub by: Principal,
 }
 
-/// 插件能力上限（P1 G4）：按 `(plugin_id, content_hash)` 冻结的授予集合。
+/// 自定义节点包能力上限（P1 G4）：按 `(plugin_id, content_hash)` 冻结的授予集合。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PluginCeiling {
     pub plugin_id: String,
@@ -1009,7 +1009,7 @@ pub struct CeilingLayer {
 }
 
 /// run 启动时冻结的策略快照（G2 / I30）：执行模式 + workflow/node 能力及
-/// 期限 + 插件授予（P1）+ 子工作流的父上限层。
+/// 期限 + 自定义节点包授予（P1）+ 子工作流的父上限层。
 ///
 /// 评估器（policy.rs）只读这份快照；workflow/node 能力修改只影响新 run。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1026,7 +1026,7 @@ pub struct FrozenPolicy {
     /// 子工作流：祖先节点有效层的上限（逐层 AND 相交），不继承父节点凭据。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ceilings: Vec<CeilingLayer>,
-    /// 插件授予上限（P1）。
+    /// 自定义节点包授予上限（P1）。
     pub plugin_ceilings: Vec<PluginCeiling>,
 }
 
@@ -1162,7 +1162,7 @@ pub fn canonical_digest(value: &Value) -> String {
 }
 
 /// Run 授权匹配摘要：完整操作内容（排除调用实例与 transport dispatch，
-/// 保留 actor 节点/插件身份、载荷与策略 digest）（§4）。
+/// 保留 actor 节点/自定义节点包身份、载荷与策略 digest）（§4）。
 pub fn run_approval_digest(
     actor: &Principal,
     specs: &[OperationSpec],
@@ -1238,7 +1238,7 @@ fn parse_capability_in(value: &Value, manifest_layer: bool) -> Result<Capability
     let wants_any = matches!(object.get("any"), Some(Value::Bool(true)));
     if wants_any && !manifest_layer {
         return Err(format!(
-            "能力 {id}：any 仅插件 manifest 层可用，workflow/node 层必须写精确 matcher"
+            "能力 {id}：any 仅自定义节点包 manifest 层可用，workflow/node 层必须写精确 matcher"
         ));
     }
     let allow_key = |key: &str| -> Option<&Value> { object.get(key).filter(|v| !v.is_null()) };

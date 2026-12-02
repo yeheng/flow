@@ -16,8 +16,11 @@ Vue 3 + Vite + TypeScript + vue-router + Tauri 2，支持浏览器与桌面应�
 | `/runs`                   | 全局运行历史（同上组件，不过滤）                                                      |
 | `/runs/:runId`            | 运行详情：信息头 + 只读 DAG（按 run 钉死的版本渲染、保留运行态着色）+ 实时时间线      |
 | `/journal`                | 事件审计：journal v2 审计记录、原始快照与观测记录检查台（运维/调试面，可直连任意 journal 工作区）   |
+| `/settings`               | 设置与运维，包含自定义节点包安装、卸载、定义重检和常驻服务管理                           |
+| `/agents`                 | Agent 节点（Master–Agent 管理页）：注册邀请、排空 / 恢复 / 轮换 / 移除、执行权限、离线许可与待审批裁决         |
 
-服务部署模型为单 master／SQLite，可通过远程 agent 扩展执行容量。前端不再包含 cluster 注册或节点汇总页面。
+服务部署模型为单 master／SQLite，可通过远程 agent 扩展执行容量，agent 注册表在
+「Agent 节点」页管理。前端不包含 cluster 注册页面。
 
 全局通知走右上角 Toast，确认/输入走 Modal（替代原生 prompt/confirm）；
 有未保存修改时离开编辑器路由会先确认。
@@ -26,7 +29,7 @@ Vue 3 + Vite + TypeScript + vue-router + Tauri 2，支持浏览器与桌面应�
 
 ```bash
 # 终端 1：后端（仓库根）
-cargo build -p flow-executor
+cargo build -p flow-node-runtime --bin flow-executor
 FLOW_JOURNAL_TOKEN='replace-with-at-least-32-random-characters' \
 FLOW_JOURNAL_DATA_DIR="$PWD/.flow-journal" \
 cargo run -p flow-rpc --bin flow-journal-server  # 默认 ws://127.0.0.1:9802

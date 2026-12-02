@@ -1,4 +1,4 @@
-//! 跨语言端到端：Rust 宿主 ↔ Python 参考插件。
+//! 跨语言端到端：Rust 宿主 ↔ Python 参考自定义节点包。
 //!
 //! 这是整个协议栈最有说服力的一个测试：宿主用 `proc-ipc` 拉起真实的
 //! `python3` 进程（走 fd 收敛 + 固定号落位 + env 白名单），双方用
@@ -49,9 +49,9 @@ fn python3() -> Option<PathBuf> {
 
 fn plugin_py_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/plugin-py")
+        .join("../../examples/custom-node-py")
         .canonicalize()
-        .expect("examples/plugin-py exists")
+        .expect("examples/custom-node-py exists")
 }
 
 /// 发一条消息并读回一条（握手后的同步往返）。
@@ -94,7 +94,7 @@ async fn rust_host_talks_to_python_plugin_end_to_end() {
         return;
     };
     let mut config = SpawnConfig::new(&python);
-    config.args = vec![plugin_py_dir().join("plugin_rpc.py").into_os_string()];
+    config.args = vec![plugin_py_dir().join("node_rpc.py").into_os_string()];
     let mut session = flow_custom_node_sdk::ipc::Session::spawn(config)
         .await
         .expect("spawn python plugin");
@@ -174,7 +174,7 @@ async fn rust_host_talks_to_python_plugin_end_to_end() {
         "通知不得产生响应，丟能照常请求"
     );
 
-    // --- 解析 initialize 参数（插件侧同款校验）在宿主侧也可用 ---
+    // --- 解析 initialize 参数（自定义节点包侧同款校验）在宿主侧也可用 ---
     let request = initialize_request(Id::Number(9), &params);
     let parsed = parse_initialize_params(&request).expect("parse own initialize");
     assert_eq!(parsed.protocol_version, PROTOCOL_VERSION);

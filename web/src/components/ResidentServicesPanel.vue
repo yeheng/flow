@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from "vue";
 import { client, errText } from "../rpc/client";
-import PluginServiceFrame from "./PluginServiceFrame.vue";
+import ResidentServiceFrame from "./ResidentServiceFrame.vue";
 import type { ResidentService as Service } from "../types";
 import AppButton from "./AppButton.vue";
 
 const services = ref<Service[]>([]),
-  pluginId = ref(""),
+  packageId = ref(""),
   error = ref(""),
   busy = ref(false);
 const boundRun = ref(""),
@@ -39,7 +39,7 @@ async function action(method: "services.start" | "services.stop", service?: Serv
       service
         ? { plugin_id: service.plugin_id, instance: service.instance }
         : {
-            plugin_id: pluginId.value,
+            plugin_id: packageId.value,
             ...(boundRun.value && boundNode.value
               ? { binding: { run_id: boundRun.value, node_id: boundNode.value } }
               : {}),
@@ -67,10 +67,10 @@ onUnmounted(() => {
 </script>
 <template>
   <section class="resident-services">
-    <h3>插件服务</h3>
+    <h3>常驻服务</h3>
     <p>服务持续运行，关闭页面不会停止。启动、停止和调用需要管理员权限。</p>
     <form @submit.prevent="action('services.start')">
-      <label>插件 ID <input v-model="pluginId" required :disabled="busy" /></label
+      <label>自定义节点包 ID <input v-model="packageId" required :disabled="busy" /></label
       ><label>绑定运行（可选）<input v-model="boundRun" :disabled="busy" /></label
       ><label>绑定节点<input v-model="boundNode" :disabled="busy" :required="!!boundRun" /></label
       ><AppButton :disabled="busy">启动服务</AppButton
@@ -88,7 +88,7 @@ onUnmounted(() => {
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="selected?.ui"
       ><AppButton @click="close">关闭界面</AppButton
-      ><PluginServiceFrame
+      ><ResidentServiceFrame
         :key="selected.instance"
         :service="selected"
         @ended="

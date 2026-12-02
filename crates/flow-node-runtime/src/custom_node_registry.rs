@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use flow_config::plugin_manifest;
-use flow_dispatcher::execution_protocol::plugin_inventory::PluginInventory;
+use flow_config::custom_node_manifest;
+use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeInventory;
 use flow_custom_node_catalog::{content_hash_path, read_manifest, BUNDLED_ROUTES};
 
 /// 注册来源。
@@ -17,12 +17,12 @@ pub enum RegistrationSource {
     Manifest(PathBuf),
 }
 
-/// 一个已注册的插件（按节点类型路由的目标）。
+/// 一个已注册的自定义节点包（按节点类型路由的目标）。
 #[derive(Debug, Clone)]
-pub struct RegisteredPlugin {
-    /// 插件 id。
+pub struct RegisteredCustomNode {
+    /// 包 ID。
     pub plugin_id: String,
-    /// 插件版本。
+    /// 自定义节点包版本。
     pub version: String,
     /// 节点执行入口方法（manifest `[methods] invoke`）。
     pub invoke_method: String,
@@ -33,12 +33,12 @@ pub struct RegisteredPlugin {
     /// Content identity of the installed or embedded manifest and its entry.
     pub content_hash: String,
     /// UI 投影（未来 run 快照冻结物；R1 先解析携带）。
-    pub ui: Option<plugin_manifest::UiProjection>,
+    pub ui: Option<custom_node_manifest::UiProjection>,
     /// 注册来源。
     pub source: RegistrationSource,
 }
 
-impl RegisteredPlugin {
+impl RegisteredCustomNode {
     /// I35：spawn 前复核内容哈希（注册后二进制/manifest 被换掉 → 拒绝）。
     pub fn recheck_content_hash(&self) -> Result<(), String> {
         let manifest_bytes = match &self.source {
@@ -57,7 +57,7 @@ impl RegisteredPlugin {
             .map_err(|e| format!("入口不可读：{e}"))?;
         if current != self.content_hash {
             return Err(format!(
-                "插件 {} 内容已变化（注册时 {}，当前 {}）：需重新授予后才能执行（I35）",
+                "自定义节点包 {} 内容已变化（注册时 {}，当前 {}）：需重新授予后才能执行（I35）",
                 self.plugin_id,
                 &self.content_hash[..8.min(self.content_hash.len())],
                 &current[..8.min(current.len())],
@@ -67,26 +67,26 @@ impl RegisteredPlugin {
     }
 }
 
-/// 节点类型 → 插件注册的路由表。
+/// 节点类型 → 自定义节点包注册的路由表。
 #[derive(Debug, Clone, Default)]
-pub struct PluginRegistry {
-    by_node_type: HashMap<String, RegisteredPlugin>,
+pub struct CustomNodeRegistry {
+    by_node_type: HashMap<String, RegisteredCustomNode>,
 }
 
-impl PluginRegistry {
+impl CustomNodeRegistry {
     /// 加载：内置默认注册 + manifest 目录发现（缺省 `<flow_home>/plugins`）。
     ///
     /// 环境变量（执行器环境白名单已放行）：
-    /// - `FLOW_PLUGINS_DIR`：插件目录显式覆盖（测试/部署布局用）；
-    /// - `FLOW_AGENT_PLUGIN_BIN`：默认注册的入口覆盖。
+    /// - `FLOW_CUSTOM_NODES_DIR`：自定义节点目录显式覆盖（测试/部署布局用）；
+    /// - `FLOW_HARNESS_NODE_BIN` / `FLOW_LLM_NODE_BIN`：默认注册的入口覆盖。
     ///
-    /// 所有拒绝都走 `tracing::warn`：坏插件禁用，执行器照常服务。
+    /// 所有拒绝都走 `tracing::warn`：坏自定义节点包禁用，执行器照常服务。
     pub fn load() -> Self {
         let mut registry = Self::default();
         let executor = std::env::current_exe().ok();
         for route in BUNDLED_ROUTES {
             if let Some(binary) =
-                route.binary(executor.as_deref(), std::env::var_os(route.binary_env))
+                route.binary(executor.as_deref(), route.binary_override(|name| std::env::var_os(name)))
             {
                 let content_hash = match content_hash_path(route.manifest_for_binary(&binary).as_bytes(), &binary) {
                     Ok(hash) => hash,
@@ -97,7 +97,7 @@ impl PluginRegistry {
                 };
                 registry.register(
                     route.node_type,
-                    RegisteredPlugin {
+                    RegisteredCustomNode {
                         plugin_id: route.plugin_id.into(),
                         version: "bundled".into(),
                         invoke_method: route.invoke.into(),
@@ -110,7 +110,7 @@ impl PluginRegistry {
                 );
             }
         }
-        if let Some(dir) = flow_config::plugin_fs::plugins_root() {
+        if let Some(dir) = flow_config::custom_node_fs::custom_nodes_root() {
             registry.discover(&dir);
         }
         for route in BUNDLED_ROUTES {
@@ -125,12 +125,12 @@ impl PluginRegistry {
     }
 
     /// 节点类型路由查询。
-    pub fn resolve(&self, node_type: &str) -> Option<&RegisteredPlugin> {
+    pub fn resolve(&self, node_type: &str) -> Option<&RegisteredCustomNode> {
         self.by_node_type.get(node_type)
     }
 
-    pub(crate) fn inventory(&self) -> PluginInventory {
-        let mut inventory = PluginInventory::default();
+    pub(crate) fn inventory(&self) -> CustomNodeInventory {
+        let mut inventory = CustomNodeInventory::default();
         let mut entries: Vec<_> = self.by_node_type.iter().collect();
         entries.sort_unstable_by_key(|(node_type, _)| *node_type);
         for (node_type, plugin) in entries {
@@ -152,7 +152,7 @@ impl PluginRegistry {
         self.by_node_type.is_empty()
     }
 
-    fn register(&mut self, node_type: &str, registration: RegisteredPlugin) {
+    fn register(&mut self, node_type: &str, registration: RegisteredCustomNode) {
         self.by_node_type
             .insert(node_type.to_string(), registration);
     }
@@ -174,22 +174,22 @@ impl PluginRegistry {
             }
         };
         for row in snapshot.rows {
-            let manifest_path = flow_config::plugin_manifest::manifest_path(&row.source);
+            let manifest_path = flow_config::custom_node_manifest::manifest_path(&row.source);
             let Some(plugin) = row.plugin else {
                 tracing::warn!(?manifest_path, plugin = %row.id, reason = ?row.load_error, "plugin disabled by catalog");
                 continue;
             };
-            let registration = RegisteredPlugin {
-                plugin_id: plugin.manifest.plugin.id.clone(),
-                version: plugin.manifest.plugin.version.clone(),
+            let registration = RegisteredCustomNode {
+                plugin_id: plugin.manifest.package.id.clone(),
+                version: plugin.manifest.package.version.clone(),
                 invoke_method: plugin.manifest.methods.invoke.clone(),
                 binary: plugin.entry(),
-                protocol: plugin.manifest.plugin.protocol,
+                protocol: plugin.manifest.package.protocol,
                 content_hash: plugin.content_hash,
                 ui: Some(plugin.manifest.ui_projection()),
                 source: RegistrationSource::Manifest(manifest_path),
             };
-            for node_type in &plugin.manifest.plugin.node_types {
+            for node_type in &plugin.manifest.package.node_types {
                 self.register(node_type, registration.clone());
             }
         }
@@ -251,7 +251,7 @@ invoke = "agent/runTurn"
             let text = manifest_text(id, &format!("\"{node}\""), "entry-bin");
             std::fs::write(dir.join("plugin.toml"), text).unwrap();
         }
-        let mut registry = PluginRegistry::default();
+        let mut registry = CustomNodeRegistry::default();
         registry.discover(&root);
         assert!(registry.resolve("one").is_none());
         assert!(registry.resolve("two").is_none());
@@ -272,7 +272,7 @@ invoke = "agent/runTurn"
             flow_custom_node_catalog::content_hash(text.as_bytes(), &std::fs::read(&entry).unwrap())
         );
         std::fs::write(plugin.join("plugin.toml"), &text).unwrap();
-        let mut registry = PluginRegistry::default();
+        let mut registry = CustomNodeRegistry::default();
         registry.discover(&root);
         let registration = registry.resolve("custom").unwrap();
         registration.recheck_content_hash().unwrap();
@@ -293,10 +293,10 @@ invoke = "agent/runTurn"
         let manifest = manifest_text("demo-plugin", "\"demo\"", entry.to_str().unwrap());
         std::fs::write(plugin_dir.join("plugin.toml"), manifest).unwrap();
 
-        let mut registry = PluginRegistry::default();
+        let mut registry = CustomNodeRegistry::default();
         registry.discover(&dir.join("plugins"));
 
-        let registration = registry.resolve("demo").expect("manifest 插件已注册");
+        let registration = registry.resolve("demo").expect("manifest 自定义节点包已注册");
         assert_eq!(registration.plugin_id, "demo-plugin");
         assert_eq!(registration.invoke_method, "agent/runTurn");
         assert_eq!(registration.binary, entry);
@@ -319,7 +319,7 @@ invoke = "agent/runTurn"
         )
         .unwrap();
 
-        // 与既有插件重叠：demo 已被占用。
+        // 与既有自定义节点包重叠：demo 已被占用。
         let other_dir = plugins.join("other");
         std::fs::create_dir_all(&other_dir).unwrap();
         let other_entry = fake_entry(&other_dir);
@@ -346,7 +346,7 @@ invoke = "agent/runTurn"
             .replace("protocol = 2", &(9u32 << 16).to_string());
         std::fs::write(old_dir.join("plugin.toml"), old_manifest).unwrap();
 
-        let mut full = PluginRegistry::default();
+        let mut full = CustomNodeRegistry::default();
         full.discover(&plugins);
 
         // demo（other_dir 之前按字典序 demo? 这里 demo 未注册——重叠用例
@@ -371,11 +371,11 @@ invoke = "agent/runTurn"
         )
         .unwrap();
 
-        let mut registry = PluginRegistry::default();
+        let mut registry = CustomNodeRegistry::default();
         // 预置一个「默认注册」。
         registry.register(
             "harness",
-            RegisteredPlugin {
+            RegisteredCustomNode {
                 plugin_id: "harness-agent".into(),
                 version: "bundled".into(),
                 invoke_method: "agent/runTurn".into(),

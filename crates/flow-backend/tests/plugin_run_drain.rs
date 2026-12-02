@@ -98,7 +98,7 @@ invoke = "invoke"
         .to_string()
         .contains("plugin demo is draining"));
     assert!(backend
-        .plugins_view()
+        .custom_nodes_view()
         .await
         .iter()
         .any(|row| { row["id"] == "demo" && row["draining"] == true }));

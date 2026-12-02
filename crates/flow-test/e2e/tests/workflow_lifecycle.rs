@@ -416,9 +416,10 @@ e2e_test!(
                 "sub_workflow",
                 "harness",
                 "email",
-                "llm"
+                "llm",
+                "parallel",
             ],
-            "node 类型闭集：{ids:?}"
+            "未安装自定义节点包时的内置节点类型：{ids:?}"
         );
 
         let find = |kind: &str| {

@@ -1,7 +1,7 @@
 //! 09 权限模型 P1 端到端：harness agent 工具级裁决（G5 反向通道）。
 //!
-//! 链路：插件进程 `permission/request` → 执行器 ToolPermissionRequest →
-//! master 冻结策略裁决 → ToolPermissionDecision → 插件执行/拒绝。
+//! 链路：节点包进程 `permission/request` → 执行器 ToolPermissionRequest →
+//! master 冻结策略裁决 → ToolPermissionDecision → 自定义节点包执行/拒绝。
 //! 契约：免批工具仍逐次落 Decision（§8.3）；`git push` 弹批、批准后继续；
 //! 拒绝后工具失败但回合继续；未知脚本（无 Shell 能力）被拒。
 //!

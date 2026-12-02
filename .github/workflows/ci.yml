@@ -118,7 +118,7 @@ jobs:
             exit 1
           fi
           cargo test -p flow-node-runtime --all-targets --locked --target ${{ matrix.arch.target }}
-      - name: managed executor without plugins
+      - name: managed executor without custom nodes
         run: |
           deps=$(cargo tree -p flow-node-runtime --no-default-features --edges normal --prefix none --locked --target ${{ matrix.arch.target }})
           if grep -E '^(flow-custom-node-(catalog|sdk)|flow-harness-protocol|flow-config|flow-journal|flow-backend|flow-policy|libsqlite3-sys|aes-gcm) v' <<< "$deps"; then
@@ -136,13 +136,13 @@ jobs:
         run: |
           FLOW_TEST_BUILTIN_EXECUTOR_BIN="$RUNNER_TEMP/flow-executor-builtins" \
             cargo test -p flow-remote-e2e --locked --target ${{ matrix.arch.target }} --test journal_remote_wss mixed_worker_builds_route_plugins_without_consuming_builtin_capacity -- --ignored --exact
-      # 插件（plugins/）已是根 workspace 成员：--bins 一并产出，
+      # 自定义节点（custom-nodes/）已是根 workspace 成员：--bins 一并产出，
       # 与 flow-executor 同目录，兄弟定位直接生效。
       - name: test
         run: cargo test --workspace --all-targets --locked --target ${{ matrix.arch.target }}
 
-  # ---- 插件栈跨平台测试：proc-ipc / plugin-proto 三平台原生跑 ----
-  # 全量 test 矩阵只在 ubuntu；这两个 crate 的非 unix 路径（named pipe
+  # ---- 自定义节点 SDK 与实现的跨平台测试 ----
+  # 全量 test 矩阵只在 ubuntu；自定义节点 SDK 的非 unix 路径（named pipe
   # 回连 + 会话令牌回验 + interprocess 承载）只有在这里被真正编译与执行。
   # python_e2e 在有 python 的 runner 上一并覆盖（无 python 自动跳过）。
   plugin-test:
@@ -162,7 +162,7 @@ jobs:
       - name: test
         run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
 
-  # ---- CLI 二进制矩阵：Linux / Windows / macOS 七个 target 全量构建 ----
+  # ---- 服务端、CLI 与 Runner 二进制：Linux / Windows / macOS 七个 target ----
   # 产物打 zip（内含版本号）+ sha256 上传 artifact，合入即可下载试用；
   # Windows 补齐桌面产品面，macOS 补齐日常开发平台。
   # gnu target 用各自架构的原生 runner 编（与 test 矩阵同一批 runner）：
@@ -215,25 +215,22 @@ jobs:
         with:
           key: ${{ matrix.use-cross && 'cross-' || '' }}${{ matrix.target }}-build
       # shell: bash：Windows runner 走 git bash，三平台共用同一段脚本
-      - name: build（workspace，release）
+      - name: build workspace binaries (release)
         shell: bash
         run: |
           if [ "${{ matrix.use-cross }}" = "true" ]; then
-            cross build --workspace --release --locked --target ${{ matrix.target }}
+            cross build --workspace --bins --release --locked --target ${{ matrix.target }}
           else
-            cargo build --workspace --release --locked --target ${{ matrix.target }}
+            cargo build --workspace --bins --release --locked --target ${{ matrix.target }}
           fi
-      # 四个 bin 一次构建全部就位。backend-e2e 的被测进程叫 flow-journal-server-e2e
-      # （与 flow-rpc 的 flow-journal-server 同一份 serve_journal_product 实现，只是改名）——
-      # 同名会写同一个产物、cargo 报 output filename collision，谁覆盖谁取决于
-      # 构建顺序，所以两者必须保持不同的名字。
-      - name: 收集 flow-cli / flow-perf / flow-journal-server / flow-journal-server-e2e
+      # flow-agent 启动时从同一目录查找 flow-executor。
+      - name: 收集服务端、CLI 和 Runner 二进制
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; else ext=""; fi
-          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e; do
+          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e flow-agent flow-executor; do
             cp "target/${{ matrix.target }}/release/$bin$ext" "dist/$bin$ext"
           done
       # 校验产物架构与目标一致（交叉编译配错 target 时在这里拦住）。

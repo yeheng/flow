@@ -17,7 +17,7 @@ tracing-subscriber = { workspace = true }
 futures = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 cron-parser = { workspace = true }
-axum = { workspace = true }
+axum = { workspace = true, features = ["ws"] }
 rustls = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
 flow-backend = { path = "../flow-backend" }

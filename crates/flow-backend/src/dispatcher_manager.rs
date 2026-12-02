@@ -1108,7 +1108,7 @@ impl DispatcherManager {
         Ok(())
     }
 
-    async fn authenticate(&self, credential: &str) -> Result<String> {
+    pub async fn authenticate(&self, credential: &str) -> Result<String> {
         sqlx::query_scalar(
             "SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
              AND state IN ('active','draining')",

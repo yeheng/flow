@@ -55,12 +55,12 @@ pub const PREPARED_CONDITION_JOB_CAPABILITY: &str = "prepared-condition-job-v1";
 pub enum WorkerProfile {
     Legacy,
     Builtins,
-    Plugins,
+    CustomNodes,
 }
 
 impl WorkerProfile {
     const BUILTINS: &'static str = "worker:builtins-v1";
-    const PLUGINS: &'static str = "worker:plugins-v1";
+    const CUSTOM_NODES: &'static str = "worker:plugins-v1";
 
     pub fn from_capabilities(capabilities: &[String]) -> Result<Self, &'static str> {
         let builtins = capabilities
@@ -68,11 +68,11 @@ impl WorkerProfile {
             .any(|capability| capability == Self::BUILTINS);
         let plugins = capabilities
             .iter()
-            .any(|capability| capability == Self::PLUGINS);
+            .any(|capability| capability == Self::CUSTOM_NODES);
         match (builtins, plugins) {
             (true, true) => Err("conflicting worker profiles"),
             (true, false) => Ok(Self::Builtins),
-            (false, true) => Ok(Self::Plugins),
+            (false, true) => Ok(Self::CustomNodes),
             (false, false) => Ok(Self::Legacy),
         }
     }
@@ -81,7 +81,7 @@ impl WorkerProfile {
         match self {
             Self::Legacy => None,
             Self::Builtins => Some(Self::BUILTINS),
-            Self::Plugins => Some(Self::PLUGINS),
+            Self::CustomNodes => Some(Self::CUSTOM_NODES),
         }
     }
 }

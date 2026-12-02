@@ -5,6 +5,7 @@ edition.workspace = true
 
 [features]
 default = ["custom-nodes"]
+# Compatibility alias for existing build commands.
 plugins = ["custom-nodes"]
 custom-nodes = [
     "dep:flow-custom-node-catalog",
@@ -39,7 +40,7 @@ hex = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = { workspace = true, optional = true }
-# harness agent 运行时整体住在独立插件进程（agent-plugin 项目）里；
+# harness agent 运行时整体住在独立节点进程里；
 # 这里只链接其 lib 的 wire 类型（方法层契约的唯一来源），运行时不进进程。
 # harness 方法层 wire 契约（DTO/错误码）：只依赖协议，不依赖 agent 实现
 flow-harness-protocol = { path = "../../custom-nodes/harness/protocol", optional = true }

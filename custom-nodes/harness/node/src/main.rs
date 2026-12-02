@@ -1,4 +1,4 @@
-//! flow-harness-node：harness agent 插件服务进程入口。
+//! flow-harness-node：harness agent 常驻服务进程入口。
 //!
 //! 启动契约（proc-ipc，见根仓库 docs/protocol/wire.md §0）：
 //! - unix：`PROC_IPC_FD`（固定 3）接管的 socketpair fd；

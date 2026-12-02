@@ -247,6 +247,7 @@ pub async fn serve_journal_product(
     // 所有会失败的准备（绑定端口、装配模块、启动执行器）收在一个 async 块里：
     // 任一失败都必须先关掉已打开的 journal 再返回错误，否则会留下一个占着
     // 数据目录 flock 的僵尸句柄，让下一次启动以「目录被占用」失败。
+    let (stop_runners, stopping_runners) = tokio::sync::watch::channel(false);
     let prepared = async {
         let listener = tokio::net::TcpListener::bind(&config.journal.http_addr).await?;
         let bound_http = listener.local_addr()?;
@@ -254,7 +255,7 @@ pub async fn serve_journal_product(
         let bound_rpc = rpc_server.local_addr()?;
         let router = journal_download::router(backend.clone(), token.clone())?
             .merge(journal_triggers::router(backend.clone(), token.clone()))
-            .merge(workflow_agents::router(backend.clone()));
+            .merge(workflow_agents::router(backend.clone(), stopping_runners));
         let (state, _secrets) = AppState::for_production(
             backend.clone(),
             config_state,
@@ -268,17 +269,17 @@ pub async fn serve_journal_product(
             Some(state),
             config.api_keys.clone(),
         )?;
-        // R3：[harness.agent] 值经 manifest 三源合一（plugin_config 单一
-        // 入口）→ resolved 快照 + 插件声明元数据。解析失败 = 启动失败
+        // R3：[harness.agent] 值经 manifest 三源合一（custom_node_config 单一
+        // 入口）→ resolved 快照 + 自定义节点包声明元数据。解析失败 = 启动失败
         //（配置期显式报错，不带病上岗）。
-        let harness_agent = flow_backend::plugin_config::harness_agent_plugin(
+        let harness_agent = flow_backend::custom_node_config::harness_agent_package(
             &config.harness.agent,
         )
         .map_err(|error| -> Box<dyn std::error::Error> {
             format!("harness agent 配置非法：{error}").into()
         })?;
-        // 09 §7：内置插件随产品分发（受信二进制），启动时幂等自动授予声明
-        // 能力；第三方插件必须经 permissions.grant 显式授予。
+        // 09 §7：内置自定义节点包随产品分发（受信二进制），启动时幂等自动授予声明
+        // 能力；第三方自定义节点包必须经 permissions.grant 显式授予。
         backend.ensure_bundled_grants().await;
         flow_backend::start_execution(&config.execution, harness_agent, &backend).await?;
         Ok::<_, Box<dyn std::error::Error>>((
@@ -321,6 +322,7 @@ pub async fn serve_journal_product(
     let _ = scheduler.await;
     let server_stopped = server.stop();
     server.stopped().await;
+    stop_runners.send_replace(true);
     let _ = stop.send(());
     // HTTP 是优雅关停：给在途下载 5s；超时则强制 abort，避免进程挂着不退出。
     if tokio::time::timeout(std::time::Duration::from_secs(5), &mut downloads)
@@ -361,18 +363,18 @@ async fn shutdown_signal() -> std::io::Result<()> {
 /// 顺序固定且响应逐字节稳定：前端按数组下标渲染表单与能力，插入新节点类型
 /// 若改变顺序会让旧前端与后端能力错位（快照测试守着这条线）。
 pub(crate) fn node_types(
-    plugins: impl IntoIterator<Item = flow_backend::plugin_registry::DiscoveredPlugin>,
+    plugins: impl IntoIterator<Item = flow_backend::custom_node_registry::DiscoveredCustomNode>,
 ) -> Value {
     let mut types: Vec<Value> = NodeType::ALL
         .iter()
         .map(|kind| node_types::descriptor(*kind).clone())
         .collect();
-    // 插件声明的动态节点类型附在编译类型之后：编译 12 类顺序与快照
-    // 逐字节稳定（前端按下标渲染），插件条目按 id 排序追加。
+    // 自定义节点包声明的动态节点类型附在编译类型之后：编译 12 类顺序与快照
+    // 逐字节稳定（前端按下标渲染），自定义节点包条目按 id 排序追加。
     for plugin in plugins {
         for form in &plugin.manifest.ui.params_forms {
             if NodeType::parse(&form.node_type).is_none() {
-                types.push(flow_backend::plugin_registry::manifest_to_node_type_desc(
+                types.push(flow_backend::custom_node_registry::manifest_to_node_type_desc(
                     &plugin.manifest,
                     form,
                 ));
@@ -454,4 +456,4 @@ mod tests {
         );
     }
 }
-mod workflow_agents;
+pub mod workflow_agents;

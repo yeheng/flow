@@ -176,7 +176,7 @@ impl JournalBackend {
 
     /// 待审批收件箱（`approvals.list`）：在飞 run 的节点审批状态。
     ///
-    /// 只返回 master 持久请求生成的字段（插件不能覆盖）；secret 只以名称
+    /// 只返回 master 持久请求生成的字段（自定义节点包不能覆盖）；secret 只以名称
     /// 出现在需求集合里，正文只在有界时内联。
     pub async fn approvals_view(&self, run_id: Option<&str>, all: bool) -> Value {
         self.inspect(|state| {
@@ -288,8 +288,8 @@ fn approval_item(run: &Run, node_id: &str, approval: &ApprovalState) -> Value {
         None => Value::Null,
     };
     let needs = if approval.request.specs.is_empty() && approval.gate == "node" {
-        // G4 插件节点：卡片展示 manifest 需求（master 侧权威来源）。
-        crate::policy::plugin_needs_for_type(run, &approval.request.context.node_type)
+        // G4 自定义节点：卡片展示 manifest 需求（master 侧权威来源）。
+        crate::policy::custom_node_needs_for_type(run, &approval.request.context.node_type)
             .map(|(_, needs, _)| needs.iter().map(|cap| cap.to_json()).collect::<Vec<_>>())
             .unwrap_or_default()
     } else {
@@ -416,10 +416,10 @@ fn decide(
         return Ok((vec![event], json!({"decision": "denied"})));
     }
     // 批准时重新评估（能力期限相对提交时刻求值；过期/撤权直接拒绝，§4）。
-    // G4 插件节点请求无 concrete spec（specs 为空 + 类型解析到已部署插件）：
+    // G4 自定义节点请求无 concrete spec（specs 为空 + 类型解析到已部署自定义节点包）：
     // 用 manifest 需求重跑包含评估，而不是空集拒绝。
     let plugin_recheck = (approval.request.specs.is_empty() && approval.gate == "node")
-        .then(|| crate::policy::plugin_needs_for_type(run, &approval.request.context.node_type))
+        .then(|| crate::policy::custom_node_needs_for_type(run, &approval.request.context.node_type))
         .flatten();
     let evaluation = if let Some((plugin_id, needs, unrestricted)) = &plugin_recheck {
         crate::policy::check_plugin_needs(
@@ -539,7 +539,7 @@ pub fn effective_permissions(
     policy: Option<&flow_dto::permission::FrozenPolicy>,
     node_id: Option<&str>,
     bindings: Option<
-        &std::collections::BTreeMap<String, flow_domain::journal_state::PluginBinding>,
+        &std::collections::BTreeMap<String, flow_domain::journal_state::CustomNodeBinding>,
     >,
 ) -> Value {
     let frozen = policy
@@ -614,17 +614,17 @@ pub fn effective_permissions(
 }
 
 impl JournalBackend {
-    /// `plugins.list`：已部署插件 + 内容身份 + 授予状态（UI 授予页的
-    /// 唯一数据源；未部署的内置插件不出现在这里）。
-    pub async fn plugins_view(&self) -> Vec<Value> {
-        let _catalog = self.plugin_catalog.read().await;
-        let defaults = self.plugin_defaults();
+    /// `plugins.list`：已部署自定义节点包 + 内容身份 + 授予状态（UI 授予页的
+    /// 唯一数据源；未部署的内置自定义节点包不出现在这里）。
+    pub async fn custom_nodes_view(&self) -> Vec<Value> {
+        let _catalog = self.custom_node_catalog_lock.read().await;
+        let defaults = self.custom_node_defaults();
         let (snapshot, draining) = match tokio::task::spawn_blocking(move || {
-            let snapshot = crate::plugin_registry::installed_snapshot_cached_with_defaults(&defaults);
+            let snapshot = crate::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults);
             let mut draining = std::collections::BTreeSet::new();
-            if let Some(root) = flow_config::plugin_fs::plugins_root() {
+            if let Some(root) = flow_config::custom_node_fs::custom_nodes_root() {
                 for row in &snapshot.rows {
-                    match crate::plugin_operation::is_draining(&root, &row.id) {
+                    match crate::custom_node_operation::is_draining(&root, &row.id) {
                         Ok(false) => {}
                         Ok(true) => { draining.insert(row.id.clone()); }
                         Err(error) => {
@@ -653,16 +653,16 @@ impl JournalBackend {
         snapshot.rows.iter().map(|row| {
             let value = if let Some(plugin) = &row.plugin {
                 let key = flow_domain::journal_state::PluginGrant::key(
-                    &plugin.manifest.plugin.id, &plugin.content_hash,
+                    &plugin.manifest.package.id, &plugin.content_hash,
                 );
                 let exact = grants.get(&key);
                 let hash_mismatch = exact.is_none() && grants.values()
-                    .any(|grant| grant.plugin_id == plugin.manifest.plugin.id);
-                crate::plugin_registry::plugin_list_entry_with_grant(plugin, exact, hash_mismatch)
+                    .any(|grant| grant.plugin_id == plugin.manifest.package.id);
+                crate::custom_node_registry::custom_node_list_entry_with_grant(plugin, exact, hash_mismatch)
             } else {
                 json!({"name": row.id, "grant_state": "unavailable",
-                    "version": row.manifest.as_ref().map(|m| m.plugin.version.clone()).unwrap_or_default(),
-                    "node_types": row.manifest.as_ref().map(|m| m.plugin.node_types.clone()).unwrap_or_default()})
+                    "version": row.manifest.as_ref().map(|m| m.package.version.clone()).unwrap_or_default(),
+                    "node_types": row.manifest.as_ref().map(|m| m.package.node_types.clone()).unwrap_or_default()})
             };
             let mut value = row.annotate(value);
             value["running"] = json!(running.contains(&row.id));
@@ -672,19 +672,19 @@ impl JournalBackend {
     }
 }
 
-/// 内置（bundled）插件：随产品分发的受信二进制，启动时自动授予其声明
-/// 能力（幂等：同 (id, hash) 已有授予则跳过）。第三方插件必须显式授予。
+/// 内置（bundled）自定义节点包：随产品分发的受信二进制，启动时自动授予其声明
+/// 能力（幂等：同 (id, hash) 已有授予则跳过）。第三方自定义节点包必须显式授予。
 pub const BUNDLED_PLUGIN_IDS: [&str; 2] = ["harness-agent", "llm"];
 
 impl JournalBackend {
-    /// `permissions.grant`：按当前发现/内置的插件内容身份写入授予事实。
+    /// `permissions.grant`：按当前发现/内置的自定义节点包内容身份写入授予事实。
     ///
     /// `capability_ids = None` = 全部声明能力；`Some(ids)` = 子集（required
-    /// 缺失时警告由 UI 侧提示，服务端按交集记录）。legacy 插件用
+    /// 缺失时警告由 UI 侧提示，服务端按交集记录）。legacy 自定义节点包用
     /// `legacy_confirm = true` 记录显式风险确认。
     ///
     /// # Errors
-    /// 插件不存在 / 声明非 legacy 却要求 legacy 确认 → `NotFound`/`Invalid`。
+    /// 自定义节点包不存在 / 声明非 legacy 却要求 legacy 确认 → `NotFound`/`Invalid`。
     pub async fn plugin_grant(
         &self,
         plugin_id: &str,
@@ -693,15 +693,15 @@ impl JournalBackend {
         request_id: &str,
     ) -> Result<CommandReceipt> {
         let selected_id = plugin_id.to_owned();
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let identity = tokio::task::spawn_blocking(move || {
-            let snapshot = crate::plugin_registry::installed_snapshot_with_defaults(&defaults);
+            let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
             let plugins: Vec<_> = snapshot
                 .rows
                 .into_iter()
                 .filter_map(|row| row.plugin)
                 .collect();
-            crate::plugin_registry::bundled_or_discovered_with_plugins(&selected_id, &plugins)
+            crate::custom_node_registry::bundled_or_discovered_with_plugins(&selected_id, &plugins)
         })
         .await
         .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))?;
@@ -729,10 +729,10 @@ impl JournalBackend {
         .await
     }
 
-    /// 启动期内置插件自动授予（幂等；不覆盖已有人工授予）。
+    /// 启动期内置自定义节点包自动授予（幂等；不覆盖已有人工授予）。
     pub async fn ensure_bundled_grants(&self) {
         for plugin_id in BUNDLED_PLUGIN_IDS {
-            let Some(identity) = crate::plugin_registry::bundled_or_discovered(plugin_id) else {
+            let Some(identity) = crate::custom_node_registry::bundled_or_discovered(plugin_id) else {
                 continue;
             };
             let key =
@@ -749,9 +749,9 @@ impl JournalBackend {
                 .await
             {
                 Ok(_) => tracing::info!(plugin = plugin_id, hash = %identity.content_hash,
-                    "内置插件能力已自动授予（升级后哈希变化需重新授予）"),
+                    "内置自定义节点包能力已自动授予（升级后哈希变化需重新授予）"),
                 Err(error) => tracing::warn!(plugin = plugin_id, %error,
-                    "内置插件自动授予失败；权限工作流中该插件将被拒绝"),
+                    "内置自定义节点包自动授予失败；权限工作流中该自定义节点包将被拒绝"),
             }
         }
     }
@@ -759,7 +759,7 @@ impl JournalBackend {
 
 /// 组装授予记录（声明 ∩ 请求子集）。
 fn build_grant(
-    identity: &crate::plugin_registry::PluginIdentity,
+    identity: &crate::custom_node_registry::CustomNodeIdentity,
     capability_ids: &Option<Vec<String>>,
     legacy_confirm: bool,
     state: &State,
@@ -767,7 +767,7 @@ fn build_grant(
     if identity.legacy {
         if !legacy_confirm {
             return Err(flow_journal::Error::Invalid(format!(
-                "插件 {} 未声明 [permissions]（legacy-unrestricted）：需显式 legacy_confirm",
+                "自定义节点包 {} 未声明 [permissions]（legacy-unrestricted）：需显式 legacy_confirm",
                 identity.plugin_id
             )));
         }
@@ -782,7 +782,7 @@ fn build_grant(
     }
     if legacy_confirm {
         return Err(flow_journal::Error::Invalid(format!(
-            "插件 {} 已声明 [permissions]：按能力列表授予，不需要 legacy 确认",
+            "自定义节点包 {} 已声明 [permissions]：按能力列表授予，不需要 legacy 确认",
             identity.plugin_id
         )));
     }

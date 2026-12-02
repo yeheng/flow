@@ -51,7 +51,7 @@ fn script(code: &str) -> Value {
     json!({"nodes":[{"id":"s","type":"start"},{"id":"n","type":"script","params":{"code":code}},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]})
 }
 
-/// llm 插件二进制按需构建 + 定位（R4：llm 节点经插件出站）。
+/// llm 自定义节点包二进制按需构建 + 定位（R4：llm 节点经自定义节点包出站）。
 fn ensure_llm_plugin_built() {
     let _ = flow_test_support::io::llm_plugin_bin();
 }

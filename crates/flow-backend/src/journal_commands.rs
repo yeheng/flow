@@ -70,9 +70,9 @@ impl PreparedDefinition {
             // 未显式指定语义时按 v2 解释；显式传 1 仍可创建兼容版本。
             object.entry("semantics").or_insert(json!(2));
         }
-        // 插件声明的动态节点类型：按已部署 manifest 计算集合（引擎不发现
-        // 插件）；参数按 manifest 表单校验（类型级错误在发布期拒绝）。
-        let snapshot = crate::plugin_registry::installed_snapshot_with_defaults(&defaults);
+        // 自定义节点包声明的动态节点类型：按已部署 manifest 计算集合（引擎不发现
+        // 自定义节点包）；参数按 manifest 表单校验（类型级错误在发布期拒绝）。
+        let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
         let dynamic_types = snapshot.dynamic_types();
         let parsed =
             flow_domain::journal_state::validate_definition_with_dynamic(&value, &dynamic_types)?;
@@ -85,7 +85,7 @@ impl PreparedDefinition {
                 let node: flow_domain::Node = serde_json::from_value(node_value)
                     .map_err(|e| flow_journal::Error::Invalid(format!("节点结构不符：{e}")))?;
                 if dynamic_types.contains(&node.node_type) {
-                    crate::plugin_registry::validate_dynamic_params(&node, &forms)
+                    crate::custom_node_registry::validate_dynamic_params(&node, &forms)
                         .map_err(flow_journal::Error::Invalid)?;
                 }
             }
@@ -703,7 +703,7 @@ impl JournalBackend {
     /// 预检不写任何事实，只回报「定义是否可用、缺哪些密钥」——
     /// 编辑器需要即时反馈，而预检写库会污染事实序列。
     pub fn workflow_validate(&self, definition: Value) -> Result<Value> {
-        let prepared = PreparedDefinition::new(definition, self.plugin_defaults())?;
+        let prepared = PreparedDefinition::new(definition, self.custom_node_defaults())?;
         let missing: Vec<Value> = prepared
             .missing_secrets()
             .into_iter()
@@ -738,7 +738,7 @@ impl JournalBackend {
         actor: Option<&WriteActor<'_>>,
     ) -> Result<CommandReceipt> {
         validate_workflow_name(name)?;
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let prepared =
             tokio::task::spawn_blocking(move || PreparedDefinition::new(definition, defaults))
                 .await
@@ -877,7 +877,7 @@ impl JournalBackend {
         request_id: Option<&str>,
         actor: Option<&WriteActor<'_>>,
     ) -> Result<CommandReceipt> {
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let prepared =
             tokio::task::spawn_blocking(move || PreparedDefinition::new(definition, defaults))
                 .await
@@ -1125,7 +1125,7 @@ impl JournalBackend {
         if let Some(receipt) = deduped(self, &scope, request_id, &request).await? {
             return Ok(receipt);
         }
-        let _plugin_catalog = self.plugin_catalog.read().await;
+        let _plugin_catalog = self.custom_node_catalog_lock.read().await;
         let (selected, frozen_definition, mut execution, plugin_types) =
             self.freeze_execution(workflow_id, version).await?;
         if regression.is_some() && execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some()) {
@@ -1144,7 +1144,7 @@ impl JournalBackend {
                 let config: flow_config::HarnessAgentConfig = serde_json::from_value(value.clone())
                     .map_err(|e| invalid(format!("invalid environment harness.agent: {e}")))?;
                 let installed =
-                    crate::plugin_config::harness_agent_plugin(&config).map_err(|e| invalid(&e))?;
+                    crate::custom_node_config::harness_agent_package(&config).map_err(|e| invalid(&e))?;
                 snapshot.agent = installed.as_ref().map(|p| p.run_config.clone());
                 snapshot.agent_plugin =
                     installed.map(|p| flow_domain::journal_state::AgentPluginSnapshot {
@@ -1217,14 +1217,14 @@ impl JournalBackend {
             );
             // 注意：这里不写授予事实——run.start 的提交链必须保持原长
             // （调用方在提交中途被取消时，run 仍要被调度，见 e2e
-            // cancelled_run_start）。进程内测试的内置插件上限由
+            // cancelled_run_start）。进程内测试的内置自定义节点包上限由
             // plugin_ceilings 的测试兜底提供（server 启动路径仍幂等授予）。
             std::sync::Arc::new(governed)
         } else {
             definition
         };
-        // 权限静态门（G2 前置）：legacy 定义含副作用节点（含动态插件节点，
-        // 决策 2）→ 拒绝；受管定义的动态插件节点要求已部署且已授予（G4）。
+        // 权限静态门（G2 前置）：legacy 定义含副作用节点（含动态自定义节点，
+        // 决策 2）→ 拒绝；受管定义的动态自定义节点要求已部署且已授予（G4）。
         // 回归候选零外部调用（固件重放），不经此门。
         let regression_run = execution
             .as_ref()
@@ -1233,7 +1233,7 @@ impl JournalBackend {
             .as_ref()
             .and_then(|snapshot| snapshot.agent_plugin.as_ref())
             .map(|plugin| plugin.id.as_str());
-        let plugins = crate::policy::freeze_plugins(self, plugin_types, agent_plugin_id).await?;
+        let plugins = crate::policy::freeze_custom_nodes(self, plugin_types, agent_plugin_id).await?;
         if !regression_run {
             if let Some(plugin_id) = plugins.draining.first() {
                 return Err(flow_journal::Error::Conflict(format!(

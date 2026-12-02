@@ -50,6 +50,7 @@ describe("App 导航：active 按路径前缀判定", () => {
 
   it("其余子页按前缀高亮，不误伤相邻路径", () => {
     expect(activeLabels("/journal")).toEqual(["事件审计"]);
+    expect(activeLabels("/agents")).toEqual(["Agent 节点"]);
     expect(activeLabels("/cluster")).toEqual([]);
     expect(activeLabels("/settings")).toEqual(["设置"]);
     expect(activeLabels("/settings/foo")).toEqual(["设置"]);
@@ -64,6 +65,7 @@ describe("App 顶栏文案与连接状态", () => {
     expect(w.findAll("nav.nav a").map((a) => a.text().trim())).toEqual([
       "仪表盘",
       "工作流",
+      "Agent 节点",
       "运行记录",
       "事件审计",
       "设置",

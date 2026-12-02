@@ -7,7 +7,6 @@
 //! [server]   cron 调度器开关与 journal 触发器 tick
 //! [storage]  backend（journal）、data_dir
 //! [execution] 执行模式（in_process|ipc|remote）、executor_bin、x_max、[remote]
-//! [agent]    flow-agent 的上联地址与证书
 //! [journal]  journal-server 的监听地址与数据目录（token 仍是环境变量——凭据）
 //! ```
 //!
@@ -37,7 +36,7 @@
 //!
 //! 加载必须在**构造 tokio runtime 之前**同步完成。
 
-pub mod plugin_manifest;
+pub mod custom_node_manifest;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -105,6 +104,10 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+fn ignore_legacy_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
+}
+
 /// 配置文件的顶层结构：每个分区一个子结构。
 ///
 /// 所有分区都带 `serde(default)` 与 `deny_unknown_fields`：前者让缺省分区
@@ -120,8 +123,11 @@ pub struct Config {
     pub storage: StorageConfig,
     /// `[execution]`：执行模式与执行器参数。
     pub execution: ExecutionConfig,
-    /// `[agent]`：flow-agent 的部署参数。
-    pub agent: AgentConfig,
+    /// Read old files on upgrade and omit the retired section when saving.
+    #[serde(rename = "agent", skip_serializing)]
+    #[serde(deserialize_with = "ignore_legacy_agent")]
+    #[doc(hidden)]
+    pub legacy_agent: (),
     /// `[journal]`：journal-server 的监听地址与数据目录。
     pub journal: JournalConfig,
     /// `[harness]`：harness 节点的内置 agent 配置。
@@ -391,58 +397,6 @@ impl Default for RemoteExecutionConfig {
             attach_timeout_ms: 120_000,
             wss_addr: None,
             agents: Vec::new(),
-        }
-    }
-}
-
-/// `flow-agent` 的部署参数。CLI 参数仍可逐项覆盖（flag > env > 本节 > 报错）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentConfig {
-    /// master 控制通道地址（agent 上联目标）。
-    pub control_addr: Option<String>,
-    /// 已废弃（v3 上联收敛为单条 TLS 连接）：仅为存量配置兼容保留，
-    /// 值被忽略。
-    #[serde(default)]
-    pub data_addr: Option<String>,
-    /// 本 agent 的身份标识；远端侧用它做会话注册键。
-    pub agent_id: Option<String>,
-    /// 用于校验 master 证书的 CA。
-    pub ca_cert: Option<PathBuf>,
-    /// agent 侧证书。
-    pub cert: Option<PathBuf>,
-    /// agent 侧私钥。
-    pub key: Option<PathBuf>,
-    /// mTLS 服务端证书校验名/SNI（缺省 `flow-server`，与服务端证书 SAN
-    /// 对应；使用自有 PKI 且 SAN 不同时在此指定）。
-    #[serde(default)]
-    pub sni: Option<String>,
-    /// agent 本机的执行器二进制路径。
-    pub executor_bin: Option<String>,
-    /// 本 agent 可提供的执行槽位。
-    pub slots: u32,
-    /// WSS 上联地址（T13，代理终止 TLS 场景）；设置后优先于 mTLS 直连。
-    pub wss_url: Option<String>,
-    /// WSS 接入令牌：本 agent 的凭证，master 侧按 token→agent_id 映射表
-    /// 反查身份（`x-flow-agent-id` 头只做一致性断言）。
-    pub token: Option<String>,
-}
-
-impl Default for AgentConfig {
-    /// 默认 4 个槽位，其余字段留空（未配置）。
-    fn default() -> Self {
-        AgentConfig {
-            control_addr: None,
-            data_addr: None,
-            agent_id: None,
-            ca_cert: None,
-            cert: None,
-            key: None,
-            sni: None,
-            executor_bin: None,
-            slots: 4,
-            wss_url: None,
-            token: None,
         }
     }
 }
@@ -721,9 +675,6 @@ impl Config {
                 return Err("execution.remote 的 ca_cert / cert / key 不能为空".into());
             }
         }
-        if self.agent.slots == 0 {
-            return Err("agent.slots 必须 > 0".into());
-        }
         self.harness.agent.validate()?;
         let _ = parse_addr(&self.journal.addr, "journal.addr")?;
         let _ = parse_addr(&self.journal.http_addr, "journal.http_addr")?;
@@ -771,13 +722,12 @@ impl Config {
                 "server" => replace_section!(out.server, "server", value),
                 "storage" => replace_section!(out.storage, "storage", value),
                 "execution" => replace_section!(out.execution, "execution", value),
-                "agent" => replace_section!(out.agent, "agent", value),
                 "journal" => replace_section!(out.journal, "journal", value),
                 "harness" => replace_section!(out.harness, "harness", value),
                 "permissions" => replace_section!(out.permissions, "permissions", value),
                 other => {
                     return Err(ConfigError::Invalid(format!(
-                        "未知配置分区 {other:?}（合法：server/storage/execution/agent/journal/harness/permissions）"
+                        "未知配置分区 {other:?}（合法：server/storage/execution/journal/harness/permissions）"
                     )))
                 }
             }
@@ -923,38 +873,6 @@ fn apply_env(config: &mut Config) -> Result<Vec<String>, String> {
             .get_or_insert_with(Default::default)
             .attach_timeout_ms = v;
         applied.push("FLOW_REMOTE_ATTACH_TIMEOUT_MS".into());
-    }
-
-    // ---- [agent] ----
-    if let Some(v) = env_str("FLOW_AGENT_CONTROL_ADDR") {
-        config.agent.control_addr = Some(v);
-        applied.push("FLOW_AGENT_CONTROL_ADDR".into());
-    }
-    if let Some(v) = env_str("FLOW_AGENT_ID") {
-        config.agent.agent_id = Some(v);
-        applied.push("FLOW_AGENT_ID".into());
-    }
-    if let Some(v) = env_str("FLOW_AGENT_CA") {
-        config.agent.ca_cert = Some(v.into());
-        applied.push("FLOW_AGENT_CA".into());
-    }
-    if let Some(v) = env_str("FLOW_AGENT_CERT") {
-        config.agent.cert = Some(v.into());
-        applied.push("FLOW_AGENT_CERT".into());
-    }
-    if let Some(v) = env_str("FLOW_AGENT_KEY") {
-        config.agent.key = Some(v.into());
-        applied.push("FLOW_AGENT_KEY".into());
-    }
-    if let Some(v) = env_u64("FLOW_AGENT_SLOTS") {
-        // u64→u32 截断会把 2^32+8 静默变 8；显式报错。
-        config.agent.slots =
-            u32::try_from(v).map_err(|_| format!("FLOW_AGENT_SLOTS 超出 u32 范围：{v}"))?;
-        applied.push("FLOW_AGENT_SLOTS".into());
-    }
-    if let Some(v) = env_str("FLOW_AGENT_SNI") {
-        config.agent.sni = Some(v);
-        applied.push("FLOW_AGENT_SNI".into());
     }
 
     // ---- [journal] ----
@@ -1213,7 +1131,7 @@ data_dir = "/var/lib/flow/journal"
         assert_eq!(config.execution.mode, ExecutionModeKind::Ipc);
         assert_eq!(config.execution.x_max, 8);
         assert!(config.execution.prewarm);
-        assert_eq!(config.agent.slots, 8);
+        assert!(!toml::to_string(&config).unwrap().contains("[agent]"));
         assert_eq!(
             config.journal.data_dir.as_deref(),
             Some("/var/lib/flow/journal")
@@ -1292,7 +1210,6 @@ data_dir = "/var/lib/flow/journal"
         let remote = config.execution.remote.expect("remote section");
         assert_eq!(remote.control_addr, "127.0.0.1:9801");
         assert_eq!(remote.data_addr.as_deref(), Some("127.0.0.1:9802"));
-        assert_eq!(config.agent.data_addr.as_deref(), Some("127.0.0.1:9803"));
     }
 
     #[test]
@@ -1442,4 +1359,4 @@ mod settings_roundtrip_tests {
     }
 }
 
-pub mod plugin_fs;
+pub mod custom_node_fs;

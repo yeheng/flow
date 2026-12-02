@@ -104,7 +104,7 @@ onUnmounted(() => {
     :src="`${httpUrl().replace(/\/$/, '')}/plugin-ui/${encodeURIComponent(service.ui!)}`"
     sandbox="allow-scripts"
     referrerpolicy="no-referrer"
-    :title="`${service.plugin_id} 插件界面`"
+    :title="`${service.plugin_id} 服务界面`"
     @load="attach"
   />
 </template>

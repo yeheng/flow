@@ -35,11 +35,11 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Manage local custom node bundles on the journal host.
+    /// Manage custom-node packages on the journal host.
     #[command(name = "custom-nodes", alias = "plugins")]
-    Plugins {
+    CustomNodes {
         #[command(subcommand)]
-        command: PluginCommand,
+        command: CustomNodeCommand,
     },
     /// Execute a candidate against recorded external outcomes; fail CI on differences.
     Regress {
@@ -129,7 +129,7 @@ pub enum AgentCommand {
     },
 }
 #[derive(Subcommand)]
-pub enum PluginCommand {
+pub enum CustomNodeCommand {
     List,
     Recheck,
     Install {
@@ -201,7 +201,7 @@ pub(crate) async fn call(
         Err(e) if crate::client::is_write_method(method) => {
             let identity = json!({"scope":flow_rpc_contract::command_scope(method, &params), "request_id":params["request_id"]});
             let recovery = if matches!(method, "custom_nodes.install" | "custom_nodes.uninstall") {
-                "使用同一 request_id 与原参数重试；插件操作回执存于宿主插件目录，不通过 command.status 查询。"
+                "使用同一 request_id 与原参数重试；自定义节点包操作回执存于宿主节点包目录，不通过 command.status 查询。"
             } else if matches!(method, "config.update" | "secrets.set" | "secrets.delete") {
                 "此方法没有持久命令回执；请查询当前配置或密钥状态后再决定是否重试。"
             } else {
@@ -214,7 +214,7 @@ pub(crate) async fn call(
         Err(e) => Err(error(e)),
     }
 }
-async fn deploy_plugin(
+async fn deploy_custom_node(
     client: &WsClient,
     token: &str,
     source: PathBuf,
@@ -240,7 +240,7 @@ async fn deploy_plugin(
     }
     if receipt["node_types"].as_array().is_none_or(Vec::is_empty) {
         return Err(error(format!(
-            "plugin {id} was published as a service; it has no Worker deployment"
+            "custom-node package {id} was published as a service; it has no Worker deployment"
         )));
     }
     let params = json!({"plugin_id": id});
@@ -254,7 +254,7 @@ async fn deploy_plugin(
                 .await
                 .map_err(|failure| {
                     error(format!(
-                        "plugin {id} was published; readiness check failed: {failure}"
+                        "custom-node package {id} was published; readiness check failed: {failure}"
                     ))
                 })?;
             if deployment["content_hash"].as_str() != Some(hash)
@@ -264,12 +264,12 @@ async fn deploy_plugin(
                 || deployment["draining"] == true
             {
                 return Err(error(format!(
-                    "plugin {id} deployment was superseded or is draining"
+                    "custom-node package {id} deployment was superseded or is draining"
                 )));
             }
             if deployment["mode"] != "remote" {
                 return Err(error(format!(
-                    "plugin {id} was published; the journal server is using local execution"
+                    "custom-node package {id} was published; the journal server is using local execution"
                 )));
             }
             // Check all targets against the same live snapshot on every poll.
@@ -295,7 +295,7 @@ async fn deploy_plugin(
         }
         Ok(Err(error)) => Err(error),
         Err(_) => Err(error(format!(
-            "plugin {id} was published; Agent readiness timed out: {pending:?}"
+            "custom-node package {id} was published; Agent readiness timed out: {pending:?}"
         ))),
     }
 }
@@ -328,26 +328,26 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
             println!("{}", serde_json::to_string_pretty(&result).map_err(error)?);
             return Ok(());
         }
-        Command::Plugins { command } => {
+        Command::CustomNodes { command } => {
             let (method, params) = match command {
-                PluginCommand::List => ("custom_nodes.list", json!({})),
-                PluginCommand::Recheck => ("custom_nodes.recheck", json!({})),
-                PluginCommand::Install { source, replace } => (
+                CustomNodeCommand::List => ("custom_nodes.list", json!({})),
+                CustomNodeCommand::Recheck => ("custom_nodes.recheck", json!({})),
+                CustomNodeCommand::Install { source, replace } => (
                     "custom_nodes.install",
                     json!({"source":source,"replace":replace}),
                 ),
-                PluginCommand::Deploy {
+                CustomNodeCommand::Deploy {
                     source,
                     replace,
                     agents,
                     timeout,
                 } => {
                     let result =
-                        deploy_plugin(client, &token, source, replace, &agents, timeout).await?;
+                        deploy_custom_node(client, &token, source, replace, &agents, timeout).await?;
                     println!("{}", serde_json::to_string_pretty(&result).map_err(error)?);
                     return Ok(());
                 }
-                PluginCommand::Uninstall {
+                CustomNodeCommand::Uninstall {
                     plugin_id,
                     stop_first,
                 } => (
@@ -554,28 +554,29 @@ fn print_comparison(report: Value, candidate: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-mod plugin_command_tests {
+mod custom_node_command_tests {
     use clap::Parser;
     #[test]
-    fn plugin_commands_use_the_existing_global_request_identity() {
+    fn custom_node_commands_use_the_existing_global_request_identity() {
         for arguments in [
+            vec!["flow", "journal", "custom-nodes", "list"],
             vec!["flow", "journal", "plugins", "list"],
-            vec!["flow", "journal", "plugins", "recheck"],
+            vec!["flow", "journal", "custom-nodes", "recheck"],
             vec![
                 "flow",
                 "--request-id",
                 "stable",
                 "journal",
-                "plugins",
+                "custom-nodes",
                 "install",
                 "--source",
-                "/tmp/plugin",
+                "/tmp/custom-node",
                 "--replace",
             ],
             vec![
                 "flow",
                 "journal",
-                "plugins",
+                "custom-nodes",
                 "uninstall",
                 "demo",
                 "--stop-first",
@@ -588,9 +589,9 @@ mod plugin_command_tests {
         assert!(crate::cli::Cli::try_parse_from([
             "flow",
             "journal",
-            "plugins",
+            "custom-nodes",
             "install",
-            "/tmp/plugin"
+            "/tmp/custom-node"
         ])
         .is_err());
     }

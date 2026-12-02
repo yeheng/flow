@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""flow-custom-node-sdk 插件线协议（wire.md）的 Python 参考实现。
+"""flow-custom-node-sdk 自定义节点线协议（wire.md）的 Python 参考实现。
 
 这是 wire.md（docs/protocol/wire.md）的第二个实现。它存在的意义不是
 「又一个 SDK」，而是**对规范本身的检验**：规范里任何含糊的地方，都会
@@ -10,7 +10,7 @@ test_vectors.py 对它逐字节校验。
 
 用法（作为插件被宿主拉起）：
 
-    宿主 spawn:  python3 plugin_rpc.py
+    宿主 spawn:  python3 node_rpc.py
     通道交接:    环境变量 PROC_IPC_FD（固定 3，见 wire.md §0）
 
 协议要点（与 wire.md 一一对应）：
@@ -240,7 +240,7 @@ def serve(dispatch=None, capabilities=(), server_info=None) -> int:
         _handshake(sock, capabilities, server_info, token)
         _serve_loop(sock, dispatch)
     except (ProtocolError, OSError) as error:
-        print(f"plugin session end: {error}", file=sys.stderr)
+        print(f"node session end: {error}", file=sys.stderr)
         return 0
     finally:
         sock.close()
@@ -261,7 +261,7 @@ def _open_channel():
         # Windows named pipe：按文件打开即客户端连接（byte 模式，短读
         # 由 read_exact 循环归一）。
         return _PipeChannel(open(addr, "r+b", buffering=0))
-    raise ProtocolError("PROC_IPC_FD / PROC_IPC_ADDR missing: not a plugin child")
+    raise ProtocolError("PROC_IPC_FD / PROC_IPC_ADDR missing: not a custom-node child")
 
 
 class _PipeChannel:

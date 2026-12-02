@@ -159,7 +159,7 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 | I32 | `run.approve/deny` 幂等（按 `request_hash`），且只能裁决该节点当前 pending 的请求 |
 | I33 | 业务面凭据（webhook key、run_token）永远不能执行审批或规则管理 |
 | I34 | 审批等待必有 deadline；到期 = Deny + 节点业务失败，不存在无限等待或静默放行 |
-| I35 | 插件授予以 `(plugin_id, content_hash)` 为键；哈希变化未重授予 → 一切执行被拒 |
+| I35 | 自定义节点包授予以 `(plugin_id, content_hash)` 为键；哈希变化未重授予 → 一切执行被拒 |
 | I36 | 按 `(operation_id, request_hash)` 去重传输重试；新调用必有独立裁决与执行证据，不复用 Permit |
 | I37 | Secret 读取与动作授权分别校验；同一操作全部需求获准后才解析交付凭据，审批不扩大密钥可见范围 |
 | I38 | 节点权限取 workflow 上限交集；Exec/Shell 内部细粒度限制要求实际 OS 执法，不支持则拒绝该限制组合 |

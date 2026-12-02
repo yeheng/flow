@@ -30,6 +30,7 @@ export const router = createRouter({
       props: (r) => ({ workflowId: r.params.id as string }),
     },
     { path: "/runs", component: () => import("./views/RunListView.vue") },
+    { path: "/agents", component: () => import("./views/AgentsView.vue") },
     { path: "/settings", component: () => import("./views/SettingsView.vue") },
     {
       path: "/runs/:runId",

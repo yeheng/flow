@@ -16,8 +16,8 @@ pub mod execution;
 pub mod journal;
 mod journal_commands;
 pub mod observation;
-pub mod plugin_config;
-pub mod plugin_registry;
+pub mod custom_node_config;
+pub mod custom_node_registry;
 pub mod secrets;
 pub mod secrets_store;
 pub use journal_commands::{ProductCommand, WriteActor};
@@ -43,11 +43,11 @@ pub use flow_journal::Error as ViewError;
 /// 转换只在启动时发生一次：新 run 的快照由此生成，in-flight run 一律读
 /// `run.execution.agent` 里冻结的值——重启后修改配置不得改变在飞 run 的
 /// 执行身份，否则同一次运行的证据链会出现两套 agent 配置。
-#[deprecated = "R3：走 plugin_config::harness_agent_plugin（manifest 三源合一 + 快照元数据）"]
+#[deprecated = "R3：走 custom_node_config::harness_agent_package（manifest 三源合一 + 快照元数据）"]
 pub fn harness_agent_run_config(
     config: &flow_config::HarnessAgentConfig,
 ) -> Option<flow_dto::AgentRunConfig> {
-    crate::plugin_config::harness_agent_plugin(config)
+    crate::custom_node_config::harness_agent_package(config)
         .expect("harness agent 配置解析失败")
         .map(|installed| installed.run_config)
 }
@@ -85,7 +85,7 @@ impl PreparedExecution {
 /// remote agents begin only when the prepared port is started.
 pub async fn prepare_execution(
     config: &flow_config::ExecutionConfig,
-    harness_agent: Option<plugin_config::InstalledAgentPlugin>,
+    harness_agent: Option<custom_node_config::InstalledHarnessAgent>,
     backend: &std::sync::Arc<journal::JournalBackend>,
 ) -> Result<PreparedExecution, journal::JournalError> {
     let invalid = |message: String| flow_journal::Error::Invalid(message);
@@ -106,7 +106,7 @@ pub async fn prepare_execution(
         }
     };
     backend
-        .install_harness_agent_plugin(harness_agent)
+        .install_harness_agent_package(harness_agent)
         .map_err(|error| invalid(error.to_owned()))?;
     let executor = match &port {
         PreparedPort::Ipc(options, _) => Some(options.executor.program.clone()),
@@ -125,7 +125,7 @@ pub async fn prepare_execution(
 /// Prepare and immediately start the execution port for service entry points.
 pub async fn start_execution(
     execution: &flow_config::ExecutionConfig,
-    harness_agent: Option<plugin_config::InstalledAgentPlugin>,
+    harness_agent: Option<custom_node_config::InstalledHarnessAgent>,
     backend: &std::sync::Arc<journal::JournalBackend>,
 ) -> Result<(), journal::JournalError> {
     prepare_execution(execution, harness_agent, backend)
@@ -138,10 +138,10 @@ pub mod resident_service;
 
 pub mod service_host;
 
-pub use flow_custom_node_catalog as plugin_scan;
+pub use flow_custom_node_catalog as custom_node_catalog;
 
-pub mod plugin_bundle;
+pub mod custom_node_bundle;
 
-pub mod plugin_operation;
+pub mod custom_node_operation;
 
-pub mod plugin_lifecycle;
+pub mod custom_node_lifecycle;

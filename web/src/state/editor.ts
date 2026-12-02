@@ -116,6 +116,7 @@ export const categoryLabels: Record<string, string> = {
   composition: "组合",
   ai: "AI",
   notify: "通知",
+  plugin: "自定义节点",
 };
 
 /** 按 category 分组，保持 nodetypes.list 的出现顺序 */

@@ -439,7 +439,7 @@ pub struct Node {
     /// 节点参数；形状由节点类型决定。
     #[serde(default)]
     pub params: Value,
-    /// 宿主执行定义的节点权限（09 §3.5）：不属于插件 params schema，不得被
+    /// 宿主执行定义的节点权限（09 §3.5）：不属于自定义节点包 params schema，不得被
     /// raw params 编辑覆盖。缺省 = Inherit（工作流有权限块时）；legacy 定义
     /// 不得出现。`skip_none` 保证旧定义序列化字节不变（checksum 契约）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -654,7 +654,7 @@ impl DefinitionData {
     }
 
     /// 会产生外部操作的节点：内置副作用类型（http/email/llm/harness）与
-    /// 动态插件类型（插件进程副作用面不可枚举，一律按副作用对待——方案
+    /// 动态自定义节点包类型（节点包进程副作用面不可枚举，一律按副作用对待——方案
     /// 已确认决策 2）。
     ///
     /// legacy 静态门用它：含这些节点的 legacy 定义不能启动新 run（09 §3.5
@@ -827,7 +827,7 @@ impl Definition {
         self.validate_inner(None)
     }
 
-    /// 校验主体：`dynamic_types` 为插件声明类型的逃生集合（None = 纯
+    /// 校验主体：`dynamic_types` 为自定义节点包声明类型的逃生集合（None = 纯
     /// 枚举世界，即既有语义）。
     fn validate_inner(
         &self,
@@ -957,7 +957,7 @@ impl Definition {
                 return Err(format!("重复的边：{} -> {}", edge.from, edge.to));
             }
 
-            // 动态（插件声明）类型的出边端口不枚举判定：单入单出缺省，
+            // 动态（自定义节点包声明）类型的出边端口不枚举判定：单入单出缺省，
             // 端口规则待 manifest 声明端口那天再收。
             let Some(from_type) = self.node_type(&edge.from) else {
                 continue;
@@ -2465,7 +2465,7 @@ mod tests {
             .iter()
             .map(|n| n.id.as_str())
             .collect();
-        // 动态插件节点与内置副作用同等待遇（决策 2：legacy 门一并拒绝）。
+        // 动态自定义节点与内置副作用同等待遇（决策 2：legacy 门一并拒绝）。
         assert_eq!(ids, vec!["h", "p"]);
     }
 

@@ -5,9 +5,9 @@
 //! 1. **版本门集中在握手**：主版本号相等才继续；不等就回错误并关闭，
 //!    **不降级**。逐帧不带版本号 —— 帧格式由握手结果担保。
 //! 2. **能力是目录，不是开关**：声明未知能力 → 忽略；缺必需能力 → 拒绝。
-//!    这样老宿主 + 新插件（或反之）可以共存：新能力没被对方声明就不启用，
+//!    这样老宿主 + 新自定义节点包（或反之）可以共存：新能力没被对方声明就不启用，
 //!    不会出现「一边以为对方支持、实际不支持」的静默错配。
-//! 3. **宿主先说话**：连接建立后宿主发 `initialize` 请求，插件回响应。
+//! 3. **宿主先说话**：连接建立后宿主发 `initialize` 请求，自定义节点包回响应。
 //!    谁先说话必须写死，否则两边互相等。
 //!
 //! 兼容性规则（与 crate 文档一致）：
@@ -24,7 +24,7 @@ use crate::protocol::jsonrpc::{Error, ErrorCode, Id, Request, Response};
 /// 主版本不等 = 拒绝；次版本只用于诊断展示，不参与裁决 —— 向后兼容的
 /// 新增（新方法、新能力名）体现在次版本，不需要对方同步升级。
 /// v2（09 权限模型）：新增 [`Capability::MasterPermitV1`] 与
-/// `permission/request` 反向方法——受管插件按宿主裁决执行工具动作。
+/// `permission/request` 反向方法——受管自定义节点包按宿主裁决执行工具动作。
 pub const PROTOCOL_VERSION: u32 = 2;
 
 /// 当前主版本。
@@ -33,25 +33,25 @@ pub const PROTOCOL_VERSION_MAJOR: u32 = PROTOCOL_VERSION >> 16;
 /// `initialize` 方法名。
 pub const INITIALIZE_METHOD: &str = "initialize";
 
-/// 宿主能力：宿主愿意替插件做的事情。
+/// 宿主能力：宿主愿意替自定义节点包做的事情。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     /// Resident interaction requests and event notifications over full-duplex IPC.
     InteractionEventsV1,
-    /// 宿主可以转发宿主 → 插件的请求（插件侧反向调用）。
+    /// 宿主可以转发宿主 → 自定义节点包的请求（自定义节点包侧反向调用）。
     ReverseRequests,
     /// 宿主接受 kind=binary 的数据块帧。
     BinaryBlocks,
     /// 宿主提供 master 权限裁决（`permission/request` 反向方法；09 §8）。
-    /// 受管插件必须协商此能力，未协商即拒绝执行受管工具。
+    /// 受管自定义节点包必须协商此能力，未协商即拒绝执行受管工具。
     MasterPermitV1,
 }
 
-/// `permission/request` 方法名（插件 → 宿主反向请求：工具动作裁决）。
+/// `permission/request` 方法名（自定义节点包 → 宿主反向请求：工具动作裁决）。
 pub const PERMISSION_REQUEST_METHOD: &str = "permission/request";
 
-/// `permission/request` 的请求参数（插件 → 宿主）。
+/// `permission/request` 的请求参数（自定义节点包 → 宿主）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionRequestParams {
     /// 发起裁决的工具调用标识（宿主以此去重传输重试）。
@@ -60,12 +60,12 @@ pub struct PermissionRequestParams {
     pub tool: String,
     /// 工具参数（宿主按工具闭集派生需求集合）。
     pub params: serde_json::Value,
-    /// 插件自述的 cwd（诊断；授权以宿主派生为准）。
+    /// 自定义节点包自述的 cwd（诊断；授权以宿主派生为准）。
     #[serde(default)]
     pub cwd: Option<String>,
 }
 
-/// `permission/request` 的响应（宿主 → 插件）。
+/// `permission/request` 的响应（宿主 → 自定义节点包）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionRequestResult {
     /// allow：可执行本次调用（绑定 tool_call_id，不得挪用）。
@@ -82,10 +82,10 @@ pub struct PermissionRequestResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilitySet(pub Vec<Capability>);
 
-/// `initialize` 请求参数（宿主 → 插件）。
+/// `initialize` 请求参数（宿主 → 自定义节点包）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitializeParams {
-    /// 宿主说的协议版本（主版本必须与插件相等）。
+    /// 宿主说的协议版本（主版本必须与自定义节点包相等）。
     pub protocol_version: u32,
     /// 宿主能力目录。
     pub capabilities: Vec<Capability>,
@@ -93,17 +93,17 @@ pub struct InitializeParams {
     pub client_info: Value,
 }
 
-/// `initialize` 响应结果（插件 → 宿主）。
+/// `initialize` 响应结果（自定义节点包 → 宿主）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitializeResult {
-    /// 插件说的协议版本。
+    /// 自定义节点包说的协议版本。
     pub protocol_version: u32,
-    /// 插件能力目录。
+    /// 自定义节点包能力目录。
     pub capabilities: Vec<Capability>,
-    /// 插件实现标识。
+    /// 自定义节点包实现标识。
     pub server_info: Value,
     /// 回连承载的会话令牌回验（wire.md §3.5）：宿主 spawn 时经
-    /// `PROC_IPC_TOKEN` 注入子进程，插件在握手响应里回显。**方向不可
+    /// `PROC_IPC_TOKEN` 注入子进程，自定义节点包在握手响应里回显。**方向不可
     /// 反**：宿主永不把令牌发给对端——只有真正被 spawn 的子进程才可能
     /// 知道它；抢连者答不出。unix fd 承载无需令牌，字段缺省。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +120,7 @@ pub fn initialize_request(id: Id, params: &InitializeParams) -> Request {
     }
 }
 
-/// 插件侧：解析 `initialize` 请求参数并做版本裁决。
+/// 自定义节点包侧：解析 `initialize` 请求参数并做版本裁决。
 ///
 /// 返回错误（应作为 error 响应回给宿主）的三种情况：
 /// - 方法名不是 `initialize`（用 [`parse_initialize_params`] 前应已分发）；
@@ -158,7 +158,7 @@ pub fn check_version(remote: u32) -> Result<(), String> {
     }
 }
 
-/// 构造 `initialize` 成功响应（插件侧）。
+/// 构造 `initialize` 成功响应（自定义节点包侧）。
 pub fn initialize_response(id: Id, result: &InitializeResult) -> Response {
     Response {
         jsonrpc: "2.0",

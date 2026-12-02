@@ -1,23 +1,23 @@
-# agent-plugin — harness agent 插件（独立项目）
+# Harness 自定义节点包
 
-harness agent 的**独立运行时项目**：agent 循环、provider、headless 装配
-全部住在这里，以插件进程 `flow-harness-node` 的形态被宿主（flow-executor）
-spawn，经 [plugin-proto](../docs/protocol/wire.md) JSON-RPC 对话。
+`harness` 的 `agent` 模式由独立进程 `flow-harness-node` 执行。包内各 Rust
+项目共享 Flow 根 workspace 和锁文件。
 
-```
+```text
 custom-nodes/harness/
-  agent-core/    agent 循环、provider（openai-compat / anthropic）、消息与工具类型
+  node/          flow-harness-node 进程与 custom-node.toml
+  protocol/      agent/* 方法的请求、响应、通知及错误码
+  agent-core/    agent 循环、provider、消息与工具类型
   agent-host/    会话状态机、headless 装配、权限与清理
-  custom-nodes/harness/  flow-harness-node 服务进程（本文的契约实现方）
 ```
 
 ## 方法层契约（wire 之上的 `agent/*`）
 
-通道与帧格式由 [proc-ipc](../crates/proc-ipc) 与
-[plugin-proto](../crates/plugin-proto) 提供（initialize 握手、
-`$/cancelRequest` 取消均为协议自带）。本插件在其上定义：
+宿主 `flow-executor` 通过自定义节点 SDK 与该进程通信，复用
+`initialize` 握手与 `$/cancelRequest`。方法 DTO 定义在 `protocol/`。
+[自定义节点线协议](../../docs/protocol/wire.md)
 
-### `agent/runTurn`（request，宿主 → 插件）
+### `agent/runTurn`（request，宿主 → 节点进程）
 
 ```json
 {
@@ -48,7 +48,7 @@ custom-nodes/harness/
 | -32010 | 装配/环境失败（规格非法、代理不可用、临时根不可建） | 确定性失败（Business），重试无意义 |
 | -32011 | 回合失败（provider 错误、取消、通道中断） | 不确定失败（Uncertain） |
 
-### `agent/event`（notification，插件 → 宿主，回合期间）
+### `agent/event`（notification，节点进程 → 宿主，回合期间）
 
 只携带**元信息**——隐私边界在投影时执行（正文/thinking/参数/结果体/
 prompt 在 wire 上不存在，不是被过滤）：
@@ -68,14 +68,14 @@ prompt 在 wire 上不存在，不是被过滤）：
 
 `$/cancelRequest { "id": <runTurn 的请求 id> }` → 触发回合的 CancelSignal；
 回合以 `-32011`（turn cancelled 类）收口。宿主侧整体回收靠进程组击杀
-（插件与执行器同进程组）。
+（节点进程与执行器同进程组）。
 
 ## 进程与环境契约
 
-- 定位：宿主同目录兄弟 `flow-harness-node`，或 `FLOW_AGENT_PLUGIN_BIN`
-  显式指定（该变量在执行器环境白名单里）。
+- 定位：通过 `custom-node.toml` 部署，或使用执行器同目录下的 `flow-harness-node`。
+  可用 `FLOW_HARNESS_NODE_BIN` 显式指定默认入口。
 - 环境：白名单快照（PATH/HOME/FLOW_HOME/…，与执行器同源，见
-  flow-engine `execution_protocol::environment`）+ `RUST_LOG`；凭据类
+  flow-dispatcher `execution_protocol::environment`）+ `RUST_LOG`；凭据类
   变量不进入。API key 只经请求参数过通道。
 - 回连承载（非 unix）：`PROC_IPC_ADDR` 回连 + `PROC_IPC_TOKEN` 在
   initialize 响应回验（wire.md §3.5）。
@@ -83,11 +83,8 @@ prompt 在 wire 上不存在，不是被过滤）：
 ## 构建与测试
 
 ```sh
-# 共享宿主仓库 target（与 flow 二进制同目录，兄弟定位即生效）
-CARGO_TARGET_DIR=target cargo build --manifest-path （根 workspace：cargo -p agent-plugin） --bins
-
-cargo test --manifest-path （根 workspace：cargo -p agent-plugin）
-# flow 侧端到端（真实插件进程 + mock provider）
-cargo test -p backend-e2e --test agent_isolation --test agent_lifecycle \
-                         --test agent_provider --test agent_workdir
+cargo build -p flow-harness-node -p flow-node-runtime --bins --locked
+cargo test -p flow-harness-node -p flow-harness-protocol --locked
+cargo test -p flow-e2e --test agent_isolation --test agent_lifecycle \
+                        --test agent_provider --test agent_workdir --locked
 ```

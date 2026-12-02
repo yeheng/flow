@@ -1,5 +1,7 @@
 # 插件 Web UI 与 Flow 交互方案（Review 草案）
 
+> 历史设计记录。当前结构和命名见[自定义节点与 crate 架构](../../design/01-architecture.md#21-crate-与二进制)，部署见[运维手册](../../OPS.md#13-部署自定义节点)。
+
 状态：设计参考，日期：2026-11-14。
 
 实施更新：常驻服务、隔离 web-ui 消息桥、Flow 事件订阅、peer 白名单及节点绑定信号已落地，见 [当前实现与使用说明](../../features/resident-plugin-services.md)。实现复用既有持久信号和回执，没有新增通用 Interaction 状态实体。历史 UI bundle 留存和外置资源仍属于后续设计，以下提案不能整体视为已实现。

@@ -688,11 +688,11 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
     }).await.map_err(internal)?
 }
 
-/// run 详情附带的本 run 插件声明投影（动态类型 + harness/agent）。
+/// run 详情附带的本 run 自定义节点包声明投影（动态类型 + harness/agent）。
 ///
 /// 冻结在 ExecutionSnapshot（agent_plugin + plugins）；历史 run 的 UI
-/// 渲染自持来源，插件升级/卸载不影响。
-pub async fn run_plugin_projections(backend: &JournalBackend, run_id: &str) -> Value {
+/// 渲染自持来源，自定义节点包升级/卸载不影响。
+pub async fn run_custom_node_projections(backend: &JournalBackend, run_id: &str) -> Value {
     let Ok((_, Some(value))) = backend.store.get_execution(run_id).await else {
         return serde_json::json!([]);
     };

@@ -1,8 +1,8 @@
-//! 09 权限模型 G4 端到端：动态插件节点接入授权链路（manifest 声明 ⊆
+//! 09 权限模型 G4 端到端：动态自定义节点接入授权链路（manifest 声明 ⊆
 //! 授予 ∩ workflow ∩ node）、legacy 静态门兑现已确认决策 2（legacy 定义含
-//! 动态插件节点拒绝启动）、legacy-unrestricted 插件逐次人工确认。
+//! 动态自定义节点拒绝启动）、legacy-unrestricted 自定义节点包逐次人工确认。
 //!
-//! 契约来源：docs/design/09-permission-model.md §7（插件授予）与
+//! 契约来源：docs/design/09-permission-model.md §7（自定义节点包授予）与
 //! docs/plans/2026-11-09-permission-model-impl.md「已定决策 2」。
 
 use flow_test_support::{
@@ -12,7 +12,7 @@ use flow_test_support::{
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 
-/// 部署测试插件（python echo 参考实现）到独立 plugins 目录。
+/// 部署测试自定义节点包（python echo 参考实现）到独立 plugins 目录。
 /// `declared` = manifest 是否带 [permissions] 声明（secret demo-key required）。
 fn deploy_echo_plugin(declared: bool) -> (tempfile::TempDir, String) {
     let home = tempfile::tempdir().unwrap();
@@ -25,7 +25,7 @@ fn deploy_echo_plugin(declared: bool) -> (tempfile::TempDir, String) {
         .output()
         .expect("probe python3");
     let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
-    let script = flow_test_support::io::repo_root().join("examples/plugin-py/node_echo_plugin.py");
+    let script = flow_test_support::io::repo_root().join("examples/custom-node-py/echo_node.py");
     assert!(
         script.is_file(),
         "echo plugin missing: {}",
@@ -75,7 +75,7 @@ invoke = "node/invoke"
     (home, plugins_dir)
 }
 
-/// start → echo（动态插件节点）→ end。
+/// start → echo（动态自定义节点）→ end。
 fn echo_definition(workflow_permissions: Value) -> Value {
     json!({
         "semantics": 2,
@@ -95,7 +95,7 @@ fn workflow_permissions(approval: &str) -> Value {
     ]})
 }
 
-/// 发布受管 echo 工作流并预先授予插件（Declared manifest 的全部声明能力）。
+/// 发布受管 echo 工作流并预先授予自定义节点包（Declared manifest 的全部声明能力）。
 async fn publish_governed_echo(
     client: &flow_test_support::Conn,
     name: &str,
@@ -123,7 +123,7 @@ async fn publish_governed_echo(
     workflow_id
 }
 
-/// 决策 2：legacy 定义（无 permissions 块）含动态插件节点 → run.start 拒绝
+/// 决策 2：legacy 定义（无 permissions 块）含动态自定义节点 → run.start 拒绝
 /// （-32020），与内置副作用节点同等待遇。
 #[tokio::test]
 async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
@@ -140,7 +140,7 @@ async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
                 let mut definition = echo_definition(json!(null));
                 definition["permissions"].take();
                 let (workflow_id, _) =
-                    publish_legacy_workflow(&client, "legacy 动态插件", definition).await;
+                    publish_legacy_workflow(&client, "legacy 动态自定义节点包", definition).await;
                 let error = call_err(
                     &client,
                     "run.start",
@@ -150,7 +150,7 @@ async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
                 assert_eq!(
                     error.code(),
                     -32020,
-                    "决策 2：legacy 含动态插件节点必须拒绝：{error}"
+                    "决策 2：legacy 含动态自定义节点必须拒绝：{error}"
                 );
                 assert!(
                     error.message().contains("legacy"),
@@ -162,7 +162,7 @@ async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
     .await;
 }
 
-/// 未授予的 Declared 插件：受管定义 run.start 即拒（fail-fast，不进派发）。
+/// 未授予的 Declared 自定义节点包：受管定义 run.start 即拒（fail-fast，不进派发）。
 #[tokio::test]
 async fn ungranted_declared_plugin_rejects_at_start() {
     let (_keep, plugins_dir) = deploy_echo_plugin(true);
@@ -177,7 +177,7 @@ async fn ungranted_declared_plugin_rejects_at_start() {
                 let client = ctx.client().await;
                 let (workflow_id, _) = publish_legacy_workflow(
                     &client,
-                    "未授予插件",
+                    "未授予自定义节点包",
                     echo_definition(workflow_permissions("auto")),
                 )
                 .await;
@@ -225,7 +225,7 @@ async fn granted_plugin_need_covered_allows_and_records_decision() {
                     .iter()
                     .filter(|event| event["event"]["kind"] == json!("permission_decided"))
                     .collect();
-                assert_eq!(decided.len(), 1, "插件节点必须恰好一条裁决：{events:?}");
+                assert_eq!(decided.len(), 1, "自定义节点必须恰好一条裁决：{events:?}");
                 assert_eq!(
                     decided[0]["event"]["payload"]["record"]["decision"],
                     json!("allow")
@@ -240,7 +240,7 @@ async fn granted_plugin_need_covered_allows_and_records_decision() {
     .await;
 }
 
-/// workflow 层要求 Ask：挂起 → 收件箱出现插件需求（needs 字段）→ 批准 →
+/// workflow 层要求 Ask：挂起 → 收件箱出现自定义节点包需求（needs 字段）→ 批准 →
 /// 执行完成（run.approve 的重评估走 manifest 需求包含检查）。
 #[tokio::test]
 async fn plugin_need_ask_suspends_until_approved_then_executes() {
@@ -281,7 +281,7 @@ async fn plugin_need_ask_suspends_until_approved_then_executes() {
     .await;
 }
 
-/// legacy-unrestricted 插件（无 [permissions]）：管理员 legacy_confirm 授予后
+/// legacy-unrestricted 自定义节点包（无 [permissions]）：管理员 legacy_confirm 授予后
 /// 逐次人工确认（Ask → 批准 → 执行）。
 #[tokio::test]
 async fn unrestricted_plugin_asks_after_admin_confirm() {
@@ -315,7 +315,7 @@ async fn unrestricted_plugin_asks_after_admin_confirm() {
                     pending["matched"].as_array().is_some_and(|matched| matched
                         .iter()
                         .any(|m| m.as_str().unwrap_or("").contains("legacy-confirmed"))),
-                    "unrestricted 插件的询问必须标注 legacy-confirmed：{pending}"
+                    "unrestricted 自定义节点包的询问必须标注 legacy-confirmed：{pending}"
                 );
                 approve(
                     &client,
@@ -334,7 +334,7 @@ async fn unrestricted_plugin_asks_after_admin_confirm() {
     .await;
 }
 
-/// I35：授予后插件内容（二进制/manifest）变化 → 精确哈希授予失配，
+/// I35：授予后自定义节点包内容（二进制/manifest）变化 → 精确哈希授予失配，
 /// run.start 拒绝（换内容必须重新授予）。
 #[tokio::test]
 async fn plugin_content_change_after_grant_requires_regrant() {
@@ -351,7 +351,7 @@ async fn plugin_content_change_after_grant_requires_regrant() {
                 let client = ctx.client().await;
                 let workflow_id =
                     publish_governed_echo(&client, "regrant", workflow_permissions("auto")).await;
-                // 授予后换掉入口内容（同一插件，哈希变化）。
+                // 授予后换掉入口内容（同一自定义节点包，哈希变化）。
                 let entry = home
                     .join("plugins")
                     .join("echo-plugin")

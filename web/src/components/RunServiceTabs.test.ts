@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
-import RunPluginTabs from "./RunPluginTabs.vue";
+import RunServiceTabs from "./RunServiceTabs.vue";
 import { client } from "../rpc/client";
 vi.mock("../rpc/client", () => ({
   client: { call: vi.fn(), subscribe: vi.fn(async () => async () => {}) },
@@ -32,7 +32,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 it("renders only the bound run's plugin and switches back to the host view", async () => {
-  const w = mount(RunPluginTabs, { props: { runId: "run-a" } });
+  const w = mount(RunServiceTabs, { props: { runId: "run-a" } });
   await flushPromises();
   expect(w.text()).toContain("plugin-a");
   expect(w.text()).not.toContain("plugin-b");
@@ -45,7 +45,7 @@ it("renders only the bound run's plugin and switches back to the host view", asy
   w.unmount();
 });
 it("drops the previous frame when navigating to another run", async () => {
-  const w = mount(RunPluginTabs, { props: { runId: "run-a" } });
+  const w = mount(RunServiceTabs, { props: { runId: "run-a" } });
   await flushPromises();
   await w.findAll('[role="tab"]')[1]!.trigger("click");
   await w.setProps({ runId: "run-b" });

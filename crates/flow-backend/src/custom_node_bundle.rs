@@ -1,5 +1,5 @@
 //! Strict capture for managed installs. Legacy discovery deliberately uses looser rules.
-use flow_config::plugin_manifest::{parse, PluginManifest};
+use flow_config::custom_node_manifest::{parse, CustomNodeManifest};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -24,7 +24,7 @@ pub enum BundleError {
 pub(crate) type Result<T> = std::result::Result<T, BundleError>;
 
 pub struct SealedBundle {
-    pub manifest: PluginManifest,
+    pub manifest: CustomNodeManifest,
     pub content_hash: String,
     pub bundle_digest: String,
     pub entry_executable: bool,
@@ -37,9 +37,9 @@ pub(crate) fn normal_path(value: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-pub(crate) fn bounded_manifest(directory: &Path) -> Result<(Vec<u8>, PluginManifest)> {
+pub(crate) fn bounded_manifest(directory: &Path) -> Result<(Vec<u8>, CustomNodeManifest)> {
     let mut bytes = Vec::new();
-    fs::File::open(flow_config::plugin_manifest::manifest_path(directory))?
+    fs::File::open(flow_config::custom_node_manifest::manifest_path(directory))?
         .take(MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MANIFEST_LIMIT {
@@ -47,7 +47,7 @@ pub(crate) fn bounded_manifest(directory: &Path) -> Result<(Vec<u8>, PluginManif
     }
     let manifest =
         parse(std::str::from_utf8(&bytes).map_err(|e| BundleError::Invalid(e.to_string()))?)
-            .map_err(|_| BundleError::Invalid("invalid plugin manifest".into()))?;
+            .map_err(|_| BundleError::Invalid("invalid custom-node manifest".into()))?;
     Ok((bytes, manifest))
 }
 
@@ -64,7 +64,7 @@ pub fn capture(source: &Path, destination: &Path, root: &Path) -> Result<SealedB
     // An ancestor would recursively copy the staging directory into itself.
     if source.starts_with(&root) || root.starts_with(&source) {
         return Err(BundleError::Invalid(
-            "source and plugin root must not contain each other".into(),
+            "source and custom-node root must not contain each other".into(),
         ));
     }
     fs::create_dir(destination)?;
@@ -157,22 +157,22 @@ fn copy_tree(source: &Path, destination: &Path, budget: &mut Budget) -> Result<(
 
 pub fn inspect(directory: &Path) -> Result<SealedBundle> {
     let (bytes, manifest) = bounded_manifest(directory)?;
-    if manifest.plugin.id.len() > 64 || !normal_path(&manifest.plugin.entry) {
+    if manifest.package.id.len() > 64 || !normal_path(&manifest.package.entry) {
         return Err(BundleError::Invalid(
             "install requires id <= 64 bytes and a normal relative entry path".into(),
         ));
     }
-    let entry = directory.join(&manifest.plugin.entry);
+    let entry = directory.join(&manifest.package.entry);
     let metadata = fs::symlink_metadata(&entry)?;
     if !metadata.is_file() || !entry.canonicalize()?.starts_with(directory.canonicalize()?) {
         return Err(BundleError::Invalid(
             "entry must be a contained regular file".into(),
         ));
     }
-    if manifest.plugin.protocol >> 16 != flow_custom_node_sdk::PROTOCOL_VERSION >> 16 {
+    if manifest.package.protocol >> 16 != flow_custom_node_sdk::PROTOCOL_VERSION >> 16 {
         return Err(BundleError::Invalid("protocol major mismatch".into()));
     }
-    if manifest.plugin.node_types.iter().any(|name| {
+    if manifest.package.node_types.iter().any(|name| {
         flow_domain::NodeType::parse(name).is_some_and(|kind| {
             !matches!(
                 kind,

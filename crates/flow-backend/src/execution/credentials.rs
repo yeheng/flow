@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use crate::secrets::{get_secret, ENVIRONMENT_CREDENTIALS};
-use flow_config::plugin_manifest::Widget;
+use flow_config::custom_node_manifest::Widget;
 use flow_dispatcher::execution_protocol::message::PermitCredential;
 use flow_domain::journal_state::Run;
 use flow_dto::permission::OperationSpec;
@@ -69,7 +69,7 @@ pub(super) fn from_allowed_request(
     if !specs.is_empty() {
         return from_specs(specs);
     }
-    let Some(plugin) = crate::plugin_registry::discover_plugins()
+    let Some(plugin) = crate::custom_node_registry::discover_custom_nodes()
         .into_iter()
         .find(|plugin| {
             plugin

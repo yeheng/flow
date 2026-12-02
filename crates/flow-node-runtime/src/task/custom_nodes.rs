@@ -74,13 +74,13 @@ impl TaskRunner {
             .map_err(TaskError::Business)
     }
 
-    /// llm 插件会话错误 → TaskError：Setup（环境）按 Invalid——但授权已
+    /// llm 自定义节点包会话错误 → TaskError：Setup（环境）按 Invalid——但授权已
     /// 提交，许可已落 journal，环境失败同样意味着「副作用状态未知」，统一
     /// Uncertain 是保守正确的方向。
-    fn llm_session_error(error: crate::plugin_session::PluginSessionError) -> TaskError {
+    fn llm_session_error(error: crate::custom_node_session::CustomNodeSessionError) -> TaskError {
         match error {
-            crate::plugin_session::PluginSessionError::Setup(message)
-            | crate::plugin_session::PluginSessionError::Invoke(message) => {
+            crate::custom_node_session::CustomNodeSessionError::Setup(message)
+            | crate::custom_node_session::CustomNodeSessionError::Invoke(message) => {
                 TaskError::Uncertain(format!("llm plugin session failed: {message}"))
             }
         }
@@ -102,7 +102,7 @@ impl TaskRunner {
             Some(plugin) => plugin.clone(),
             None => {
                 return Err(TaskError::Business(
-                    "llm 插件未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）".into(),
+                    "llm 自定义节点包未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）".into(),
                 ))
             }
         };
@@ -115,10 +115,10 @@ impl TaskRunner {
             "timeout_ms": timeout_ms,
             "credential": credential,
         });
-        let mut session = crate::plugin_session::open(&plugin, true)
+        let mut session = crate::custom_node_session::open(&plugin, true)
             .await
             .map_err(Self::llm_session_error)?;
-        let outcome = crate::plugin_session::invoke(
+        let outcome = crate::custom_node_session::invoke(
             &mut session,
             &plugin.invoke_method,
             invoke_params,
@@ -145,7 +145,7 @@ impl TaskRunner {
             }
         }
         .ok_or_else(|| TaskError::Uncertain("llm plugin returned empty result".into()))?;
-        // 互验：body 长度 + 摘要（插件侧契约：二进制块先行、摘要后至）。
+        // 互验：body 长度 + 摘要（自定义节点包侧契约：二进制块先行、摘要后至）。
         let status = result["status"]
             .as_u64()
             .ok_or_else(|| TaskError::Uncertain("llm plugin result missing status".into()))?
@@ -170,7 +170,7 @@ impl TaskRunner {
         Ok((status, result["headers"].clone(), outcome.binary))
     }
 
-    /// 动态节点类型的通用插件派发：materialize 参数 → invoke（manifest 声明
+    /// 动态节点类型的通用自定义节点包派发：materialize 参数 → invoke（manifest 声明
     /// 的方法）→ `{output}` 响应 → 落账输出。
     ///
     /// 通用契约（manifest `methods.invoke`）：
@@ -190,7 +190,7 @@ impl TaskRunner {
             .clone()
             .filter(|_| !self.is_regression())
         {
-            logger.info("已有捕获的 operation outcome，不重复调用插件（恢复）");
+            logger.info("已有捕获的 operation outcome，不重复调用自定义节点包（恢复）");
             let outcome: StoredValue =
                 serde_json::from_value(outcome_value).map_err(TaskError::from)?;
             let output = match outcome {
@@ -208,7 +208,7 @@ impl TaskRunner {
             Some(plugin) => plugin.clone(),
             None => {
                 return Err(TaskError::Business(format!(
-                    "节点类型 {} 的插件未注册（manifest 缺失或已下架，见启动日志）",
+                    "节点类型 {} 的自定义节点包未注册（manifest 缺失或已下架，见启动日志）",
                     node.node_type
                 )))
             }
@@ -221,10 +221,10 @@ impl TaskRunner {
                 &mut budget,
             )
             .await?;
-        logger.info(format!("→ 插件 {}（{}）", plugin.plugin_id, node.node_type));
-        // G4：动态插件节点与内置副作用节点同一条授权路径（09 §5）：
+        logger.info(format!("→ 自定义节点包 {}（{}）", plugin.plugin_id, node.node_type));
+        // G4：动态自定义节点与内置副作用节点同一条授权路径（09 §5）：
         // manifest 需求由 master 裁决，Allow 前 zero 副作用；params 全文
-        // 进指纹（换参 = 新请求 = 重新批准）。请求携带插件内容身份（I35：
+        // 进指纹（换参 = 新请求 = 重新批准）。请求携带自定义节点包内容身份（I35：
         // master 核验执行器二进制与授予快照一致）。
         let request = json!({
             "kind": "plugin_invoke",
@@ -249,7 +249,7 @@ impl TaskRunner {
                     continue;
                 }
                 for field in &form.fields {
-                    if matches!(field.widget, flow_config::plugin_manifest::Widget::Secret) {
+                    if matches!(field.widget, flow_config::custom_node_manifest::Widget::Secret) {
                         if let Some(name) = params.get(&field.key).and_then(Value::as_str) {
                             if let Some(value) = flow_dispatcher::execution_protocol::credential_for(
                                 &credentials,
@@ -268,10 +268,10 @@ impl TaskRunner {
             .unwrap_or(60_000)
             .clamp(1, flow_engine::exec::HTTP_TIMEOUT_MAX_MS);
         let invoke_params = json!({"params": params});
-        let mut session = crate::plugin_session::open(&plugin, false)
+        let mut session = crate::custom_node_session::open(&plugin, false)
             .await
             .map_err(Self::llm_session_error)?;
-        let outcome = crate::plugin_session::invoke(
+        let outcome = crate::custom_node_session::invoke(
             &mut session,
             &plugin.invoke_method,
             invoke_params,
@@ -290,8 +290,8 @@ impl TaskRunner {
             None => outcome.result,
             // 按码分派：确定类闭集（-32024 环境缺失）→ Business 直接失败；
             // 其余 → Uncertain（授权已提交，副作用状态未知）。见
-            // `plugin_invoke_error`。
-            Some(error) => return Err(plugin_invoke_error(&plugin.plugin_id, &error)),
+            // `custom_node_invoke_error`。
+            Some(error) => return Err(custom_node_invoke_error(&plugin.plugin_id, &error)),
         }
         .ok_or_else(|| {
             TaskError::Uncertain(format!(
@@ -306,7 +306,7 @@ impl TaskRunner {
             ));
         }
         logger.info(format!(
-            "← 插件 {}（{}ms）",
+            "← 自定义节点包 {}（{}ms）",
             plugin.plugin_id,
             started.elapsed().as_millis()
         ));
@@ -523,25 +523,25 @@ impl TaskRunner {
         logger: &flow_engine::NodeLogger,
     ) -> Result<ResultOutcome, TaskError> {
         let started = std::time::Instant::now();
-        // agent 运行时住在独立插件进程里（agent-plugin 项目）：spawn →
+        // agent 运行时住在独立节点包进程里（agent-plugin 项目）：spawn →
         // 握手 → runTurn → 事件泵 → 摘要（见 `agent_plugin.rs`）。装配/
         // 环境类失败是确定性失败 → outcome B；回合类失败 → Uncertain。
-        // 回合的清理（会话资源回收）在插件侧完成后才回摘要。
+        // 回合的清理（会话资源回收）在自定义节点包侧完成后才回摘要。
         //
         // The caller bounds assembly, the turn, cleanup and outcome publication
         // with one deadline. Dropping this future is always followed by retiring
         // the entire executor session, including the plugin and tool process
-        // groups (插件与执行器同进程组).
+        // groups (自定义节点包与执行器同进程组).
         //
         // 进度投影只写入有界观测通道：不记录 prompt、模型正文或工具参数
-        // （隐私边界在插件侧投影时执行，详见 `agent_progress.rs`）。
-        // 节点类型路由：harness → 插件注册（内置默认或 manifest 发现，
-        // 见 plugin_registry）。注册缺失 = 环境问题，确定性失败。
+        // （隐私边界在自定义节点包侧投影时执行，详见 `agent_progress.rs`）。
+        // 节点类型路由：harness → 自定义节点包注册（内置默认或 manifest 发现，
+        // 见 custom_node_registry）。注册缺失 = 环境问题，确定性失败。
         let plugin = match self.plugins.resolve("harness") {
             Some(plugin) => plugin.clone(),
             None => {
                 let outcome = StoredValue::inline(json!({ "agent_error":
-                    "harness 插件未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）"
+                    "harness 自定义节点包未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）"
                 }))?;
                 return self
                     .commit_agent_failure(
@@ -595,10 +595,10 @@ impl TaskRunner {
                         .await
                     }) as futures::future::BoxFuture<'static, _>
                 },
-            ) as crate::agent_plugin::ReverseHandler
+            ) as crate::harness_agent::ReverseHandler
         });
-        let parsed = match crate::agent_plugin::run_agent_turn(
-            crate::agent_plugin::TurnRequest {
+        let parsed = match crate::harness_agent::run_agent_turn(
+            crate::harness_agent::TurnRequest {
                 plugin: &plugin,
                 config,
                 prompt,
@@ -613,7 +613,7 @@ impl TaskRunner {
         .await
         {
             Ok(parsed) => parsed,
-            Err(crate::agent_plugin::AgentPluginError::Assembly(message)) => {
+            Err(crate::harness_agent::HarnessAgentError::Assembly(message)) => {
                 // 装配/环境失败与原内联路径同语义：先落 outcome 留痕，
                 // 再以 Business 收口（重试无意义）。
                 let outcome = StoredValue::inline(json!({ "agent_error": message }))?;
@@ -625,7 +625,7 @@ impl TaskRunner {
                     )
                     .await;
             }
-            Err(crate::agent_plugin::AgentPluginError::Turn(message)) => {
+            Err(crate::harness_agent::HarnessAgentError::Turn(message)) => {
                 return Err(TaskError::Uncertain(format!(
                     "harness agent turn failed: {message}"
                 )));
@@ -759,7 +759,7 @@ fn postcard_probe(message: &Message) -> std::result::Result<Vec<u8>, String> {
 
 /// 反向工具裁决转发（G5）：`permission/request` → 执行协议
 /// ToolPermissionRequest → master 裁决 → ToolPermissionDecision → JSON-RPC
-/// 响应回插件。链路断/取消一律 fail closed（拒绝该次工具调用），
+/// 响应回自定义节点包。链路断/取消一律 fail closed（拒绝该次工具调用），
 /// 不回退到本地放行；裁决时限归 master（approval TTL），执行器不设
 /// 第二只钟。
 async fn forward_permission_request(
@@ -852,23 +852,23 @@ async fn forward_permission_request(
     })
 }
 
-/// 通用插件节点的**确定类**应用错误码闭集：命中 = 插件在产生任何副作用
+/// 通用自定义节点的**确定类**应用错误码闭集：命中 = 自定义节点包在产生任何副作用
 /// 之前就失败了，按 `TaskError::Business` 直接失败（NodeFailed），
 /// 不进 uncertain 等人工裁决。
 ///
-/// 闭集纪律：新增码 = 宿主版本变更，不问插件、不自动放行。当前只有
-/// `-32024`（插件未能启动执行环境：解释器 / runtime 依赖缺失）。
-/// 与 playwright 插件 `ENVIRONMENT_ERROR` 同值，两侧各自声明；
+/// 闭集纪律：新增码 = 宿主版本变更，不问自定义节点包、不自动放行。当前只有
+/// `-32024`（自定义节点包未能启动执行环境：解释器 / runtime 依赖缺失）。
+/// 与 playwright 自定义节点包 `ENVIRONMENT_ERROR` 同值，两侧各自声明；
 /// `definite_plugin_error_codes_are_pinned` 钉住。
 const DEFINITE_PLUGIN_ERROR: i64 = -32024;
 
-/// 插件 invoke 的错误响应 → `TaskError`。
+/// 自定义节点包 invoke 的错误响应 → `TaskError`。
 ///
 /// 默认 Uncertain：授权已提交（许可在 journal 里），拿不到可验证
 /// Outcome 就意味着副作用状态未知——这是保守正确的缺省。只有闭集内
 /// 的码可以降级为 Business：它们承诺「副作用不可能已发生」。
-/// message 原样透传（插件侧的错误详情是排障的唯一线索）。
-fn plugin_invoke_error(
+/// message 原样透传（自定义节点包侧的错误详情是排障的唯一线索）。
+fn custom_node_invoke_error(
     plugin_id: &str,
     error: &flow_custom_node_sdk::protocol::jsonrpc::Error,
 ) -> TaskError {
@@ -902,7 +902,7 @@ mod plugin_invoke_error_tests {
     /// 确定类闭集钉子：-32024 → Business（直接失败，不挂起裁决）。
     #[test]
     fn environment_error_is_definite() {
-        let error = plugin_invoke_error("playwright", &app_error(-32024));
+        let error = custom_node_invoke_error("playwright", &app_error(-32024));
         assert_eq!(kind(&error), "business");
         let TaskError::Business(message) = error else {
             unreachable!()
@@ -910,7 +910,7 @@ mod plugin_invoke_error_tests {
         assert!(message.starts_with("plugin playwright invoke failed: "));
         assert!(
             message.contains("detail"),
-            "插件错误详情必须透传：{message}"
+            "自定义节点包错误详情必须透传：{message}"
         );
     }
 
@@ -920,7 +920,7 @@ mod plugin_invoke_error_tests {
     #[test]
     fn everything_else_stays_uncertain() {
         for code in [-32020i64, -32021, -32022, -32023, -32025, -32099, -32001] {
-            let error = plugin_invoke_error("p", &app_error(code));
+            let error = custom_node_invoke_error("p", &app_error(code));
             assert_eq!(
                 kind(&error),
                 "uncertain",
@@ -929,7 +929,7 @@ mod plugin_invoke_error_tests {
         }
     }
 
-    /// 协议层错误（非应用码：方法不存在、内部错误、参数非法）不是插件的
+    /// 协议层错误（非应用码：方法不存在、内部错误、参数非法）不是自定义节点包的
     /// 业务声明，即使数值碰巧等于 -32024 也不能被当成确定类。
     #[test]
     fn non_application_codes_are_never_definite() {
@@ -938,20 +938,20 @@ mod plugin_invoke_error_tests {
             ErrorCode::InvalidParams,
             ErrorCode::InternalError,
         ] {
-            let error = plugin_invoke_error("p", &Error::new(code, "x"));
+            let error = custom_node_invoke_error("p", &Error::new(code, "x"));
             assert_eq!(kind(&error), "uncertain", "{code:?} 必须是 Uncertain");
         }
     }
 
-    /// 跨进程契约钉子：宿主的确定类码必须与 playwright 插件声明的
-    /// `ENVIRONMENT_ERROR` 同值（插件 lib.rs 是另一侧的唯一来源）。
+    /// 跨进程契约钉子：宿主的确定类码必须与 playwright 自定义节点包声明的
+    /// `ENVIRONMENT_ERROR` 同值（自定义节点包 lib.rs 是另一侧的唯一来源）。
     #[test]
     fn definite_plugin_error_codes_are_pinned() {
         let plugin_lib = include_str!("../../../../custom-nodes/playwright/node/src/lib.rs");
         let declared = plugin_lib
             .lines()
             .find(|line| line.starts_with("pub const ENVIRONMENT_ERROR: i64 ="))
-            .expect("playwright 插件必须声明 ENVIRONMENT_ERROR");
+            .expect("playwright 自定义节点包必须声明 ENVIRONMENT_ERROR");
         let value: i64 = declared
             .rsplit('=')
             .next()
@@ -962,7 +962,7 @@ mod plugin_invoke_error_tests {
             .expect("ENVIRONMENT_ERROR 必须是整数字面量");
         assert_eq!(
             DEFINITE_PLUGIN_ERROR, value,
-            "宿主确定类码与插件 ENVIRONMENT_ERROR 分叉"
+            "宿主确定类码与自定义节点包 ENVIRONMENT_ERROR 分叉"
         );
     }
 }

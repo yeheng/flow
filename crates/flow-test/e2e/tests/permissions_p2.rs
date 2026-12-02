@@ -117,7 +117,7 @@ expires_at = "2000-01-01T00:00:00Z"
                 .await;
                 assert_eq!(error.code(), -32020, "{error}");
                 assert!(error.message().contains("approve"), "{}", error.message());
-                // 授予插件：拒绝（admin only）。
+                // 授予自定义节点包：拒绝（admin only）。
                 let error = call_err(
                     &approver,
                     "permissions.grant",

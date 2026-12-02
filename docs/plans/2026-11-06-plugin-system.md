@@ -1,5 +1,7 @@
 # 插件系统设计 v2：plugin runtime（executor 的身份反转）
 
+> 历史设计记录。当前结构和命名见[自定义节点与 crate 架构](../design/01-architecture.md#21-crate-与二进制)，部署见[运维手册](../OPS.md#13-部署自定义节点)。
+
 > 状态：设计稿 v2（修订 v1 的宿主模型错误）。v1 把 executor 当固定宿主、
 > 另发明了 server 宿主；正确模型是**宿主唯一**：executor 不是「顺便托管
 > 插件的执行器」，它**就是 plugin runtime**——它的遗留物（task.rs 里

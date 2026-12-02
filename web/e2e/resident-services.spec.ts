@@ -16,27 +16,27 @@ test.beforeAll(() => {
   const dir = fixtureRoot;
   const REPO_ROOT = path.resolve(process.cwd(), "..");
   for (const id of ["resident-echo", "resident-target"]) {
-    const pluginDir = path.join(dir, "plugins", id);
+    const pluginDir = path.join(dir, "custom-nodes", id);
     cpSync(path.join(REPO_ROOT, "examples/resident-echo"), pluginDir, { recursive: true });
     mkdirSync(path.join(pluginDir, "bin"), { recursive: true });
     cpSync(
       path.join(REPO_ROOT, "target/debug/examples/resident_echo"),
       path.join(pluginDir, "bin/resident_echo"),
     );
-    const manifest = readFileSync(path.join(pluginDir, "plugin.toml"), "utf8")
+    const manifest = readFileSync(path.join(pluginDir, "custom-node.toml"), "utf8")
       .replace('id = "resident-echo"', `id = "${id}"`)
       .replace(
         'methods = ["echo"]',
         'methods = ["echo", "relay", "host"]\npeers = ["resident-target"]',
       );
-    writeFileSync(path.join(pluginDir, "plugin.toml"), manifest);
+    writeFileSync(path.join(pluginDir, "custom-node.toml"), manifest);
   }
 });
 test.afterAll(() => {
   for (const id of ["resident-echo", "resident-target"])
-    rmSync(path.join(fixtureRoot, "plugins", id), { recursive: true, force: true });
+    rmSync(path.join(fixtureRoot, "custom-nodes", id), { recursive: true, force: true });
 });
-test("常驻插件：隔离页面双向通信、插件间路由及关闭后回收", async ({ page, request }) => {
+test("常驻服务：隔离页面双向通信、服务间路由及关闭后回收", async ({ page, request }) => {
   const target = await rpc<{ instance: string }>("services.start", {
     plugin_id: "resident-target",
   });
@@ -95,7 +95,7 @@ test("常驻插件：隔离页面双向通信、插件间路由及关闭后回�
       }),
     ).rejects.toThrow("forbidden");
     await page.goto("/settings");
-    await page.getByRole("tab", { name: "插件与服务", exact: true }).click();
+    await page.getByRole("tab", { name: "自定义节点与服务", exact: true }).click();
     const panel = page.locator(".resident-services");
     await panel
       .getByRole("listitem")
@@ -103,7 +103,7 @@ test("常驻插件：隔离页面双向通信、插件间路由及关闭后回�
       .getByRole("button", { name: "打开界面" })
       .click();
     const frame = panel.frameLocator("iframe");
-    await expect(frame.getByText("已连接常驻插件")).toBeVisible();
+    await expect(frame.getByText("已连接常驻服务")).toBeVisible();
     await frame.getByRole("textbox", { name: "消息" }).fill("real-process-message");
     await frame.getByRole("button", { name: "发送" }).click();
     await expect(frame.locator("pre")).toContainText('"result":{"text":"real-process-message"}');
@@ -139,7 +139,7 @@ test("常驻插件：隔离页面双向通信、插件间路由及关闭后回�
   }
 });
 
-test("绑定节点：插件读取持久事件并幂等投递回答", async ({ page }) => {
+test("绑定节点：服务读取持久事件并幂等投递回答", async ({ page }) => {
   const wf = await rpc<{ workflow_id: string }>("workflow.import", {
     name: `resident-binding-${Date.now()}`,
     publish: true,
@@ -183,8 +183,8 @@ test("绑定节点：插件读取持久事件并幂等投递回答", async ({ pa
   try {
     await page.goto(`/runs/${run_id}`);
     await page.getByRole("tab", { name: "resident-echo · q", exact: true }).click();
-    const pluginFrame = page.frameLocator(".plugin-tabs iframe");
-    await expect(pluginFrame.getByText("已连接常驻插件")).toBeVisible();
+    const pluginFrame = page.frameLocator(".service-tabs iframe");
+    await expect(pluginFrame.getByText("已连接常驻服务")).toBeVisible();
     await pluginFrame.getByRole("textbox", { name: "消息" }).fill("run-tab-message");
     await pluginFrame.getByRole("button", { name: "发送" }).click();
     await expect(pluginFrame.locator("pre")).toContainText('"result":{"text":"run-tab-message"}');

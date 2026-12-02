@@ -30,7 +30,7 @@
 | # | 抉择 | 目的（不这样做的代价） |
 | --- | --- | --- |
 | **C1** | **SQLite 是唯一业务权威，事实与当前状态同事务提交** | 减少应用自行维护的分段、索引追赶、快照与恢复协议；外部副作用仍由授权、未决状态和人工裁决约束。数据库事务不等于外部操作恰好一次。 |
-| **C2** | **节点执行语义只存在于 `flow-executor` 子进程；master 只做裁决与调度** | 工作流定义事实上是可执行代码（任意 JS + 任意出站 HTTP）。若在主进程内执行，一个失控脚本就能拖垮权威写者、让整个 journal 不可用。进程隔离把「用户代码」与「权威状态」分成两个故障域。进程内执行路径已全平台删除（`ExecutionMode` 只剩 `Ipc`）。 |
+| **C2** | **节点由 `flow-executor` 执行，自定义节点包可提供独立执行进程** | 工作流定义事实上是可执行代码（任意 JS + 任意出站 HTTP）。若在主进程内执行，一个失控脚本就能拖垮权威写者、让整个 journal 不可用。进程隔离把「用户代码」与「权威状态」分成两个故障域。Master 负责裁决与调度。 |
 | **C3** | **外部副作用发生前，意图必须先落盘**（`OperationIntent` + `OperationAuthorized` 同一事务） | 崩溃窗口的本质困难是「请求发出去了吗？」。只有把「我要发这个请求」变成 journal 事实，恢复期才能区分「从未发出」（可安全重试）与「已授权、结果未知」（必须人工裁决）。没有这个事实，任何自动重试都是赌博。 |
 | **C4** | **未知外部结果默认等人工裁决；显式 repeatable 节点可获持久重试授权** | 自动重试会把「至少一次」悄悄变成「可能多次」，而重复扣款/重复发信比失败更难收拾。系统选择**响亮地停下来**（run 进 `awaiting_resume`）而不是安静地猜。人工 `run.adjudicate` 是默认授权路径；`effect_policy=repeatable` 还须提交 `OperationRetryAuthorized` 并受尝试次数限制，见 [执行合同](EXECUTION.md)。 |
 | **C5** | **单写者 + 数据目录排他 flock；计算容量可横向扩展，权威与提交点只有一份** | 分布式共识（Raft/多主复制）的工程与运维成本极高，而当前产品面的需求是「单机并发 + 计算扩容」。flock 让「双写者」在操作系统层不可能；`flow-agent` 只扩算力，**不提供 master 高可用**——这一点在代码与文档里都明确，不宣称 HA。 |
@@ -73,7 +73,8 @@
 
 | 想改的东西 | 该读代码 | 背景章节 |
 | --- | --- | --- |
-| 加一种节点类型 | `flow-domain/src/model.rs` 的 `NODE_TYPE_TABLE` + `descriptor`、`flow-rpc/src/node_types.rs` 的展示信息与 `flow-node-runtime/src/task.rs` 的执行分支 | [05](design/05-definitions-and-semantics.md) |
+| 加一种内置节点类型 | `flow-domain/src/model.rs` 的 `NODE_TYPE_TABLE` + `descriptor`、`flow-rpc/src/node_types.rs` 的展示信息与 `flow-node-runtime/src/task.rs` 的执行分支 | [05](design/05-definitions-and-semantics.md) |
+| 新增自定义节点包 | `custom-nodes/`、`flow-custom-node-sdk`、`flow-custom-node-catalog` | [crate 与依赖设计](design/01-architecture.md#21-crate-与二进制) · [部署](OPS.md#13-部署自定义节点) |
 | 改 run 状态语义 | `flow-domain/src/journal_state.rs` 的 `State::apply` | [02](design/02-data-model.md) |
 | 改调度/汇合规则 | `flow-backend/src/journal_driver.rs` 的 `incoming_gate` + `advance_run` | [03](design/03-single-node-execution.md) |
 | 改写盘行为/组提交 | `flow-journal/src/writer.rs` | [02](design/02-data-model.md) |

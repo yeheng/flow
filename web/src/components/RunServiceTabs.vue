@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted, watch, computed } from "vue";
 import { client } from "../rpc/client";
 import type { ResidentService } from "../types";
-import PluginServiceFrame from "./PluginServiceFrame.vue";
+import ResidentServiceFrame from "./ResidentServiceFrame.vue";
 const props = defineProps<{ runId: string }>();
 const emit = defineEmits<{ active: [value: boolean] }>();
 const services = ref<ResidentService[]>([]),
@@ -52,7 +52,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <section v-if="services.length" class="plugin-tabs" :class="{ expanded: !!current }">
+  <section v-if="services.length" class="service-tabs" :class="{ expanded: !!current }">
     <div role="tablist" aria-label="运行视图">
       <button
         role="tab"
@@ -78,7 +78,7 @@ onUnmounted(() => {
       </button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
-    <PluginServiceFrame
+    <ResidentServiceFrame
       v-if="current"
       :key="current.instance"
       :service="current"
@@ -91,7 +91,7 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
-.plugin-tabs {
+.service-tabs {
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
 }

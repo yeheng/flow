@@ -1,6 +1,6 @@
 //! 需求集合派生：从冻结的节点定义 + 操作请求 JSON 推导 [`OperationSpec`]。
 //!
-//! master 从**认证连接**推导请求，不信任插件自报的身份、hash 或风险级别
+//! master 从**认证连接**推导请求，不信任自定义节点包自报的身份、hash 或风险级别
 //! （§3.3）。派生输入只有两样：节点类型（来自冻结定义）与请求字节（已过
 //! 指纹校验）。模板已在此前物化——动作中的动态目标在运行时求值后重新
 //! 匹配（§3.5）。
@@ -45,12 +45,12 @@ pub fn normalize_provider(url: &str) -> String {
 /// 按节点类型派生一次外部操作的需求集合。
 ///
 /// # Errors
-/// 载荷形状非法（可执行文件非绝对路径、动态插件节点等）返回错误文本，
+/// 载荷形状非法（可执行文件非绝对路径、动态自定义节点等）返回错误文本，
 /// G3 按 Deny 处理——不能执行的载荷不该进入审批。
 pub fn derive_specs(node: &Node, request: &Value) -> Result<Vec<OperationSpec>, String> {
     let kind = node
         .kind()
-        .ok_or_else(|| "动态插件节点尚未接入权限模型（P1 之前执行被拒绝）".to_string())?;
+        .ok_or_else(|| "动态自定义节点尚未接入权限模型（P1 之前执行被拒绝）".to_string())?;
     match kind {
         NodeType::HttpCall => http_specs(request),
         NodeType::Email => {

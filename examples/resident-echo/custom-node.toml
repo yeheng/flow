@@ -1,4 +1,4 @@
-[plugin]
+[custom_node]
 id = "resident-echo"
 version = "0.1.0"
 entry = "bin/resident_echo"

@@ -1,4 +1,4 @@
-//! 主进程的权限适配层：请求派生、策略冻结、插件清单与身份校验。
+//! 主进程的权限适配层：请求派生、策略冻结、自定义节点清单与身份校验。
 //! 裁决由 `flow-policy` 计算，事实提交由 Journal 的命令与派发入口负责。
 
 pub mod derive;
@@ -6,7 +6,7 @@ pub mod derive;
 use std::collections::{BTreeMap, BTreeSet};
 
 use derive::normalize_provider;
-use flow_domain::journal_state::{AgentPluginSnapshot, PluginBinding, Run};
+use flow_domain::journal_state::{AgentPluginSnapshot, CustomNodeBinding, Run};
 use flow_dto::permission::{Approval, Capability, ExecutionMode, FrozenPolicy, NodePermissions};
 pub use flow_policy::{check, check_plugin_needs, CheckInput, Evaluation, PluginNeedsInput};
 
@@ -18,7 +18,7 @@ pub use flow_policy::{check, check_plugin_needs, CheckInput, Evaluation, PluginN
 ///
 /// legacy 定义（无权限块）冻结为 `legacy=true` 的空能力集：不自动生成全
 /// 能力；静态门另在启动时拒绝含副作用节点的 legacy 定义。`plugin_ceilings`
-/// 是该定义引用的插件授予层（无授予记录的插件不出现在层里 → G3 拒绝）。
+/// 是该定义引用的自定义节点包授予层（无授予记录的自定义节点包不出现在层里 → G3 拒绝）。
 pub fn freeze_root(
     definition: &flow_domain::Definition,
     plugin_ceilings: Vec<flow_dto::permission::PluginCeiling>,
@@ -104,22 +104,22 @@ fn freeze(
     FrozenPolicy::sealed(mode, legacy, workflow, nodes, ceilings, plugin_ceilings)
 }
 
-pub(crate) struct FrozenPlugins {
-    pub bindings: BTreeMap<String, PluginBinding>,
+pub(crate) struct FrozenCustomNodes {
+    pub bindings: BTreeMap<String, CustomNodeBinding>,
     pub ceilings: Vec<flow_dto::permission::PluginCeiling>,
     pub projections: Vec<AgentPluginSnapshot>,
     pub draining: BTreeSet<String>,
 }
 
 /// Resolve runtime identity and grants from one discovery result for the run closure.
-pub(crate) async fn freeze_plugins(
+pub(crate) async fn freeze_custom_nodes(
     backend: &crate::journal::JournalBackend,
     types: BTreeSet<String>,
     agent_plugin_id: Option<&str>,
-) -> Result<FrozenPlugins, crate::journal::JournalError> {
+) -> Result<FrozenCustomNodes, crate::journal::JournalError> {
     use flow_dto::permission::{Action, Capability, PluginCeiling, ResourcePattern};
     if types.is_empty() {
-        return Ok(FrozenPlugins {
+        return Ok(FrozenCustomNodes {
             bindings: BTreeMap::new(),
             ceilings: Vec::new(),
             projections: Vec::new(),
@@ -127,9 +127,9 @@ pub(crate) async fn freeze_plugins(
         });
     }
     let agent_plugin_id = agent_plugin_id.map(str::to_owned);
-    let defaults = backend.plugin_defaults();
+    let defaults = backend.custom_node_defaults();
     let (bindings, identities, projections, draining) = tokio::task::spawn_blocking(move || {
-        let snapshot = crate::plugin_registry::installed_snapshot_with_defaults(&defaults);
+        let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
         let plugins: Vec<_> = snapshot
             .rows
             .into_iter()
@@ -141,15 +141,15 @@ pub(crate) async fn freeze_plugins(
         for node_type in types {
             let installed = plugins
                 .iter()
-                .find(|plugin| plugin.manifest.plugin.node_types.contains(&node_type));
+                .find(|plugin| plugin.manifest.package.node_types.contains(&node_type));
             let id = match flow_domain::NodeType::parse(&node_type) {
                 Some(flow_domain::NodeType::Llm) => Some("llm"),
                 Some(flow_domain::NodeType::Harness) => agent_plugin_id.as_deref(),
-                _ => installed.map(|plugin| plugin.manifest.plugin.id.as_str()),
+                _ => installed.map(|plugin| plugin.manifest.package.id.as_str()),
             };
             let Some(id) = id else { continue };
             let Some(identity) =
-                crate::plugin_registry::bundled_or_discovered_with_plugins(id, &plugins)
+                crate::custom_node_registry::bundled_or_discovered_with_plugins(id, &plugins)
             else {
                 continue;
             };
@@ -160,13 +160,13 @@ pub(crate) async fn freeze_plugins(
                 .filter(|entry| entry.required)
                 .map(|entry| entry.capability.clone())
                 .collect();
-            if let Some(plugin) = installed.filter(|plugin| plugin.manifest.plugin.id == id) {
+            if let Some(plugin) = installed.filter(|plugin| plugin.manifest.package.id == id) {
                 if flow_domain::NodeType::parse(&node_type).is_none() {
                     projections
                         .entry(id.to_owned())
                         .or_insert_with(|| AgentPluginSnapshot {
                             id: id.to_owned(),
-                            version: plugin.manifest.plugin.version.clone(),
+                            version: plugin.manifest.package.version.clone(),
                             ui: serde_json::to_value(plugin.manifest.ui_projection()).ok(),
                             permissions: plugin.manifest.permissions_projection(),
                             content_hash: Some(identity.content_hash.clone()),
@@ -175,7 +175,7 @@ pub(crate) async fn freeze_plugins(
             }
             bindings.insert(
                 node_type,
-                PluginBinding {
+                CustomNodeBinding {
                     plugin_id: id.to_owned(),
                     content_hash: identity.content_hash.clone(),
                     required,
@@ -185,14 +185,14 @@ pub(crate) async fn freeze_plugins(
             identities.insert(id.to_owned(), identity);
         }
         let mut draining = BTreeSet::new();
-        if let Some(root) = flow_config::plugin_fs::plugins_root() {
+        if let Some(root) = flow_config::custom_node_fs::custom_nodes_root() {
             for id in identities.keys() {
-                if crate::plugin_operation::is_draining(&root, id)? {
+                if crate::custom_node_operation::is_draining(&root, id)? {
                     draining.insert(id.clone());
                 }
             }
         }
-        Ok::<_, crate::plugin_operation::OperationError>((
+        Ok::<_, crate::custom_node_operation::OperationError>((
             bindings,
             identities,
             projections.into_values().collect(),
@@ -217,7 +217,7 @@ pub(crate) async fn freeze_plugins(
                             &identity.content_hash,
                         ))
                         .cloned()
-                        // 测试兜底：进程内测试没有启动期授予时，内置插件按其
+                        // 测试兜底：进程内测试没有启动期授予时，内置自定义节点包按其
                         // 声明能力给一个瞬态上限（不落 journal；生产路径恒有
                         // 启动期自动授予，走不到这里）。
                         .or_else(|| {
@@ -265,7 +265,7 @@ pub(crate) async fn freeze_plugins(
                 .collect::<Vec<_>>()
         })
         .await;
-    Ok(FrozenPlugins {
+    Ok(FrozenCustomNodes {
         bindings,
         ceilings: state_ceilings,
         projections,
@@ -273,7 +273,7 @@ pub(crate) async fn freeze_plugins(
     })
 }
 
-/// 节点操作对应的插件身份（G3/G5 评估输入；与 freeze 的解析同源）。
+/// 节点操作对应的自定义节点包身份（G3/G5 评估输入；与 freeze 的解析同源）。
 pub fn plugin_id_for_node(node: &flow_domain::Node, run: &Run) -> Option<String> {
     let node_type = node.plugin_type()?;
     if let Some(bindings) = &run.plugin_bindings {
@@ -289,11 +289,11 @@ pub fn plugin_id_for_node(node: &flow_domain::Node, run: &Run) -> Option<String>
             .agent_plugin
             .as_ref()
             .map(|plugin| plugin.id.clone()),
-        _ => crate::plugin_registry::bundled_or_discovered_by_type(node_type),
+        _ => crate::custom_node_registry::bundled_or_discovered_by_type(node_type),
     }
 }
 
-pub fn plugin_needs_for_type(
+pub fn custom_node_needs_for_type(
     run: &Run,
     node_type: &str,
 ) -> Option<(String, Vec<Capability>, bool)> {
@@ -305,8 +305,8 @@ pub fn plugin_needs_for_type(
             binding.unrestricted,
         ));
     }
-    let plugin_id = crate::plugin_registry::bundled_or_discovered_by_type(node_type)?;
-    let identity = crate::plugin_registry::bundled_or_discovered(&plugin_id)?;
+    let plugin_id = crate::custom_node_registry::bundled_or_discovered_by_type(node_type)?;
+    let identity = crate::custom_node_registry::bundled_or_discovered(&plugin_id)?;
     let needs = identity
         .capabilities
         .as_ref()
@@ -321,9 +321,9 @@ pub fn plugin_needs_for_type(
     Some((plugin_id, needs, identity.legacy))
 }
 
-/// G4/I35：执行器上报的插件身份（id + 内容哈希）必须与 master 侧一致且
+/// G4/I35：执行器上报的自定义节点包身份（id + 内容哈希）必须与 master 侧一致且
 /// 与冻结授予同哈希——远程执行器二进制与授予快照脱钩时拒绝执行。
-pub fn verify_plugin_identity(
+pub fn verify_custom_node_identity(
     expected_id: &str,
     expected_hash: &str,
     reported: &serde_json::Value,
@@ -332,12 +332,12 @@ pub fn verify_plugin_identity(
     let hash = reported["content_hash"].as_str().unwrap_or_default();
     if id != expected_id {
         return Err(format!(
-            "插件身份不符：执行器上报 {id:?}，策略冻结 {expected_id:?}"
+            "自定义节点包身份不符：执行器上报 {id:?}，策略冻结 {expected_id:?}"
         ));
     }
     if !expected_hash.is_empty() && hash != expected_hash {
         return Err(format!(
-            "插件 {expected_id} 内容哈希与授予时不符（执行器 {}，授予 {}）：需重新授予后才能执行（I35）",
+            "自定义节点包 {expected_id} 内容哈希与授予时不符（执行器 {}，授予 {}）：需重新授予后才能执行（I35）",
             &hash[..8.min(hash.len())],
             &expected_hash[..8.min(expected_hash.len())],
         ));
@@ -483,15 +483,15 @@ pub fn auto_govern_for_tests(
                 }
             }
             _ => {
-                // G4：动态插件节点同样受管。Declared manifest 的 required 能力
+                // G4：动态自定义节点同样受管。Declared manifest 的 required 能力
                 // 合成进 workflow 层（manifest 专用变体 Any/ExecProgram 无法
                 // 在 workflow 层表达，跳过——这类用例需显式权限）；Legacy
                 // manifest 需求不可枚举，不注入（派发层的测试钩子免裁）。
                 if let Some(plugin_id) =
-                    crate::plugin_registry::bundled_or_discovered_by_type(&node.node_type)
+                    crate::custom_node_registry::bundled_or_discovered_by_type(&node.node_type)
                 {
                     if let Some(identity) =
-                        crate::plugin_registry::bundled_or_discovered(&plugin_id)
+                        crate::custom_node_registry::bundled_or_discovered(&plugin_id)
                     {
                         if let Some(capabilities) = identity.capabilities.as_ref() {
                             for entry in capabilities.iter().filter(|entry| entry.required) {
@@ -511,8 +511,8 @@ pub fn auto_govern_for_tests(
         mode: ExecutionMode::Execute,
         allow,
     });
-    // 动态（插件声明）类型参与校验：echo 节点不是未知类型。
-    let dynamic = crate::plugin_registry::dynamic_node_types();
+    // 动态（自定义节点包声明）类型参与校验：echo 节点不是未知类型。
+    let dynamic = crate::custom_node_registry::dynamic_node_types();
     flow_domain::journal_state::validate_definition_with_dynamic(
         &serde_json::to_value(&data).expect("definition serializable"),
         &dynamic,
@@ -550,15 +550,15 @@ pub fn definition_permissions_digest(definition: &flow_domain::Definition) -> Op
 }
 
 /// 启动静态门（G2 前置）：legacy 定义含副作用节点（内置副作用或动态
-/// 插件节点，方案已确认决策 2）→ 拒绝启动并提示迁移；受管定义里的动态
-/// 插件节点要求插件已部署且已授予（G4，逐次裁决在派发层）。
+/// 自定义节点，方案已确认决策 2）→ 拒绝启动并提示迁移；受管定义里的动态
+/// 自定义节点要求自定义节点包已部署且已授予（G4，逐次裁决在派发层）。
 ///
 /// # Errors
 /// 返回面向用户的拒绝原因（RPC `-32020`）。
 pub fn start_gate(
     definition: &flow_domain::Definition,
     plugin_ceilings: &[flow_dto::permission::PluginCeiling],
-    bindings: Option<&BTreeMap<String, PluginBinding>>,
+    bindings: Option<&BTreeMap<String, CustomNodeBinding>>,
 ) -> Result<(), String> {
     if definition
         .permissions
@@ -578,13 +578,13 @@ pub fn start_gate(
                 return Ok(());
             }
             Err(format!(
-                "工作流未声明权限块（legacy），含副作用节点 {}（含动态插件节点）：需由管理员迁移（添加 \
+                "工作流未声明权限块（legacy），含副作用节点 {}（含动态自定义节点）：需由管理员迁移（添加 \
                  permissions 并显式授予能力）后才能启动新 run",
                 side_effects.join(", ")
             ))
         }
         Some(_permissions) => {
-            // G4：动态插件节点走授予链路（manifest 声明 ⊆ 授予 ∩ workflow \
+            // G4：动态自定义节点走授予链路（manifest 声明 ⊆ 授予 ∩ workflow \
             // ∩ node，派发时逐次裁决）；启动门只把未部署/未授予的挑出来，
             // fail-fast（-32020 列出节点）。
             let mut missing: Vec<String> = Vec::new();
@@ -593,11 +593,11 @@ pub fn start_gate(
                     Some(bindings) => bindings
                         .get(&node.node_type)
                         .map(|binding| binding.plugin_id.clone()),
-                    None => crate::plugin_registry::bundled_or_discovered_by_type(&node.node_type),
+                    None => crate::custom_node_registry::bundled_or_discovered_by_type(&node.node_type),
                 };
                 match plugin_id {
                     None => missing.push(format!(
-                        "节点 {} 的插件类型 {} 未部署（manifest 缺失或已下架）",
+                        "节点 {} 的自定义节点包类型 {} 未部署（manifest 缺失或已下架）",
                         node.id, node.node_type
                     )),
                     Some(plugin_id) => {
@@ -606,7 +606,7 @@ pub fn start_gate(
                             .any(|ceiling| ceiling.plugin_id == plugin_id)
                         {
                             missing.push(format!(
-                                "节点 {} 依赖的插件 {plugin_id} 未授予（permissions.grant 后才能运行）",
+                                "节点 {} 依赖的自定义节点包 {plugin_id} 未授予（permissions.grant 后才能运行）",
                                 node.id
                             ));
                         }
@@ -665,16 +665,16 @@ mod tests {
     #[test]
     fn plugin_identity_verification_binds_content_hash() {
         let reported = json!({"id": "demo", "content_hash": "a".repeat(64)});
-        assert!(verify_plugin_identity("demo", &"a".repeat(64), &reported).is_ok());
+        assert!(verify_custom_node_identity("demo", &"a".repeat(64), &reported).is_ok());
         // 哈希不符（换二进制未重授予）→ 拒绝。
-        let mismatch = verify_plugin_identity("demo", &"b".repeat(64), &reported)
+        let mismatch = verify_custom_node_identity("demo", &"b".repeat(64), &reported)
             .expect_err("hash mismatch must fail");
         assert!(mismatch.contains("I35"), "{mismatch}");
         // id 不符 → 拒绝。
-        let id_mismatch = verify_plugin_identity("other", &"a".repeat(64), &reported)
+        let id_mismatch = verify_custom_node_identity("other", &"a".repeat(64), &reported)
             .expect_err("id mismatch must fail");
         assert!(id_mismatch.contains("身份不符"), "{id_mismatch}");
         // 期望哈希未知（无冻结 ceiling）：不拦截（交给层缺失拒绝）。
-        assert!(verify_plugin_identity("demo", "", &reported).is_ok());
+        assert!(verify_custom_node_identity("demo", "", &reported).is_ok());
     }
 }

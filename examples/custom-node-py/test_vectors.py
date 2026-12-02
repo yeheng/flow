@@ -20,7 +20,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from plugin_rpc import (  # noqa: E402
+from node_rpc import (  # noqa: E402
     KIND_BINARY,
     KIND_RPC,
     ProtocolError,

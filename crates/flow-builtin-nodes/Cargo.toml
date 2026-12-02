@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# 内置节点实现库（T4）：静态编译进执行器的节点语义实现，不是动态插件。
+# 内置节点实现库（T4）：静态编译进执行器的节点语义实现，不是自定义节点。
 #
 # 边界纪律（2026-11-08 crate-layout 评审）：
 # - 只放纯实现（参数计算/求值/请求构造），不 import 执行器的

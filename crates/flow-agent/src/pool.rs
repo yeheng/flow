@@ -13,7 +13,7 @@ use flow_dispatcher::execution_protocol::contract::{
     ExecutorInvocation, WorkerProfile, DRAIN_GRACE_MS, HEARTBEAT_TIMEOUT_MS, STARTUP_TIMEOUT_MS,
 };
 use flow_dispatcher::execution_protocol::message::Message;
-use flow_dispatcher::execution_protocol::plugin_inventory::PluginInventory;
+use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeInventory;
 use flow_dispatcher::execution_protocol::transport::{
     master_handshake, ExecutorHello, FrameTransport,
 };
@@ -78,7 +78,7 @@ async fn kill_and_reap(mut child: flow_dispatcher::process::ManagedChild) {
 /// Probe with the normal local IPC handshake and reap the process without sending work.
 pub(crate) async fn probe_worker(
     executor: &ExecutorInvocation,
-) -> Result<(WorkerProfile, Option<PluginInventory>), PoolError> {
+) -> Result<(WorkerProfile, Option<CustomNodeInventory>), PoolError> {
     let (transport, child, hello) = start_worker(
         executor,
         "profile-probe",
@@ -92,7 +92,7 @@ pub(crate) async fn probe_worker(
     kill_and_reap(child).await;
     let profile = WorkerProfile::from_capabilities(&hello.capabilities)
         .map_err(|error| PoolError::Bind(error.into()))?;
-    let inventory = PluginInventory::from_capabilities(&hello.capabilities)
+    let inventory = CustomNodeInventory::from_capabilities(&hello.capabilities)
         .map_err(|error| PoolError::Bind(error.into()))?;
     Ok((profile, inventory))
 }

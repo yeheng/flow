@@ -23,45 +23,50 @@ flow 是一个**工作流执行引擎**：发布不可变的流程定义（DAG�
 
 ### 2.1 crate 与二进制
 
-```
+```text
 crates/
-  flow-dto        领域 DTO 与状态词汇表（无工作区依赖）：RunRecord / WorkflowSummary / …
-  flow-config     统一配置（flow.toml，叶子 crate）：分层加载 + validate + 原子写回
-  flow-journal    SQLite 写入 owner、事实分页、codec 预算、BLOB 值存储、离线维护;
-                  query feature 承接同库只读执行与产品查询(原 flow-store 并入)
-  flow-facts      事件、事务、值描述符及有界编码契约
-  flow-domain     工作流定义、图规则、schema 校验与确定性状态折叠
-  flow-policy     冻结策略、请求、授权及显式时间的权限裁决
-  flow-application  托管运行的原子提交、状态发布与待调度集合，定义写入端口
-  flow-workflow   独立内存工作流，默认特性装配 IPC Worker
-  flow-dispatcher  IPC 协议、进程池与通用任务派发（v8 postcard 单流）
-  flow-engine     节点执行共享库：日志、错误与超时常量
-  flow-backend    journal 唯一权威后端：journal.rs（JournalBackend）+ journal_commands
-                  （产品 CRUD，request_id 幂等）+ journal_views（物化读面）+
-                  journal_driver（协调循环）+ journal_execution（Attempt 簿记）+
-                  journal_import（legacy 只读保全）+ execution/（派发适配与远程中继）;
-                  持有观测日志、环境和密钥存储
-  flow-custom-node-catalog  后端与 Worker 共用的 manifest 发现、诊断、节点归属与内容身份
-  flow-custom-node-sdk 插件 SDK：protocol（wire 契约）+ ipc（传输）单向分层;
-                  跨语言契约本体是 docs/protocol/wire.md + vectors
-  flow-node-runtime  受管理执行子进程（bin: flow-executor）：节点语义的唯一居所;
-                  task 执行、插件注册表与会话、审计与传输
-  flow-builtin-nodes  内置节点实现库：Script/Condition 求值器等静态实现
-  flow-agent      受信任远程执行中继（单条 mTLS/WSS 上联 + 本机执行器池）
-  flow-rpc        jsonrpsee WebSocket 服务：journal_v2（产品 RPC 面）+
-                  journal_triggers（cron + webhook HTTP）+ journal_download（值下载）
-  flow-rpc-contract  RPC 方法目录、读写分类与客户端回执查询键
-  flow-cli        命令行客户端（纯 RPC，不碰存储）
+├── flow-dto                  领域 DTO、状态词汇和权限请求形状
+├── flow-facts                事实、事务、值描述符及有界编码
+├── flow-domain               工作流定义、图校验和确定性状态折叠
+├── flow-policy               依据冻结策略和显式时间裁决权限
+├── flow-application          托管提交端口、状态发布、待调度集合
+├── flow-journal              SQLite 单写者、同库只读查询、离线维护
+├── flow-backend              托管 Run、冻结快照、权限与执行装配
+│   └── src/                  custom_node_* 管理发布，resident_service 管理常驻进程
+├── flow-config               配置、custom-node.toml 解析、安装根及发布锁
+├── flow-custom-node-catalog  清单发现、类型归属、冲突诊断、内容身份
+├── flow-custom-node-sdk      protocol/ 为线协议，ipc/ 为进程通道
+├── flow-engine               执行共享错误、日志和超时
+├── flow-dispatcher           Worker IPC 协议、进程池和任务派发
+├── flow-builtin-nodes        编译进 Worker 的内置执行实现
+├── flow-node-runtime         flow-executor、节点执行与自定义节点会话
+├── flow-agent                远程 Worker 中继与整次工作流 Agent
+├── flow-workflow             独立内存工作流，默认可装配 IPC Worker
+├── flow-rpc                  产品 RPC、cron、webhook 与下载
+│   └── contract/             flow-rpc-contract，方法目录与回执查询键
+├── flow-cli                  RPC 命令行客户端
+└── flow-test/
+    ├── test-support          共享测试设施
+    ├── e2e                   单机端到端
+    ├── e2e-remote            远程端到端
+    └── performance           性能压测
 
-crates/flow-test/ 测试归组：test-support（共享基建）/ e2e（单机端到端，真起进程）/
-                  e2e-remote（远程端到端）/ performance（性能压测）。
-
-custom-nodes/harness/  harness agent 运行时（protocol / agent-core / agent-host / plugin,
-                  独立版本与进程,但共享根 workspace 与锁文件)+ 插件服务进程;
-                  执行器 spawn 插件并经 plugin-proto 对话,不再链接 agent
-                  运行时（见 custom-nodes/harness/README.md）。custom-nodes/llm/ 为
-                  LLM 插件（独立版本与进程）。
+custom-nodes/
+├── harness/                 node/、protocol/、agent-core/、agent-host/
+├── llm/                     node/
+└── playwright/              node/、runtime/
 ```
+
+自定义节点的交付单位是**自定义节点包**。每包通过 `custom-node.toml` 声明包身份、
+入口和零个或多个节点类型。`llm` 以及 `harness` 的 agent 模式延用内置类型和参数
+契约，执行时由对应包提供实现。`playwright` 注册动态节点类型。
+只声明 `[service]` 的包由后端启动常驻进程，可以绑定运行或节点，并提供 Web UI，
+不占 Worker 的节点槽位。[常驻服务](../features/custom-node-services.md)
+
+实现包放在仓库根的 `custom-nodes/`，Rust 成员共享根 workspace 和锁文件。
+节点实现作为独立进程通过 SDK 与宿主通信，Harness 方法数据类型由
+`flow-harness-protocol` 共享。SDK 不依赖领域、存储或调度。目录库供后端和 Worker
+共用，后端持有发布与权限，Worker 持有进程会话和执行。[线协议](../protocol/wire.md)
 
 产品二进制按职责分属各自 crate，**没有统一多路入口**：
 
@@ -78,16 +83,17 @@ custom-nodes/harness/  harness agent 运行时（protocol / agent-core / agent-h
 | `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy），含 `check-projection` 事实重放校验 |
 | `flow-journal-bench` | flow-journal | journal 写入基准 |
 
-测试与压测面另有 `flow-e2e` 的 `flow-journal-server-e2e` 与 `flow-performance`
+测试与压测面另有 `flow-e2e` 的 `flow-journal-server-e2e` 与 `flow-perf`
 的压测二进制，不属于产品二进制。
 
 依赖方向（与 Cargo.toml 对齐的现状）：
 
 ```
-flow-rpc ──> flow-backend / flow-config / flow-domain / flow-dto / flow-facts / flow-rpc-contract
+flow-rpc ──> flow-backend / flow-config / flow-domain / flow-dto / flow-facts / flow-dispatcher / flow-rpc-contract
 flow-application ──> flow-domain / flow-facts
 flow-backend ──> flow-dispatcher / flow-journal / flow-engine / flow-dto / flow-config / flow-policy
               └─> flow-application / flow-domain / flow-facts / flow-custom-node-catalog / flow-custom-node-sdk
+flow-config ──> flow-dto
 flow-engine ──> 无工作区依赖
 flow-dispatcher ──> flow-facts
 flow-workflow ──> flow-domain / flow-facts（默认 ipc feature 另外启用 flow-dispatcher）
@@ -95,15 +101,16 @@ flow-domain ──> flow-facts / flow-dto
 flow-policy ──> flow-dto
 flow-journal ──> flow-facts
 flow-facts ──> 无 flow 依赖（叶子）
-flow-dto / flow-rpc-contract ──> 无工作区依赖
+flow-dto / flow-rpc-contract / flow-custom-node-sdk ──> 无工作区依赖
+flow-builtin-nodes ──> flow-dispatcher / flow-domain / flow-dto / flow-engine / flow-facts
 flow-custom-node-catalog ──> flow-config / flow-domain / flow-custom-node-sdk
 flow-node-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-builtin-nodes
-                    └─> flow-custom-node-catalog / flow-custom-node-sdk / flow-config / flow-harness-protocol（plugins feature）
-flow-agent ──> flow-dispatcher / flow-config
+                    └─> flow-custom-node-catalog / flow-custom-node-sdk / flow-config / flow-harness-protocol（custom-nodes feature）
+flow-agent ──> flow-dispatcher / flow-config（workflow feature 启用 flow-backend）
 flow-cli ──> flow-dto / flow-rpc-contract（自带 jsonrpsee/reqwest WS 客户端，运行期连 flow-journal-server，
             但不依赖任何服务 crate）
 flow-cli ──✗> flow-journal  ✗（CLI 不碰存储与事件日志，没有第二条写入路径）
-flow-e2e-remote ──> flow-agent   （flow-agent 只被 remote-e2e 套件依赖；backend 不依赖它）
+flow-remote-e2e ──> flow-agent 等各集成测试目标
 ```
 
 本地派发基础设施在 `flow-dispatcher` 中，包含进程池、IPC 帧、会话握手与
@@ -116,7 +123,7 @@ SQLite 和磁盘读写由 `flow-journal` 提供。工作流
 `flow-backend` 为 `flow-application` 装配 Journal 写入，本地和远程派发由后端协调器装配。
 提交端口保证事实、投影和暂存正文原子写入，应用层在落盘后发布状态。
 远程派发先预留兼容容量，再提交本次尝试；预留随租约释放。
-恢复已提交的工作流时按冻结定义解释节点类型，Worker 路由继续核对冻结的插件身份。
+恢复已提交的工作流时按冻结定义解释节点类型，Worker 路由继续核对冻结的自定义节点包身份。
 分页、订阅续读、观测日志读取和下载解析归 `journal_views`，RPC 负责鉴权和传输。
 `flow-workflow` 关闭默认 feature 后可以用替身执行器验证应用逻辑。
 
@@ -147,16 +154,16 @@ Worker 构造同一个 `ScriptTask`。完成后，沿用工作流审计流和 `R
 
 `flow-custom-node-catalog` 向后端的发布校验和 Worker 的启动路由提供同一套发现规则。
 目录扫描统一决定节点归属和冲突，默认注册复用同一份兼容表。内容授予与进程启动
-使用同一哈希公式，Worker 仍在启动插件进程前重新核验。领域校验允许外部声明新类型，
-内置节点保留原参数和图约束。Dispatcher 不依赖插件目录。
+使用同一哈希公式，Worker 仍在启动节点包进程前重新核验。领域校验允许外部声明新类型，
+内置节点保留原参数和图约束。Dispatcher 不依赖节点包目录。
 
 最小本地工作流可用同目录的 `flow-journal-dev` 与 `flow-executor` 运行。部署回归在
-独立工作目录与 `FLOW_HOME` 下启动两份二进制，清除继承配置。没有插件清单、插件
+独立工作目录与 `FLOW_HOME` 下启动两份二进制，清除继承配置。没有自定义节点包清单、自定义节点包
 二进制、remote agent 或 RPC 服务时，测试验证基础流程、缺失扩展时报错以及事实重放。
 崩溃回归在节点结果提交后终止调度进程，再用同一部署的 `flow-journal-dev resume`
 恢复。Script 后继与 Condition 选中分支都只推进一次。
 
-本机可按 CI 顺序构建执行器与插件二进制，再运行工作区回归：
+本机可按 CI 顺序构建执行器与自定义节点包二进制，再运行工作区回归：
 
 ```sh
 cargo build --workspace --bins --locked
@@ -174,10 +181,10 @@ Dispatcher 的隔离构建，避免工作区合并 features 掩盖反向依赖�
 | Dispatcher / Worker | IPC 会话、进程池、任务收发与结果确认 | 独立提交 Echo 或 Script，单个 Worker 退出后其余 Worker 继续处理。 |
 | FSM 工作流 | 根据流程定义、当前状态和输入事件决定下一步 | 用内存状态和本地任务端口推进基础流程。分支、汇合与终态决策可脱离进程和 SQLite 验证。 |
 | 托管运行 | Journal 权威提交与恢复，冻结环境，解析密钥引用，裁决权限 | 基础工作流从 SQLite 恢复。需要密钥或许可的任务由主进程按本次派发授权。 |
-| Plugin | 注册节点类型、参数契约和执行实现 | 同一托管运行器可接入清单节点。移除插件后仍可执行基础流程。 |
-| Remote Worker | 将派发、结果和回执通过远程会话转发 | 远端仅部署基础执行器也能跑内置节点。有插件任务时，目标 Worker 额外提供相应能力。 |
+| 自定义节点 | 注册节点类型、参数契约和执行实现 | 同一托管运行器可接入清单节点。移除自定义节点包后仍可执行基础流程。 |
+| Remote Worker | 将派发、结果和回执通过远程会话转发 | 远端仅部署基础执行器也能跑内置节点。有自定义节点包任务时，目标 Worker 额外提供相应能力。 |
 
-插件和远程执行是两条独立的扩展路径。本地 Worker 可以执行插件，远程 Worker
+自定义节点包和远程执行是两条独立的扩展路径。本地 Worker 可以执行自定义节点包，远程 Worker
 可以执行基础节点。远程进程处理派发和结果传输，主进程继续负责状态提交及授权。
 
 `flow-workflow` 和 `flow-backend` 共用入边判定、终态判定和类型化节点结论。
@@ -190,28 +197,28 @@ Dispatcher 的隔离构建，避免工作区合并 features 掩盖反向依赖�
 取得冻结环境的密钥，权限获准并提交事实后按派发交付所需凭证。
 
 `flow-policy` 根据请求、冻结策略、Run 授权和显式时间计算权限结论。
-主进程负责读取插件清单、构造请求与提交审计事实。节点自动放行、人工批准和
+主进程负责读取自定义节点包清单、构造请求与提交审计事实。节点自动放行、人工批准和
 重连补发都在同一决策锁下核对已提交的授权和派发身份，再将许可排入执行端口。
 工具放行还要核对当前回合未收录结果。节点与工具的自动放行及询问在事实提交锁内
 读取 Run 授权，因此先提交的撤销会参与后续请求的裁决。
 
-`flow-executor` 默认启用 `plugins`。动态节点、LLM 和 Harness 的 agent 模式从
-`task::plugins` 进入插件进程，Worker 仍负责输入准备、许可、审计和结果确认。
+`flow-executor` 默认启用 `custom-nodes`。动态节点、LLM 和 Harness 的 agent 模式从
+`task::custom_nodes` 进入节点包进程，Worker 仍负责输入准备、许可、审计和结果确认。
 基础 Worker 用 `cargo build --locked -p flow-node-runtime --bin flow-executor --no-default-features`
-构建，可由本地 Dispatcher 或远程 Agent 使用。它在请求许可前拒绝需要插件的任务，
-Harness 的本地命令模式仍走内置执行路径。需要插件节点的部署使用默认构建。
+构建，可由本地 Dispatcher 或远程 Agent 使用。它在请求许可前拒绝需要自定义节点包的任务，
+Harness 的本地命令模式仍走内置执行路径。需要自定义节点的部署使用默认构建。
 
-远程上联可在主进程、Worker 和插件进程持续运行时重连。每个在飞派发在内存中保留
+远程上联可在主进程、Worker 和节点包进程持续运行时重连。每个在飞派发在内存中保留
 一条已提交的工具裁决，下一次串行工具请求到达后释放它。新链路完成全部 Resume 分页
 后才恢复派发。工具放行补发仍按当前回合和取消事实检查，Worker 只交付一次与正在
 等待的工具调用 ID 对应的回复。
 
-启动远程 Agent 时，经本机 Worker 的 IPC 握手获取构建类型和插件清单，再通过
-`AgentHello` 通告。主进程按 Run 冻结的节点类型、插件 ID 和内容哈希预留兼容槽位。
-兼容槽位忙时，节点留在队列中。内置任务优先使用基础 Worker，空闲插件 Worker
-也可执行内置任务。Agent 每次绑定核对实际构建类型，Worker 在申请许可和启动插件前
+启动远程 Agent 时，经本机 Worker 的 IPC 握手获取构建类型和自定义节点包清单，再通过
+`AgentHello` 通告。主进程按 Run 冻结的节点类型、包 ID 和内容哈希预留兼容槽位。
+兼容槽位忙时，节点留在队列中。内置任务优先使用基础 Worker，空闲自定义节点包 Worker
+也可执行内置任务。Agent 每次绑定核对实际构建类型，Worker 在申请许可和启动自定义节点包前
 分别复核冻结身份以及文件内容。仅有旧 v8 Agent 的部署沿用原有构建类型路由。
-共享插件目录的受管发布写入代际编号。本地池在下一次派发时换代，旧租约完成后回收。
+共享节点包目录的受管发布写入代际编号。本地池在下一次派发时换代，旧租约完成后回收。
 远程 Agent 探测新代际，通过现有容量报告刷新清单，活动派发保留原有连接和进程。
 
 内存入口支持 Start、Script、Condition、End、v1/v2 分支与输入输出 schema。
@@ -287,7 +294,7 @@ graph TB
 **焊死的规则**：
 
 1. master↔executor 是同一种 IPC 协议；master = backend（单机）或 agent（远程中继）。
-2. 节点执行语义只许存在于 `flow-executor`；master 只做裁决和调度。
+2. `flow-executor` 执行内置节点并调用自定义节点进程。Master 冻结执行条件、裁决权限并调度。
 3. 协议 v8 postcard 单流：控制与数据复用**同一条双向流、同一个 `Message` 枚举**，
    帧格式唯一——`u32 body_len(大端) | postcard(Message)`。没有独立的 data 通道、
    没有帧内 1 字节 `kind`：**postcard 的变体索引即帧类型**，`TransferChunk` 的

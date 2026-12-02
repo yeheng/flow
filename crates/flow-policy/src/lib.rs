@@ -6,7 +6,7 @@
 //! 因此不需要重新问人。
 //!
 //! 分层语义（§3.4）：
-//! - 各层（插件授予 → workflow → node → 祖先上限）取 **AND**，任一层没有
+//! - 各层（自定义节点包授予 → workflow → node → 祖先上限）取 **AND**，任一层没有
 //!   匹配即 Deny；
 //! - 层内多项匹配取 **OR** 合并能力，但匹配项中任一 Ask 都要求询问；
 //! - 顺序无关：不按 pattern 具体度或 id 排序改变授权；
@@ -40,7 +40,7 @@ pub struct CheckInput<'a> {
     pub node_id: &'a str,
     /// 操作请求字节的摘要（I11 指纹；参与 Run 授权 digest）。
     pub request_fingerprint: &'a str,
-    /// 执行该操作的插件身份（P1 G4/G5）；宿主直接执行的请求为 None。
+    /// 执行该操作的自定义节点包身份（P1 G4/G5）；宿主直接执行的请求为 None。
     pub plugin_id: Option<&'a str>,
 }
 
@@ -80,7 +80,7 @@ pub fn check(
     }
     let mut matched: Vec<String> = Vec::new();
     let mut ask = false;
-    // 步骤 1：插件授予硬上限（宿主直接执行的请求没有插件层）。
+    // 步骤 1：自定义节点包授予硬上限（宿主直接执行的请求没有自定义节点包层）。
     if let Some(plugin_id) = input.plugin_id {
         let Some(ceiling) = policy
             .plugin_ceilings
@@ -88,7 +88,7 @@ pub fn check(
             .find(|c| c.plugin_id == plugin_id)
         else {
             return Evaluation::Deny {
-                reason: format!("插件 {plugin_id} 无授予记录（待授予状态拒绝执行）"),
+                reason: format!("自定义节点包 {plugin_id} 无授予记录（待授予状态拒绝执行）"),
                 matched,
             };
         };
@@ -171,10 +171,10 @@ fn deny(matched: Vec<String>, layer: &str) -> Evaluation {
 }
 
 // ---------------------------------------------------------------------------
-// G4：动态插件节点的需求包含评估（09 §7）
+// G4：动态自定义节点的需求包含评估（09 §7）
 // ---------------------------------------------------------------------------
 
-/// G4 评估输入：插件 manifest 声明的 required 能力是**模式**而非具体请求。
+/// G4 评估输入：自定义节点包 manifest 声明的 required 能力是**模式**而非具体请求。
 /// `unrestricted = true` 表示 manifest 未声明（legacy-unrestricted）：需求
 /// 不可枚举，只能逐次人工确认。
 pub struct PluginNeedsInput<'a> {
@@ -190,7 +190,7 @@ pub struct PluginNeedsInput<'a> {
     pub unrestricted: bool,
 }
 
-/// G4：动态插件节点的授权评估。问题从「层覆盖具体请求」变为
+/// G4：动态自定义节点的授权评估。问题从「层覆盖具体请求」变为
 /// 「层覆盖 manifest 声明的需求模式」：层间 AND、层内 OR、命中项 Ask
 /// 即需询问，与 [`check`] 同构；区别仅在匹配语义用
 /// [`ResourcePattern::covers`](flow_dto::permission::ResourcePattern::covers)。
@@ -206,10 +206,10 @@ pub fn check_plugin_needs(
             matched: vec!["workflow:bypass".into()],
         };
     }
-    // 插件进程的副作用面不可枚举：Plan 下无法证明只读，一律拒绝。
+    // 节点包进程的副作用面不可枚举：Plan 下无法证明只读，一律拒绝。
     if policy.mode == ExecutionMode::Plan {
         return Evaluation::Deny {
-            reason: "plan 模式禁止插件节点（无法证明只读）".into(),
+            reason: "plan 模式禁止自定义节点（无法证明只读）".into(),
             matched: vec![],
         };
     }
@@ -225,7 +225,7 @@ pub fn check_plugin_needs(
         .find(|c| c.plugin_id == input.plugin_id)
     else {
         return Evaluation::Deny {
-            reason: format!("插件 {} 无授予记录（待授予状态拒绝执行）", input.plugin_id),
+            reason: format!("自定义节点包 {} 无授予记录（待授予状态拒绝执行）", input.plugin_id),
             matched: vec![],
         };
     };
@@ -768,7 +768,7 @@ mod tests {
             Evaluation::Deny { reason, .. } => assert!(reason.contains("plugin:llm"), "{reason}"),
             other => panic!("expected deny, got {other:?}"),
         }
-        // 无授予记录的插件同样拒绝。
+        // 无授予记录的自定义节点包同样拒绝。
         with_plugin.plugin_id = Some("other");
         match check(&with_plugin, &p, &[], evaluated_at()) {
             Evaluation::Deny { reason, .. } => assert!(reason.contains("待授予"), "{reason}"),
@@ -1051,7 +1051,7 @@ mod tests {
 
     #[test]
     fn plugin_needs_empty_declared_allows_without_asking() {
-        // 声明了权限但无 required 能力：插件自我声明无外部动作 → 直接放行。
+        // 声明了权限但无 required 能力：自定义节点包自我声明无外部动作 → 直接放行。
         let policy = plugin_policy(vec![], vec![]);
         match check_needs(&[], &policy, &[]) {
             Evaluation::Allow { matched } => assert!(matched.is_empty()),

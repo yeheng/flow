@@ -1,4 +1,4 @@
-//! 通用插件会话层：spawn → initialize 握手 → invoke → 响应/通知/二进制帧。
+//! 通用自定义节点包会话层：spawn → initialize 握手 → invoke → 响应/通知/二进制帧。
 //!
 //! 从 agent_plugin 适配层抽取的公共底座（R4）：握手、版本门、令牌回验、
 //! 请求-响应往返、通知转发、二进制块收集。**节点语义的适配层
@@ -6,8 +6,8 @@
 //!
 //! 守护的不变量（与 agent_plugin 原实现逐条一致）：
 //!
-//! 1. **插件与执行器同进程组**（`new_session=false`）：master 按会话击杀
-//!    执行器时，插件及其子进程一并回收。
+//! 1. **自定义节点包与执行器同进程组**（`new_session=false`）：master 按会话击杀
+//!    执行器时，自定义节点包及其子进程一并回收。
 //! 2. **环境是白名单快照 + RUST_LOG**：与执行器自身的收敛规则同源
 //!    （单一来源在 flow-engine 的 environment 模块），凭据类变量不进入；
 //!    秘密只经通道请求参数过线。
@@ -30,20 +30,20 @@ use futures::future::BoxFuture;
 #[cfg(not(unix))]
 use flow_custom_node_sdk::ipc::Challenge;
 
-use crate::plugin_registry::RegisteredPlugin;
+use crate::custom_node_registry::RegisteredCustomNode;
 
-/// binary 累积预算：与 flow_facts::MAX_VALUE_BYTES、插件侧 llm 契约
+/// binary 累积预算：与 flow_facts::MAX_VALUE_BYTES、自定义节点包侧 llm 契约
 /// MAX_CAPTURE_BYTES 同值——跨进程契约值，改动必须双侧同步 + bump
-/// 协议主版本。帧上限（1 MiB）只防单帧；这里封的是跨帧总量，坏插件
+/// 协议主版本。帧上限（1 MiB）只防单帧；这里封的是跨帧总量，坏自定义节点包
 /// 不能靠无限发 binary 帧撑爆执行器内存。
 const MAX_BINARY_BYTES: usize = flow_facts::MAX_VALUE_BYTES as usize;
 
-/// 握手超时：覆盖插件 exec + 初始化 + 一次往返。
+/// 握手超时：覆盖自定义节点包 exec + 初始化 + 一次往返。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 会话错误：二分语义见模块文档第 3 条。
 #[derive(Debug)]
-pub(super) enum PluginSessionError {
+pub(super) enum CustomNodeSessionError {
     /// 环境问题（二进制缺失/spawn/握手失败）：确定性失败，重试无意义。
     Setup(String),
     /// invoke 期间失败（通道/协议/超时）：不确定——副作用可能已发生。
@@ -63,34 +63,34 @@ pub(super) struct InvokeOutcome {
     pub binary: Vec<u8>,
 }
 
-/// 拉起插件并完成握手，返回就绪会话。
+/// 拉起自定义节点包并完成握手，返回就绪会话。
 ///
 /// 握手含版本门 + 令牌回验（wire.md §3）与 `binary_blocks` 能力协商。
 pub(super) async fn open(
-    plugin: &RegisteredPlugin,
+    plugin: &RegisteredCustomNode,
     require_binary_blocks: bool,
-) -> Result<Session, PluginSessionError> {
+) -> Result<Session, CustomNodeSessionError> {
     let root = match &plugin.source {
-        crate::plugin_registry::RegistrationSource::Manifest(path) => path
+        crate::custom_node_registry::RegistrationSource::Manifest(path) => path
             .parent()
             .and_then(|p| p.parent())
             .map(std::path::Path::to_path_buf),
-        crate::plugin_registry::RegistrationSource::Default => None,
+        crate::custom_node_registry::RegistrationSource::Default => None,
     };
     let publication_lease = if let Some(root) = root {
         Some(
-            tokio::task::spawn_blocking(move || flow_config::plugin_fs::RootLease::shared(&root))
+            tokio::task::spawn_blocking(move || flow_config::custom_node_fs::RootLease::shared(&root))
                 .await
-                .map_err(|e| PluginSessionError::Setup(e.to_string()))?
+                .map_err(|e| CustomNodeSessionError::Setup(e.to_string()))?
                 .map_err(|e| {
-                    PluginSessionError::Setup(format!("plugin publication lease failed: {e}"))
+                    CustomNodeSessionError::Setup(format!("plugin publication lease failed: {e}"))
                 })?,
         )
     } else {
         None
     };
     if !plugin.binary.is_file() {
-        return Err(PluginSessionError::Setup(format!(
+        return Err(CustomNodeSessionError::Setup(format!(
             "plugin binary missing at dispatch: {}",
             plugin.binary.display()
         )));
@@ -98,11 +98,11 @@ pub(super) async fn open(
     // I35：spawn 前复核内容哈希——注册与执行之间二进制/manifest 被换掉
     //（升级、篡改）时拒绝执行，而不是拿旧授予跑新代码。
     if let Err(reason) = plugin.recheck_content_hash() {
-        return Err(PluginSessionError::Setup(reason));
+        return Err(CustomNodeSessionError::Setup(reason));
     }
     let mut config = SpawnConfig::new(&plugin.binary);
     config.env = plugin_env();
-    // 同进程组：master 按会话击杀执行器时连带回收插件子树，不留孤儿。
+    // 同进程组：master 按会话击杀执行器时连带回收自定义节点包子树，不留孤儿。
     config.new_session = false;
     // 非 unix 回连承载必须带会话令牌（名字本机可见，防抢连）：与
     // resident_service::installed_config 同一条规则。unix fd 即能力，
@@ -110,7 +110,7 @@ pub(super) async fn open(
     #[cfg(not(unix))]
     {
         config.challenge = Some(Challenge::generate().map_err(|error| {
-            PluginSessionError::Setup(format!("session challenge unavailable: {error}"))
+            CustomNodeSessionError::Setup(format!("session challenge unavailable: {error}"))
         })?);
     }
     // spawn 会拿走 config，先留出待回验的令牌。
@@ -120,7 +120,7 @@ pub(super) async fn open(
         .map(|challenge| challenge.as_str().to_owned());
     let mut session = Session::spawn(config)
         .await
-        .map_err(|error| PluginSessionError::Setup(format!("plugin spawn failed: {error}")))?;
+        .map_err(|error| CustomNodeSessionError::Setup(format!("plugin spawn failed: {error}")))?;
 
     drop(publication_lease);
 
@@ -137,27 +137,27 @@ pub(super) async fn open(
     write_rpc(&mut session, &initialize)
         .await
         .map_err(|error| {
-            PluginSessionError::Setup(format!("plugin handshake io failed: {error}"))
+            CustomNodeSessionError::Setup(format!("plugin handshake io failed: {error}"))
         })?;
     let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(session.channel_mut()))
         .await
-        .map_err(|_| PluginSessionError::Setup("plugin handshake timeout".into()))?
-        .map_err(|error| PluginSessionError::Setup(format!("plugin handshake io failed: {error}")))?
+        .map_err(|_| CustomNodeSessionError::Setup("plugin handshake timeout".into()))?
+        .map_err(|error| CustomNodeSessionError::Setup(format!("plugin handshake io failed: {error}")))?
         .as_rpc()
         .map_err(|error| {
-            PluginSessionError::Setup(format!("plugin handshake protocol failed: {error}"))
+            CustomNodeSessionError::Setup(format!("plugin handshake protocol failed: {error}"))
         })?;
     let response = match frame {
         Message::Response(response) => response,
         _ => {
-            return Err(PluginSessionError::Setup(
+            return Err(CustomNodeSessionError::Setup(
                 "plugin handshake must get a response".into(),
             ));
         }
     };
     if let Some(error) = response.error {
         let _ = session.shutdown().await;
-        return Err(PluginSessionError::Setup(format!(
+        return Err(CustomNodeSessionError::Setup(format!(
             "plugin handshake rejected: {}",
             error.message
         )));
@@ -165,21 +165,21 @@ pub(super) async fn open(
     let result: flow_custom_node_sdk::protocol::handshake::InitializeResult = serde_json::from_value(
         response
             .result
-            .ok_or_else(|| PluginSessionError::Setup("handshake result missing".into()))?,
+            .ok_or_else(|| CustomNodeSessionError::Setup("handshake result missing".into()))?,
     )
-    .map_err(|error| PluginSessionError::Setup(format!("handshake result malformed: {error}")))?;
-    check_version(result.protocol_version).map_err(PluginSessionError::Setup)?;
+    .map_err(|error| CustomNodeSessionError::Setup(format!("handshake result malformed: {error}")))?;
+    check_version(result.protocol_version).map_err(CustomNodeSessionError::Setup)?;
     // 令牌回验：回连承载校验 spawn 时生成的 challenge；unix fd 承载
     // 双方均无令牌（expected_token = None），直接通过。
     verify_session_token(expected_token.as_deref(), &result)
-        .map_err(|error| PluginSessionError::Setup(error.message))?;
+        .map_err(|error| CustomNodeSessionError::Setup(error.message))?;
     if require_binary_blocks
         && !result
             .capabilities
             .contains(&flow_custom_node_sdk::protocol::handshake::Capability::BinaryBlocks)
     {
         let _ = session.shutdown().await;
-        return Err(PluginSessionError::Setup(
+        return Err(CustomNodeSessionError::Setup(
             "plugin lacks binary_blocks capability required by this invoke".into(),
         ));
     }
@@ -196,17 +196,17 @@ pub(super) async fn invoke(
     method: &str,
     params: serde_json::Value,
     on_notification: impl FnMut(&flow_custom_node_sdk::protocol::jsonrpc::Notification),
-) -> Result<InvokeOutcome, PluginSessionError> {
+) -> Result<InvokeOutcome, CustomNodeSessionError> {
     invoke_with_reverse(session, method, params, on_notification, None).await
 }
 
-/// 带反向请求处理的 invoke（09 §8 G5）：插件在回合内发起的
+/// 带反向请求处理的 invoke（09 §8 G5）：自定义节点包在回合内发起的
 /// `permission/request` 等请求交给 `on_request` 裁决并回响应。未提供
 /// 处理器时按 wire.md「未知即明确，没有静默路径」回 `-32601`——静默
-/// 丢弃会让守规矩的插件挂等一个永不到来的响应。
+/// 丢弃会让守规矩的自定义节点包挂等一个永不到来的响应。
 ///
 /// 反向请求在帧读取循环内联串行处理：一个反向请求等待裁决期间不泵
-/// 通知（当前两个插件在等裁决时本就不产事件；未来有插件需要在等待
+/// 通知（当前两个自定义节点包在等裁决时本就不产事件；未来有自定义节点包需要在等待
 /// 期间流式上报进度，再演进为并发泵，不要默认已支持）。
 #[allow(clippy::type_complexity)]
 pub(super) async fn invoke_with_reverse<'a>(
@@ -221,7 +221,7 @@ pub(super) async fn invoke_with_reverse<'a>(
                 + 'a,
         >,
     >,
-) -> Result<InvokeOutcome, PluginSessionError> {
+) -> Result<InvokeOutcome, CustomNodeSessionError> {
     invoke_loop(
         session,
         method,
@@ -249,7 +249,7 @@ async fn invoke_loop<'a>(
         >,
     >,
     budget: usize,
-) -> Result<InvokeOutcome, PluginSessionError> {
+) -> Result<InvokeOutcome, CustomNodeSessionError> {
     let request = Message::Request(Request {
         jsonrpc: "2.0",
         id: Id::Number(2),
@@ -258,16 +258,16 @@ async fn invoke_loop<'a>(
     });
     write_rpc(session, &request)
         .await
-        .map_err(|error| PluginSessionError::Invoke(format!("plugin channel failed: {error}")))?;
+        .map_err(|error| CustomNodeSessionError::Invoke(format!("plugin channel failed: {error}")))?;
     let mut binary = Vec::new();
     loop {
         let frame = read_frame(session.channel_mut()).await.map_err(|error| {
-            PluginSessionError::Invoke(format!("plugin channel failed: {error}"))
+            CustomNodeSessionError::Invoke(format!("plugin channel failed: {error}"))
         })?;
         match frame.kind {
             FrameKind::Rpc => {
                 let message = frame.as_rpc().map_err(|error| {
-                    PluginSessionError::Invoke(format!("plugin protocol failed: {error}"))
+                    CustomNodeSessionError::Invoke(format!("plugin protocol failed: {error}"))
                 })?;
                 match message {
                     Message::Notification(notification) => on_notification(&notification),
@@ -298,7 +298,7 @@ async fn invoke_loop<'a>(
                         };
                         // 响应回写与帧读取串行（同一 channel_mut 借用）。
                         if write_rpc(session, &response).await.is_err() {
-                            return Err(PluginSessionError::Invoke(
+                            return Err(CustomNodeSessionError::Invoke(
                                 "plugin channel failed writing reverse response".into(),
                             ));
                         }
@@ -312,7 +312,7 @@ async fn invoke_loop<'a>(
                 // 跨帧总量预算：超限即 Invoke 错误（不确定类——对端可能
                 // 已在微副作用），不能让累积无限增长。
                 if binary.len() > budget {
-                    return Err(PluginSessionError::Invoke(
+                    return Err(CustomNodeSessionError::Invoke(
                         "plugin binary stream exceeds capture budget".into(),
                     ));
                 }
@@ -421,7 +421,7 @@ mod tests {
         }
     }
 
-    /// 拉起 helper 子进程（当前测试二进制扮演插件）。
+    /// 拉起 helper 子进程（当前测试二进制扮演自定义节点包）。
     async fn spawn_helper(test_name: &str) -> Session {
         let exe = std::env::current_exe().expect("test binary");
         let mut config = SpawnConfig::new(exe);
@@ -433,11 +433,11 @@ mod tests {
         Session::spawn(config).await.expect("spawn helper")
     }
 
-    /// F5：无反向处理器时，插件的请求必须拿到 -32601，而不是石汖大海。
+    /// F5：无反向处理器时，自定义节点包的请求必须拿到 -32601，而不是石汖大海。
     #[tokio::test]
     async fn reverse_request_without_handler_is_nacked_not_dropped() {
         let mut session =
-            spawn_helper("plugin_session::tests::child_reverse_without_handler_gets_nack_helper")
+            spawn_helper("custom_node_session::tests::child_reverse_without_handler_gets_nack_helper")
                 .await;
         let outcome = invoke_loop(
             &mut session,
@@ -459,7 +459,7 @@ mod tests {
     /// F3：binary 累积超预算即 Invoke 错误，不无界增长。
     #[tokio::test]
     async fn binary_accumulation_beyond_budget_fails_as_invoke_error() {
-        let mut session = spawn_helper("plugin_session::tests::child_binary_flood_helper").await;
+        let mut session = spawn_helper("custom_node_session::tests::child_binary_flood_helper").await;
         let error = invoke_loop(
             &mut session,
             "llm/invoke",
@@ -471,7 +471,7 @@ mod tests {
         .await
         .expect_err("budget must abort the accumulation");
         match error {
-            PluginSessionError::Invoke(message) => {
+            CustomNodeSessionError::Invoke(message) => {
                 assert!(message.contains("capture budget"), "{message}")
             }
             other => panic!("expected Invoke error, got {other:?}"),

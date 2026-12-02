@@ -1,8 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    # 插件 SDK：protocol（wire 契约）+ ipc（传输）单向分层（T7 合并
-    # 原 proc-ipc/plugin-proto；跨语言契约本体仍是 wire.md + vectors）
+    # 自定义节点 SDK 包含线协议和 IPC，跨语言契约由 wire.md 和测试向量定义。
     "crates/flow-custom-node-sdk",
     "crates/flow-custom-node-catalog",
     "crates/flow-agent",
@@ -23,7 +22,7 @@ members = [
     "crates/flow-rpc",
     "crates/flow-rpc/contract",
     "crates/flow-cli",
-    # 插件（T3）：独立版本与独立进程，但共享根 workspace 与锁文件
+    # 自定义节点：独立版本与独立进程，但共享根 workspace 与锁文件
     "custom-nodes/harness/protocol",
     "custom-nodes/harness/agent-core",
     "custom-nodes/harness/agent-host",

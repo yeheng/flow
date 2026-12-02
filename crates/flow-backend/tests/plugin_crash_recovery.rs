@@ -1,5 +1,5 @@
-use flow_backend::{plugin_bundle, plugin_operation::Operation};
-use flow_config::plugin_fs::RootLease;
+use flow_backend::{custom_node_bundle, custom_node_operation::Operation};
+use flow_config::custom_node_fs::RootLease;
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
@@ -43,7 +43,7 @@ fn actual_process_exit_releases_locks_and_reconciles_published_generation() {
         "demo",
     )
     .unwrap();
-    let bundle = plugin_bundle::capture(&source, &op.stage(), &root).unwrap();
+    let bundle = custom_node_bundle::capture(&source, &op.stage(), &root).unwrap();
     op.seal(bundle.bundle_digest).unwrap();
     drop(op);
     let status = std::process::Command::new(std::env::current_exe().unwrap())

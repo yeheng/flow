@@ -110,7 +110,7 @@ impl JournalBackend {
                 regression: None,
                 correlation_id: None,
                 agent: self.harness_agent_config(),
-                agent_plugin: self.harness_agent_plugin_meta().map(|meta| {
+                agent_plugin: self.harness_agent_meta().map(|meta| {
                     flow_domain::journal_state::AgentPluginSnapshot {
                         id: meta.id,
                         version: meta.version,

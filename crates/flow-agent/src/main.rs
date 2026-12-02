@@ -1,11 +1,4 @@
-//! flow-agent：受信任的远程执行中继（bin: flow-agent）。
-//!
-//! 单条 mTLS 上联（v4 单流，帧内通道标签，CN 映射 agent_id）+ 本机执行器池。
-//! 参数解析：CLI flag > env（clap env 属性已合并）> 配置文件 [agent] > 报错。
-//! executor 缺省定位：同目录兄弟 `flow-executor`（ExecutorInvocation::locate），
-//! FLOW_EXECUTOR_BIN / [agent].executor_bin / [execution].executor_bin 可覆盖。
-//!
-//! 运行：cargo run -p flow-agent -- --control-addr ...
+//! Outbound runner for complete workflows and the legacy remote Worker relay.
 
 use std::path::PathBuf;
 
@@ -13,20 +6,14 @@ use clap::Parser;
 use flow_config::Config;
 use flow_dispatcher::execution_protocol::contract::ExecutorInvocation;
 
-/// flow-agent：受信任的远程执行中继（单条 mTLS 上联 + 本机执行器池）。
 #[derive(Parser)]
 #[command(
     name = "flow-agent",
     version,
-    about = "flow 受信任远程执行中继",
-    long_about = "flow 受信任远程执行中继。\n\n\
-                  单条 mTLS 上联主进程（v4 单流，证书 CN 须与 agent_id 一致），\
-                  本机维护执行器子进程池。参数缺省回落配置文件 [agent] 分区\
-                  （flag > env > 配置文件 > 报错）。",
-    arg_required_else_help = true
+    about = "Connect a Flow runner to its master"
 )]
 struct Agent {
-    /// 统一配置文件路径（缺省：FLOW_CONFIG → ./flow.toml → 平台配置目录）。
+    /// Shared configuration for the legacy Worker relay.
     #[arg(long, global = true, env = "FLOW_CONFIG")]
     config: Option<PathBuf>,
     /// 主进程 control TLS 地址（v4 起这是唯一的上联地址）。
@@ -34,7 +21,7 @@ struct Agent {
     control_addr: Option<String>,
     /// 已废弃：v4 起上联收敛为单条 TLS 连接，本参数被忽略（兼容保留，
     /// 存量启动脚本不因此报错）。
-    #[arg(long, env = "FLOW_AGENT_DATA_ADDR")]
+    #[arg(long, env = "FLOW_AGENT_DATA_ADDR", hide = true)]
     data_addr: Option<String>,
     /// agent 身份（须与客户端证书 CN 一致）。
     #[arg(long, env = "FLOW_AGENT_ID")]
@@ -89,12 +76,8 @@ fn main() -> std::process::ExitCode {
             std::process::exit(if success { 0 } else { 1 });
         }
     };
-    // 配置文件在构造 runtime 之前同步加载。
-    let loaded = match Config::load(agent.config.as_deref()) {
-        Ok(loaded) => loaded,
-        Err(err) => return exit_fail(&err),
-    };
     let Agent {
+        config: config_path,
         control_addr,
         data_addr,
         agent_id,
@@ -113,10 +96,21 @@ fn main() -> std::process::ExitCode {
     } = agent;
     // data_addr 已废弃（v4 单条 TLS 上联）：仅为存量启动参数兼容保留，忽略。
     let _ = data_addr;
-    if let Some(master_url) = master_url {
-        let code = workflow_agent_main(loaded.config, master_url, agent_id, enrollment_token, state_dir, executor_bin, slots);
+    if master_url.is_some() || (control_addr.is_none() && wss_url.is_none()) {
+        let code = workflow_agent_main(
+            master_url,
+            agent_id,
+            enrollment_token,
+            state_dir,
+            executor_bin,
+            slots,
+        );
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
+    let loaded = match Config::load(config_path.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(error) => return exit_fail(&error),
+    };
     let code = agent_main(
         loaded.config,
         control_addr,
@@ -164,66 +158,17 @@ fn agent_main(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
-    let agent = &config.agent;
-    let required =
-        |flag: Option<String>, configured: Option<String>, name: &str| -> Result<String, String> {
-            flag.or(configured).ok_or_else(|| {
-                format!("缺少 {name}：用 CLI 参数、{name} 对应环境变量或配置文件 [agent] 分区提供")
-            })
-        };
-    // WSS 模式（T13）：走代理承载，mTLS 证书与 control_addr 不必配置。
-    let wss_url = flag_wss_url.or(agent.wss_url.clone());
-    let token = flag_token.or(agent.token.clone());
-    let wss_mode = wss_url.is_some();
-    let control_addr = if wss_mode {
-        flag_control_addr
-            .or(agent.control_addr.clone())
-            .unwrap_or_default()
-    } else {
-        match required(
-            flag_control_addr,
-            agent.control_addr.clone(),
-            "control_addr",
-        ) {
-            Ok(v) => v,
-            Err(err) => return fail(&err),
-        }
+    let wss_mode = flag_wss_url.is_some();
+    let (Some(agent_id), Some(control_addr), Some(ca_cert), Some(cert), Some(key)) = (
+        flag_agent_id,
+        flag_control_addr.or_else(|| wss_mode.then(String::new)),
+        flag_ca_cert.or_else(|| wss_mode.then(String::new)),
+        flag_cert.or_else(|| wss_mode.then(String::new)),
+        flag_key.or_else(|| wss_mode.then(String::new)),
+    ) else {
+        return fail(&"remote Worker relay requires --agent-id and either --wss-url or --control-addr with --ca-cert, --cert and --key");
     };
-    let agent_id = match required(flag_agent_id, agent.agent_id.clone(), "agent_id") {
-        Ok(v) => v,
-        Err(err) => return fail(&err),
-    };
-    let optional_path =
-        |flag: Option<String>, configured: Option<PathBuf>, name: &str| -> Result<String, String> {
-            if wss_mode {
-                return Ok(flag
-                    .or(configured.map(|p| p.to_string_lossy().into_owned()))
-                    .unwrap_or_else(|| "unused".into()));
-            }
-            required(
-                flag,
-                configured.map(|p| p.to_string_lossy().into_owned()),
-                name,
-            )
-        };
-    let ca_cert = match optional_path(flag_ca_cert, agent.ca_cert.clone(), "ca_cert") {
-        Ok(v) => v,
-        Err(err) => return fail(&err),
-    };
-    let cert = match optional_path(flag_cert, agent.cert.clone(), "cert") {
-        Ok(v) => v,
-        Err(err) => return fail(&err),
-    };
-    let key = match optional_path(flag_key, agent.key.clone(), "key") {
-        Ok(v) => v,
-        Err(err) => return fail(&err),
-    };
-    let slots = flag_slots.unwrap_or(agent.slots);
-    // executor_bin 优先级：CLI flag > [agent].executor_bin > [execution].executor_bin
-    // （FLOW_EXECUTOR_BIN env 已在加载时合并进 execution 侧）
-    let executor_bin = flag_executor_bin
-        .or(agent.executor_bin.clone())
-        .or(config.execution.executor_bin.clone());
+    let executor_bin = flag_executor_bin.or(config.execution.executor_bin);
     let executor = match executor_bin {
         Some(bin) => ExecutorInvocation::explicit(bin),
         None => match ExecutorInvocation::locate() {
@@ -240,11 +185,11 @@ fn agent_main(
         ca_cert: ca_cert.into(),
         cert: cert.into(),
         key: key.into(),
-        sni: flag_sni.or(agent.sni.clone()),
+        sni: flag_sni,
         executor,
-        slots,
-        wss_url,
-        token,
+        slots: flag_slots.unwrap_or(4),
+        wss_url: flag_wss_url,
+        token: flag_token,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -281,34 +226,41 @@ fn fail(err: &dyn std::fmt::Display) -> i32 {
 
 #[cfg(feature = "workflow")]
 fn workflow_agent_main(
-    config: Config,
-    master_url: String,
+    master_url: Option<String>,
     id: Option<String>,
     enrollment_token: Option<String>,
     state_dir: Option<PathBuf>,
     executor: Option<String>,
     slots: Option<u32>,
 ) -> i32 {
-    let Some(agent_id) = id.or(config.agent.agent_id) else {
-        return fail(&"workflow execution requires an agent ID");
-    };
-    let Some(state_dir) = state_dir.or_else(|| flow_config::flow_home().map(|home| home.join("workflow-agent"))) else {
+    let Some(state_dir) =
+        state_dir.or_else(|| flow_config::flow_home().map(|home| home.join("workflow-agent")))
+    else {
         return fail(&"workflow execution requires an agent state directory");
     };
-    let executor = match executor.or(config.agent.executor_bin).or(config.execution.executor_bin) {
+    let executor = match executor {
         Some(program) => ExecutorInvocation::explicit(program),
         None => match ExecutorInvocation::locate() {
             Ok(executor) => executor,
             Err(error) => return fail(&error),
         },
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("agent tokio runtime");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("agent tokio runtime");
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
         .try_init();
     let result = runtime.block_on(flow_agent::workflow_agent::run(
-        &master_url, &agent_id, enrollment_token.as_deref(), &state_dir, executor,
-        slots.unwrap_or(config.agent.slots),
+        master_url.as_deref(),
+        id.as_deref(),
+        enrollment_token.as_deref(),
+        &state_dir,
+        executor,
+        slots,
     ));
     match result {
         Ok(()) => 0,
@@ -318,8 +270,12 @@ fn workflow_agent_main(
 
 #[cfg(not(feature = "workflow"))]
 fn workflow_agent_main(
-    _: Config, _: String, _: Option<String>, _: Option<String>,
-    _: Option<PathBuf>, _: Option<String>, _: Option<u32>,
+    _: Option<String>,
+    _: Option<String>,
+    _: Option<String>,
+    _: Option<PathBuf>,
+    _: Option<String>,
+    _: Option<u32>,
 ) -> i32 {
     fail(&"this build contains the legacy agent relay only")
 }

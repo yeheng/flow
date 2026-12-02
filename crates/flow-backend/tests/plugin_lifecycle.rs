@@ -118,7 +118,7 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
 
     fs::create_dir(root.join("broken")).unwrap();
     fs::write(root.join("broken/plugin.toml"), b"invalid toml").unwrap();
-    let rows = backend.plugins_view().await;
+    let rows = backend.custom_nodes_view().await;
     assert!(rows
         .iter()
         .any(|row| row["id"] == "broken" && row["load_state"] == "broken"));
@@ -143,7 +143,7 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
         .unwrap()
         .replace("id = \"demo\"", "id = \"orphan\"");
     fs::write(orphan.join("plugin.toml"), manifest).unwrap();
-    let mut intent = flow_backend::plugin_operation::Operation::begin(
+    let mut intent = flow_backend::custom_node_operation::Operation::begin(
         &root,
         "plugins.uninstall",
         "old-orphan",
@@ -152,7 +152,7 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
     )
     .unwrap();
     {
-        let _lease = flow_config::plugin_fs::RootLease::exclusive(&root).unwrap();
+        let _lease = flow_config::custom_node_fs::RootLease::exclusive(&root).unwrap();
         let identity = intent.target_identity().unwrap().unwrap();
         intent
             .remove_intent(identity, json!({"removed":true}))
@@ -160,13 +160,13 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
         fs::rename(intent.live(), intent.trash()).unwrap();
     }
     drop(intent);
-    assert!(flow_backend::plugin_operation::Operation::has_unfinished(&root, "orphan").unwrap());
+    assert!(flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap());
     let absent = backend
         .plugin_uninstall("orphan".into(), false, "new-orphan".into())
         .await
         .unwrap();
     assert_eq!(absent["already_absent"], true);
-    let old = flow_backend::plugin_operation::Operation::lookup(
+    let old = flow_backend::custom_node_operation::Operation::lookup(
         &root,
         "plugins.uninstall",
         "old-orphan",
@@ -175,7 +175,7 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
     .unwrap()
     .unwrap();
     assert_eq!(old.replay().unwrap(), Some(json!({"removed":true})));
-    assert!(!flow_backend::plugin_operation::Operation::has_unfinished(&root, "orphan").unwrap());
+    assert!(!flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap());
     // Capacity counts broken scan rows, and final publication serializes
     // competing node-type owners across different plugin IDs.
     for index in 0..63 {
@@ -198,7 +198,7 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
         .await
         .unwrap_err()
         .to_string()
-        .contains("plugin limit reached"));
+        .contains("custom-node package limit reached"));
     for index in 0..3 {
         fs::remove_dir_all(root.join(format!("capacity-{index}"))).unwrap();
     }

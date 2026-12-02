@@ -223,7 +223,7 @@ impl JournalBackend {
             // 已有在跑的协调器：直接复用，不重复起第二个派发者。
             return false;
         }
-        *self.plugin_remote_manager.write().unwrap() = remote_manager;
+        *self.custom_node_remote_manager.write().unwrap() = remote_manager;
         let observation = self.observations.clone();
         let weak = Arc::downgrade(self);
         let cancel = self.cancellation();

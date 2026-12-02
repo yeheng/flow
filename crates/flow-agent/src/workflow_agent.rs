@@ -10,56 +10,46 @@ use flow_backend::{
 };
 use flow_dispatcher::execution_protocol::contract::{ExecutorInvocation, RUNTIME_ID};
 use flow_dispatcher::workflow_agent::{
-    valid_digest, valid_name, AgentReport, CustomNodeOffer, Enrollment, CONTROL_PATH,
-    REPORT_INTERVAL_SECS,
+    valid_digest, valid_name, AgentReport, ControlCall, ControlClient, ControlReply,
+    CustomNodeOffer, CONTROL_PATH, MAX_CONTROL_BYTES, REPORT_INTERVAL_SECS,
 };
-use reqwest::{Client, StatusCode, Url};
+use futures::{SinkExt, StreamExt};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::{
+    tungstenite::{
+        client::IntoClientRequest, http::StatusCode, protocol::WebSocketConfig, Error as WireError,
+        Message,
+    },
+    MaybeTlsStream, WebSocketStream,
+};
+use url::Url;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub async fn run(
-    url: &str,
-    agent_id: &str,
+    url: Option<&str>,
+    agent_id: Option<&str>,
     enrollment_token: Option<&str>,
     state_dir: &Path,
     executor: ExecutorInvocation,
-    slots: u32,
+    slots: Option<u32>,
 ) -> Result<()> {
-    if !valid_name(agent_id) || !(1..=256).contains(&slots) {
-        return Err("invalid agent ID or slot count".into());
-    }
-    let base = control_url(url)?;
-    let mut client = Client::builder()
-        .timeout(Duration::from_secs(5))
-        .connect_timeout(Duration::from_millis(750))
-        .redirect(reqwest::redirect::Policy::none());
-    if loopback(&base) {
-        client = client.no_proxy();
-    }
-    let client = client.build()?;
     std::fs::create_dir_all(state_dir)?;
     let state_lock = private_file(&state_dir.join("process.lock"))?;
     fs2::FileExt::try_lock_exclusive(&state_lock)?;
-    let credential = local_credential(state_dir, &base, agent_id, enrollment_token)?;
-    let report = probe(&executor, slots).await?;
-    if let Some(token) = enrollment_token {
-        // If a retry follows a lost response, the durable local credential is
-        // identical and the master acknowledges the earlier enrollment.
-        let status = send(
-            &client,
-            &base,
-            "enroll",
-            token,
-            &Enrollment {
-                agent_id: agent_id.to_owned(),
-                credential: credential.clone(),
-            },
-        )
-        .await?;
-        if status != StatusCode::NO_CONTENT {
-            return Err(format!("workflow agent enrollment returned {status}").into());
-        }
+    let identity = local_identity(
+        state_dir,
+        url.map(control_url).transpose()?,
+        agent_id,
+        enrollment_token,
+        slots,
+    )?;
+    let base = control_url(&identity.master)?;
+    let slots = slots.or(identity.slots).unwrap_or(4);
+    if !(1..=256).contains(&slots) {
+        return Err("invalid runner slot count".into());
     }
+    let report = probe(&executor, slots).await?;
     let environment: serde_json::Value = match std::env::var("FLOW_AGENT_WORKFLOW_ENV") {
         Ok(config) => serde_json::from_str(&config)?,
         Err(std::env::VarError::NotPresent) => serde_json::json!({}),
@@ -69,11 +59,8 @@ pub async fn run(
         return Err("FLOW_AGENT_WORKFLOW_ENV must be a JSON object".into());
     }
     let journal = JournalBackend::open(&state_dir.join("journal"), Default::default()).await?;
-    journal.enable_workflow_agent(
-        client.clone(),
-        base.join("credentials")?,
-        credential.clone(),
-    )?;
+    let (control, current) = watch::channel(None);
+    journal.enable_workflow_agent(current)?;
     journal
         .start_execution_ipc(ExecutionMode::Ipc(IpcOptions {
             executor: executor.clone(),
@@ -81,100 +68,216 @@ pub async fn run(
             tag: Some("workflow-agent".into()),
         }))
         .await?;
-    let execution = poll(
-        &client,
-        &base,
-        &credential,
-        &executor,
-        agent_id,
-        slots,
+    let mut settings = Runner {
+        base,
+        agent_id: &identity.agent_id,
+        enrollment_token,
+        credential: identity.credential,
+        executor,
         report,
-        &journal,
-        &environment,
-    )
-    .await;
+        last_probe: tokio::time::Instant::now(),
+        environment,
+    };
+    let execution = poll(&mut settings, &journal, control).await;
     journal.close().await?;
     execution
 }
 
+struct Runner<'a> {
+    base: Url,
+    agent_id: &'a str,
+    enrollment_token: Option<&'a str>,
+    credential: String,
+    executor: ExecutorInvocation,
+    report: AgentReport,
+    last_probe: tokio::time::Instant,
+    environment: serde_json::Value,
+}
+
 async fn poll(
-    client: &Client,
-    base: &Url,
-    credential: &str,
-    executor: &ExecutorInvocation,
-    agent_id: &str,
-    slots: u32,
-    mut report: AgentReport,
+    runner: &mut Runner<'_>,
     journal: &JournalBackend,
-    environment: &serde_json::Value,
+    active: watch::Sender<Option<ControlClient>>,
 ) -> Result<()> {
-    let mut reports = tokio::time::interval(Duration::from_secs(REPORT_INTERVAL_SECS));
-    reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_probe = tokio::time::Instant::now();
     let stop = shutdown_signal();
     tokio::pin!(stop);
     loop {
+        let connection = tokio::select! {
+            result = &mut stop => return Ok(result?),
+            connection = tokio::time::timeout(WIRE_TIMEOUT, connect(runner)) => connection,
+        };
+        match connection {
+            Ok(Ok(socket)) => {
+                runner.enrollment_token = None;
+                let (control, requests) = ControlClient::channel();
+                active.send_replace(Some(control.clone()));
+                let result = tokio::select! {
+                    result = &mut stop => return Ok(result?),
+                    result = drive_socket(socket, requests) => {
+                        if let Err(error) = result { tracing::warn!(%error, "workflow agent connection lost"); }
+                        None
+                    }
+                    result = report_and_service(runner, &control, journal) => Some(result),
+                };
+                active.send_replace(None);
+                if let Some(result) = result {
+                    return result;
+                }
+                offline_leases(journal, runner.agent_id).await?;
+            }
+            Ok(Err(WireError::Http(response)))
+                if matches!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ) =>
+            {
+                deny_leases(journal).await?;
+                return Err("workflow agent credential or enrollment token rejected".into());
+            }
+            Ok(Err(WireError::Io(_))) => offline_leases(journal, runner.agent_id).await?,
+            Ok(Err(WireError::Http(response)))
+                if matches!(
+                    response.status(),
+                    StatusCode::BAD_GATEWAY
+                        | StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::GATEWAY_TIMEOUT
+                ) =>
+            {
+                offline_leases(journal, runner.agent_id).await?;
+            }
+            error => {
+                expire_leases(journal).await?;
+                match error {
+                    Ok(Err(error)) => tracing::warn!(%error, "workflow agent could not connect"),
+                    Err(error) => tracing::warn!(%error, "workflow agent connection timed out"),
+                    Ok(Ok(_)) => unreachable!(),
+                }
+            }
+        }
         tokio::select! {
             result = &mut stop => return Ok(result?),
-            _ = reports.tick() => {}
+            _ = tokio::time::sleep(Duration::from_secs(REPORT_INTERVAL_SECS)) => {},
         }
-        if last_probe.elapsed() >= Duration::from_secs(10) {
-            match probe(executor, slots).await {
-                Ok(updated) => report = updated,
+    }
+}
+
+async fn report_and_service(
+    runner: &mut Runner<'_>,
+    control: &ControlClient,
+    journal: &JournalBackend,
+) -> Result<()> {
+    let mut reports = tokio::time::interval(Duration::from_secs(REPORT_INTERVAL_SECS));
+    reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        reports.tick().await;
+        if runner.last_probe.elapsed() >= Duration::from_secs(10) {
+            match probe(&runner.executor, runner.report.slots).await {
+                Ok(updated) => runner.report = updated,
                 Err(error) => {
                     tracing::warn!(%error, "workflow agent runtime probe failed");
                     continue;
                 }
             }
-            last_probe = tokio::time::Instant::now();
+            runner.last_probe = tokio::time::Instant::now();
         }
-        match send(client, base, "report", credential, &report).await {
+        match send(control, "report", &runner.report).await {
             Ok(StatusCode::NO_CONTENT) => {
-                if let Err(error) = service_runs(
-                    client,
-                    base,
-                    credential,
-                    journal,
-                    agent_id,
-                    environment,
-                    &report,
-                )
-                .await
-                {
+                if let Err(error) = service_runs(control, journal, runner).await {
                     tracing::warn!(%error, "workflow agent control request failed");
                 }
             }
-            Ok(StatusCode::UNAUTHORIZED) => {
-                for trigger in journal.agent_runs().await {
-                    journal.agent_deny_offline(&trigger.run_id).await?;
-                }
+            Ok(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+                deny_leases(journal).await?;
                 return Err("workflow agent credential rejected".into());
-            }
-            Ok(
-                StatusCode::BAD_GATEWAY
-                | StatusCode::SERVICE_UNAVAILABLE
-                | StatusCode::GATEWAY_TIMEOUT,
-            ) => {
-                for trigger in journal.agent_runs().await {
-                    journal.agent_offline_lease(agent_id, &trigger).await?;
-                }
             }
             Ok(status) => {
                 expire_leases(journal).await?;
                 tracing::warn!(%status, "master did not accept agent report");
             }
-            Err(error) => {
-                if error
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(reqwest::Error::is_connect)
-                {
-                    for trigger in journal.agent_runs().await {
-                        journal.agent_offline_lease(agent_id, &trigger).await?;
-                    }
-                } else {
-                    expire_leases(journal).await?;
+            Err(error) => tracing::warn!(%error, "workflow agent heartbeat failed"),
+        }
+    }
+}
+
+async fn offline_leases(journal: &JournalBackend, agent_id: &str) -> Result<()> {
+    for trigger in journal.agent_runs().await {
+        journal.agent_offline_lease(agent_id, &trigger).await?;
+    }
+    Ok(())
+}
+
+async fn deny_leases(journal: &JournalBackend) -> Result<()> {
+    for trigger in journal.agent_runs().await {
+        journal.agent_deny_offline(&trigger.run_id).await?;
+    }
+    Ok(())
+}
+
+const WIRE_TIMEOUT: Duration = Duration::from_secs(5);
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(runner: &Runner<'_>) -> std::result::Result<Socket, WireError> {
+    let mut url = runner.base.clone();
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme)
+        .expect("HTTP and WebSocket schemes are compatible");
+    url.set_path(url.path().trim_end_matches('/').to_owned().as_str());
+    let mut request = url.as_str().into_client_request()?;
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", runner.credential).parse().unwrap(),
+    );
+    request
+        .headers_mut()
+        .insert("x-flow-agent-id", runner.agent_id.parse().unwrap());
+    if let Some(token) = runner.enrollment_token {
+        request
+            .headers_mut()
+            .insert("x-flow-enrollment-token", token.parse().unwrap());
+    }
+    let config = WebSocketConfig::default()
+        .max_frame_size(Some(MAX_CONTROL_BYTES))
+        .max_message_size(Some(MAX_CONTROL_BYTES))
+        .max_write_buffer_size(2 * MAX_CONTROL_BYTES);
+    let (socket, _) =
+        tokio_tungstenite::connect_async_with_config(request, Some(config), false).await?;
+    Ok(socket)
+}
+
+async fn drive_socket(mut socket: Socket, mut requests: mpsc::Receiver<ControlCall>) -> Result<()> {
+    loop {
+        tokio::select! {
+            Some(call) = requests.recv() => {
+                if call.reply.is_closed() {
+                    continue;
                 }
-                tracing::warn!(%error, "workflow agent could not reach master");
+                let body = serde_json::to_string(&call.request)?;
+                if body.len() > MAX_CONTROL_BYTES {
+                    let _ = call.reply.send(ControlReply {
+                        status: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                        value: serde_json::value::RawValue::NULL.to_owned(),
+                    });
+                    continue;
+                }
+                let reply = tokio::time::timeout(WIRE_TIMEOUT, async {
+                    socket.send(Message::Text(body.into())).await?;
+                    loop {
+                        match socket.next().await.transpose()? {
+                            Some(Message::Text(reply)) => return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_str(&reply)?),
+                            Some(Message::Ping(_)) => socket.flush().await?,
+                            Some(Message::Pong(_)) => {},
+                            _ => return Err("master closed or sent an unexpected response".into()),
+                        }
+                    }
+                }).await??;
+                let _ = call.reply.send(reply);
+            }
+            incoming = socket.next() => {
+                match incoming.transpose()? {
+                    Some(Message::Ping(_)) => socket.flush().await?,
+                    Some(Message::Pong(_)) => {},
+                    _ => return Err("master closed or sent an unexpected message".into()),
+                }
             }
         }
     }
@@ -188,29 +291,20 @@ async fn expire_leases(journal: &JournalBackend) -> Result<()> {
 }
 
 async fn service_runs(
-    client: &Client,
-    base: &Url,
-    credential: &str,
+    control: &ControlClient,
     journal: &JournalBackend,
-    agent_id: &str,
-    environment: &serde_json::Value,
-    report: &AgentReport,
+    runner: &Runner<'_>,
 ) -> Result<()> {
-    let response = client
-        .post(base.join("pickup")?)
-        .bearer_auth(credential)
-        .send()
-        .await?;
-    let bundle = read_json::<Option<RunBundle>>(response, MAX_BUNDLE_BYTES).await?;
+    let bundle = query::<Option<RunBundle>>(control, "pickup", &(), MAX_BUNDLE_BYTES).await?;
     if let Some(bundle) = bundle {
-        bundle.verify_offline_grant(agent_id)?;
+        bundle.verify_offline_grant(runner.agent_id)?;
         let portable = bundle
             .run
             .plugin_bindings
             .iter()
             .flat_map(|bindings| bindings.iter())
             .all(|(kind, binding)| {
-                report.custom_nodes.iter().any(|node| {
+                runner.report.custom_nodes.iter().any(|node| {
                     node.node_type == *kind
                         && node.package_id == binding.plugin_id
                         && node.content_hash == binding.content_hash
@@ -221,13 +315,11 @@ async fn service_runs(
         }
         let id = bundle.assignment_id.clone();
         journal
-            .receive_run_bundle(bundle, Some(environment.clone()))
+            .receive_run_bundle(bundle, Some(runner.environment.clone()))
             .await?;
         let status = send(
-            client,
-            base,
+            control,
             "received",
-            credential,
             &serde_json::json!({"assignment_id":id}),
         )
         .await?;
@@ -235,12 +327,9 @@ async fn service_runs(
             return Err(format!("workflow bundle acknowledgement returned {status}").into());
         }
     }
-    let response = client
-        .post(base.join("commands")?)
-        .bearer_auth(credential)
-        .send()
-        .await?;
-    for command in read_json::<Vec<QueuedRunCommand>>(response, MAX_BUNDLE_BYTES).await? {
+    for command in
+        query::<Vec<QueuedRunCommand>>(control, "commands", &(), MAX_BUNDLE_BYTES).await?
+    {
         let command_id = command.command_id.clone();
         let error = journal
             .apply_agent_command(command)
@@ -248,10 +337,8 @@ async fn service_runs(
             .err()
             .map(|error| error.to_string().chars().take(512).collect::<String>());
         let status = send(
-            client,
-            base,
+            control,
             "command-ack",
-            credential,
             &serde_json::json!({"command_id":command_id,"error":error}),
         )
         .await?;
@@ -260,7 +347,7 @@ async fn service_runs(
         }
     }
     for trigger in journal.agent_runs().await {
-        match send(client, base, "authorize", credential, &trigger).await {
+        match send(control, "authorize", &trigger).await {
             Ok(StatusCode::NO_CONTENT) => {
                 journal
                     .agent_lease(&trigger.run_id, Some(ONLINE_LEASE))
@@ -272,24 +359,13 @@ async fn service_runs(
             _ => journal.agent_lease(&trigger.run_id, None).await?,
         }
     }
-    let response = client
-        .post(base.join("outstanding")?)
-        .bearer_auth(credential)
-        .send()
-        .await?;
-    for run_id in read_json::<Vec<String>>(response, 128 * 1024).await? {
+    for run_id in query::<Vec<String>>(control, "outstanding", &(), 128 * 1024).await? {
         let mut caught_up = true;
         for trigger in journal.agent_run_tree(&run_id).await? {
-            send_progress(client, base, credential, journal, &trigger.run_id).await?;
-            let response = client
-                .post(base.join("fact-cursor")?)
-                .bearer_auth(credential)
-                .json(&trigger)
-                .send()
-                .await?;
-            let cursor = read_json::<AgentFactCursor>(response, 4096).await?;
+            send_progress(control, journal, &trigger.run_id).await?;
+            let cursor = query::<AgentFactCursor>(control, "fact-cursor", &trigger, 4096).await?;
             if let Some(batch) = journal.agent_fact_page(trigger, cursor).await? {
-                let status = send(client, base, "facts", credential, &batch).await?;
+                let status = send(control, "facts", &batch).await?;
                 if status != StatusCode::NO_CONTENT {
                     return Err(format!("workflow fact acknowledgement returned {status}").into());
                 }
@@ -297,7 +373,7 @@ async fn service_runs(
             }
         }
         if let Some(result) = journal.agent_result(&run_id).await?.filter(|_| caught_up) {
-            let status = send(client, base, "finish", credential, &result).await?;
+            let status = send(control, "finish", &result).await?;
             if status != StatusCode::NO_CONTENT {
                 tracing::warn!(%run_id, %status, "master rejected workflow result");
             }
@@ -306,15 +382,9 @@ async fn service_runs(
     Ok(())
 }
 
-async fn send_progress(
-    client: &Client,
-    base: &Url,
-    credential: &str,
-    journal: &JournalBackend,
-    run: &str,
-) -> Result<()> {
+async fn send_progress(control: &ControlClient, journal: &JournalBackend, run: &str) -> Result<()> {
     if let Some(progress) = journal.agent_progress(run).await? {
-        let status = send(client, base, "progress", credential, &progress).await?;
+        let status = send(control, "progress", &progress).await?;
         if status != StatusCode::NO_CONTENT {
             tracing::warn!(run_id=run, %status, "master rejected workflow progress");
         }
@@ -322,19 +392,23 @@ async fn send_progress(
     Ok(())
 }
 
-async fn read_json<T: serde::de::DeserializeOwned>(
-    response: reqwest::Response,
+async fn query<T: serde::de::DeserializeOwned>(
+    control: &ControlClient,
+    method: &str,
+    params: &impl serde::Serialize,
     limit: usize,
 ) -> Result<T> {
-    let mut response = response.error_for_status()?;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > limit.saturating_sub(bytes.len()) {
-            return Err("workflow agent response exceeds byte limit".into());
-        }
-        bytes.extend_from_slice(&chunk);
+    let reply = control
+        .call(method, params)
+        .await
+        .ok_or("workflow agent request interrupted")?;
+    if reply.status != StatusCode::OK.as_u16() {
+        return Err(format!("master returned status {} for {method}", reply.status).into());
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    if reply.value.get().len() > limit {
+        return Err("workflow agent response exceeds byte limit".into());
+    }
+    Ok(serde_json::from_str(reply.value.get())?)
 }
 
 async fn shutdown_signal() -> std::io::Result<()> {
@@ -353,6 +427,11 @@ async fn shutdown_signal() -> std::io::Result<()> {
 
 fn control_url(value: &str) -> Result<Url> {
     let mut url = Url::parse(value)?;
+    match url.scheme() {
+        "wss" => url.set_scheme("https").expect("HTTPS scheme"),
+        "ws" => url.set_scheme("http").expect("HTTP scheme"),
+        _ => {}
+    }
     if (url.scheme() != "https" && !(url.scheme() == "http" && loopback(&url)))
         || url.host().is_none()
         || !url.username().is_empty()
@@ -362,10 +441,9 @@ fn control_url(value: &str) -> Result<Url> {
     {
         return Err("workflow agent master URL requires HTTPS or loopback HTTP".into());
     }
-    url.set_path(&format!(
-        "{}{CONTROL_PATH}/",
-        url.path().trim_end_matches('/')
-    ));
+    let path = url.path().trim_end_matches('/');
+    let prefix = path.strip_suffix(CONTROL_PATH).unwrap_or(path);
+    url.set_path(&format!("{prefix}{CONTROL_PATH}/"));
     Ok(url)
 }
 
@@ -379,19 +457,15 @@ fn loopback(url: &Url) -> bool {
 }
 
 async fn send(
-    client: &Client,
-    base: &Url,
-    endpoint: &str,
-    token: &str,
-    payload: &impl serde::Serialize,
+    control: &ControlClient,
+    method: &str,
+    params: &impl serde::Serialize,
 ) -> Result<StatusCode> {
-    Ok(client
-        .post(base.join(endpoint)?)
-        .bearer_auth(token)
-        .json(payload)
-        .send()
-        .await?
-        .status())
+    let reply = control
+        .call(method, params)
+        .await
+        .ok_or("workflow agent request interrupted")?;
+    Ok(StatusCode::from_u16(reply.status)?)
 }
 
 async fn probe(executor: &ExecutorInvocation, slots: u32) -> Result<AgentReport> {
@@ -433,14 +507,17 @@ struct LocalIdentity {
     agent_id: String,
     enrollment_digest: String,
     credential: String,
+    #[serde(default)]
+    slots: Option<u32>,
 }
 
-fn local_credential(
+fn local_identity(
     dir: &Path,
-    master: &Url,
-    agent_id: &str,
+    master: Option<Url>,
+    agent_id: Option<&str>,
     enrollment: Option<&str>,
-) -> Result<String> {
+    slots: Option<u32>,
+) -> Result<LocalIdentity> {
     use sha2::{Digest, Sha256};
     let path = dir.join("credential");
     let digest = enrollment
@@ -449,40 +526,49 @@ fn local_credential(
     if enrollment.is_some() && digest.is_none() {
         return Err("invalid workflow agent enrollment token".into());
     }
-    match std::fs::read_to_string(&path) {
-        Ok(saved) => {
-            let identity: LocalIdentity = serde_json::from_str(&saved)?;
-            if identity.master != master.as_str() || identity.agent_id != agent_id {
-                return Err(
-                    "workflow agent state directory belongs to another master or agent".into(),
-                );
-            }
-            if !valid_digest(&identity.credential) {
-                return Err("invalid local workflow agent credential".into());
-            }
-            if digest
-                .as_ref()
-                .is_none_or(|value| value == &identity.enrollment_digest)
-            {
-                return Ok(identity.credential);
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    let saved: Option<LocalIdentity> = match std::fs::read_to_string(&path) {
+        Ok(saved) => Some(serde_json::from_str(&saved)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+    let master = master.as_ref().map(Url::as_str);
+    if let Some(identity) = &saved {
+        if master.is_some_and(|master| master != identity.master)
+            || agent_id.is_some_and(|agent_id| agent_id != identity.agent_id)
+        {
+            return Err("workflow agent state directory belongs to another master or agent".into());
+        }
+        if !valid_name(&identity.agent_id) || !valid_digest(&identity.credential) {
+            return Err("invalid local workflow agent identity".into());
+        }
+        if digest
+            .as_ref()
+            .is_none_or(|value| value == &identity.enrollment_digest)
+        {
+            return Ok(saved.unwrap());
+        }
     }
+    let master = master
+        .or(saved.as_ref().map(|identity| identity.master.as_str()))
+        .ok_or("first registration requires --master-url")?;
+    let agent_id = agent_id
+        .or(saved.as_ref().map(|identity| identity.agent_id.as_str()))
+        .filter(|id| valid_name(id))
+        .ok_or("first registration requires a valid --agent-id")?;
     let digest = digest.ok_or("workflow agent enrollment token required")?;
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| "cannot generate workflow agent credential")?;
     let credential = hex::encode(bytes);
     let identity = LocalIdentity {
-        master: master.as_str().into(),
+        master: master.into(),
         agent_id: agent_id.into(),
         enrollment_digest: digest,
-        credential: credential.clone(),
+        credential,
+        slots: slots.or_else(|| saved.as_ref().and_then(|identity| identity.slots)),
     };
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(&serde_json::to_vec(&identity)?)?;
     file.as_file().sync_all()?;
     file.persist(&path)?;
-    Ok(credential)
+    Ok(identity)
 }

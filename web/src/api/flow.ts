@@ -25,8 +25,8 @@ import type {
   RunRecord,
   RunStats,
   Schedule,
-  PluginInfo,
-  PluginViolation,
+  CustomNodePackageInfo,
+  CustomNodeViolation,
   SecretInfo,
   Timeline,
   VersionMeta,
@@ -41,13 +41,13 @@ export async function listNodeTypes(): Promise<NodeTypeDesc[]> {
   return r.node_types;
 }
 
-/** plugins.list：已部署插件（manifest 发现；id/版本/节点类型/配置面/投影） */
-export async function listPlugins(): Promise<PluginInfo[]> {
-  const r = await client.call<{ plugins: PluginInfo[] }>("custom_nodes.list", {});
+/** custom_nodes.list：已部署自定义节点包（manifest 发现；id/版本/节点类型/配置面/投影） */
+export async function listCustomNodes(): Promise<CustomNodePackageInfo[]> {
+  const r = await client.call<{ plugins: CustomNodePackageInfo[] }>("custom_nodes.list", {});
   return r.plugins;
 }
 
-export interface PluginMutationResult {
+export interface CustomNodeMutationResult {
   plugin_id: string;
   executor_reload_required: boolean;
   replaced?: boolean;
@@ -56,16 +56,16 @@ export interface PluginMutationResult {
   already_absent?: boolean;
   trash?: string | null;
 }
-export function installPlugin(source: string, replace: boolean, requestId: string): Promise<PluginMutationResult> {
+export function installCustomNode(source: string, replace: boolean, requestId: string): Promise<CustomNodeMutationResult> {
   return client.call("custom_nodes.install", { source, replace, request_id: requestId });
 }
-export function uninstallPlugin(pluginId: string, stopFirst: boolean, requestId: string): Promise<PluginMutationResult> {
+export function uninstallCustomNode(pluginId: string, stopFirst: boolean, requestId: string): Promise<CustomNodeMutationResult> {
   return client.call("custom_nodes.uninstall", { plugin_id: pluginId, stop_first: stopFirst, request_id: requestId });
 }
 
-/** plugins.recheck：插件升级后按当前 manifest 重校验全部已发布定义 */
-export async function recheckPlugins(): Promise<PluginViolation[]> {
-  const r = await client.call<{ violations: PluginViolation[] }>("custom_nodes.recheck", {});
+/** custom_nodes.recheck：自定义节点包升级后按当前 manifest 重校验全部已发布定义 */
+export async function recheckCustomNodes(): Promise<CustomNodeViolation[]> {
+  const r = await client.call<{ violations: CustomNodeViolation[] }>("custom_nodes.recheck", {});
   return r.violations;
 }
 

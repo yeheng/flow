@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn plugins_root() -> Option<PathBuf> {
+pub fn custom_nodes_root() -> Option<PathBuf> {
     std::env::var_os("FLOW_CUSTOM_NODES_DIR")
         .or_else(|| std::env::var_os("FLOW_PLUGINS_DIR"))
         .map(PathBuf::from)
@@ -25,7 +25,7 @@ pub const PUBLICATION_REVISION: &str = ".publish-revision";
 
 /// The writer replaces this small file atomically after changing the live tree.
 pub fn publication_revision() -> io::Result<Option<String>> {
-    let Some(root) = plugins_root() else {
+    let Some(root) = custom_nodes_root() else {
         return Ok(None);
     };
     match std::fs::read_to_string(root.join(PUBLICATION_REVISION)) {

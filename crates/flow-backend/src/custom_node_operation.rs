@@ -1,7 +1,7 @@
 //! Durable mutation intent. Callers own the plugin reservation and publication lease.
 //! No method here starts/stops processes or writes journal grants.
-use crate::plugin_bundle::{self, BundleError, MARKER};
-use flow_config::plugin_fs::RootLease;
+use crate::custom_node_bundle::{self, BundleError, MARKER};
+use flow_config::custom_node_fs::RootLease;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -225,8 +225,8 @@ impl Operation {
             ));
         }
         if receipt.phase == Phase::Completed {
-            plugin_bundle::sync_file(&fs::File::open(&path)?)?;
-            plugin_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
+            custom_node_bundle::sync_file(&fs::File::open(&path)?)?;
+            custom_node_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
         }
         Ok(Some(receipt))
     }
@@ -238,18 +238,19 @@ impl Operation {
         plugin_id: &str,
     ) -> Result<Self> {
         validate_id(plugin_id)?;
+        // Existing receipt identities use these method names regardless of the RPC alias.
         if !matches!(method, "plugins.install" | "plugins.uninstall")
             || request_id.is_empty()
             || request_id.len() > 128
         {
             return Err(OperationError::Invalid(
-                "invalid plugin operation identity".into(),
+                "invalid custom-node operation identity".into(),
             ));
         }
         create_durable_root(root)?;
         let root = root.canonicalize()?;
         // Fail before creating any intent if directory sync is unsupported.
-        plugin_bundle::sync_dir(&root)?;
+        custom_node_bundle::sync_dir(&root)?;
         let _ops = RootLease::operations(&root)?;
         for name in [".ops", ".staging", ".trash"] {
             let path = root.join(name);
@@ -265,9 +266,9 @@ impl Operation {
                 }
                 Err(error) => return Err(error.into()),
             }
-            plugin_bundle::sync_dir(&path)?;
+            custom_node_bundle::sync_dir(&path)?;
         }
-        plugin_bundle::sync_dir(&root)?;
+        custom_node_bundle::sync_dir(&root)?;
         let key = hex::encode(Sha256::digest(format!("{method}\0{request_id}").as_bytes()));
         let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(arguments)?));
         let path = root.join(".ops").join(&key);
@@ -293,7 +294,7 @@ impl Operation {
                 let old: Receipt = serde_json::from_slice(&fs::read(path)?)?;
                 if old.plugin_id == plugin_id && old.phase != Phase::Completed {
                     return Err(OperationError::Conflict(format!(
-                        "unfinished plugin operation {}; retry its original request",
+                        "unfinished custom-node operation {}; retry its original request",
                         old.operation_id
                     )));
                 }
@@ -329,12 +330,12 @@ impl Operation {
             .open(lock_path)?;
         worker.try_lock_exclusive().map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
-                OperationError::Conflict("plugin operation in progress".into())
+                OperationError::Conflict("custom-node operation in progress".into())
             } else {
                 e.into()
             }
         })?;
-        plugin_bundle::sync_file(&worker)?;
+        custom_node_bundle::sync_file(&worker)?;
         let operation = Self {
             root,
             key,
@@ -384,7 +385,7 @@ impl Operation {
             }
             require_identity(&path, expected.as_ref().ok_or_else(missing)?)?;
             fs::remove_dir_all(&path)?;
-            plugin_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
+            custom_node_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
         }
         Ok(())
     }
@@ -419,7 +420,7 @@ impl Operation {
                 return Err(superseded());
             }
             fs::remove_dir_all(self.stage())?;
-            plugin_bundle::sync_dir(&self.root.join(".staging"))?;
+            custom_node_bundle::sync_dir(&self.root.join(".staging"))?;
         }
         Ok(())
     }
@@ -431,7 +432,7 @@ impl Operation {
             generation: uuid::Uuid::now_v7().to_string(),
             bundle_digest,
         };
-        if plugin_bundle::digest(&self.stage())? != identity.bundle_digest {
+        if custom_node_bundle::digest(&self.stage())? != identity.bundle_digest {
             return Err(superseded());
         }
         atomic_json(&self.stage().join(MARKER), &identity)?;
@@ -559,20 +560,20 @@ impl Operation {
             &self.root.join(".staging"),
             &self.root.join(".trash"),
         ] {
-            plugin_bundle::sync_dir(directory)?;
+            custom_node_bundle::sync_dir(directory)?;
         }
         if matches!(
             self.receipt.phase,
             Phase::PublishIntent | Phase::RemoveIntent
         ) {
             atomic_json(
-                &self.root.join(flow_config::plugin_fs::PUBLICATION_REVISION),
+                &self.root.join(flow_config::custom_node_fs::PUBLICATION_REVISION),
                 &self.receipt.operation_id,
             )?;
         }
         self.receipt.phase = Phase::Completed;
         self.save()?;
-        crate::plugin_scan::invalidate(&self.root);
+        crate::custom_node_catalog::invalidate(&self.root);
         Ok(result)
     }
     fn save(&self) -> Result<()> {
@@ -598,7 +599,7 @@ impl Operation {
                 )
             {
                 return Err(OperationError::Conflict(format!(
-                    "unfinished plugin operation {} for {}; retry its original request",
+                    "unfinished custom-node operation {} for {}; retry its original request",
                     receipt.operation_id, receipt.plugin_id
                 )));
             }
@@ -614,7 +615,7 @@ pub fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || id.starts_with('.')
-        || !plugin_bundle::normal_path(id)
+        || !custom_node_bundle::normal_path(id)
         || Path::new(id).components().count() != 1
         || id.contains(['/', '\\'])
     {
@@ -666,7 +667,7 @@ pub(crate) fn is_draining(root: &Path, id: &str) -> Result<bool> {
 
 impl Operation {
     pub(crate) fn mark_draining(&self) -> Result<()> {
-        let _lease = flow_config::plugin_fs::RootLease::exclusive(self.root())?;
+        let _lease = flow_config::custom_node_fs::RootLease::exclusive(self.root())?;
         self.record_drain(self.target_identity()?.as_ref())
     }
 
@@ -684,7 +685,7 @@ impl Operation {
     pub(crate) fn clear_draining(&self) -> Result<()> {
         let directory = self.root().join(".draining");
         match fs::remove_file(directory.join(&self.receipt.plugin_id)) {
-            Ok(()) => Ok(plugin_bundle::sync_dir(&directory)?),
+            Ok(()) => Ok(custom_node_bundle::sync_dir(&directory)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -701,7 +702,7 @@ fn identity(path: &Path, create: bool) -> Result<Option<Identity>> {
         return Err(superseded());
     }
     let marker = path.join(MARKER);
-    let digest = plugin_bundle::digest(path)?;
+    let digest = custom_node_bundle::digest(path)?;
     match fs::symlink_metadata(&marker) {
         Ok(metadata) => {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -744,7 +745,7 @@ fn require_identity(path: &Path, expected: &Identity) -> Result<()> {
     }
 }
 fn missing() -> OperationError {
-    OperationError::Conflict("plugin recovery evidence missing".into())
+    OperationError::Conflict("custom-node recovery evidence missing".into())
 }
 fn create_durable_root(root: &Path) -> Result<()> {
     let absolute = std::path::absolute(root)?;
@@ -759,13 +760,13 @@ fn create_durable_root(root: &Path) -> Result<()> {
     fs::create_dir_all(&absolute)?;
     // Persist each newly created directory and the ancestor entry linking it.
     for directory in missing {
-        plugin_bundle::sync_dir(&directory)?;
+        custom_node_bundle::sync_dir(&directory)?;
     }
-    plugin_bundle::sync_dir(existing)?;
+    custom_node_bundle::sync_dir(existing)?;
     Ok(())
 }
 fn superseded() -> OperationError {
-    OperationError::Conflict("plugin operation superseded".into())
+    OperationError::Conflict("custom-node operation superseded".into())
 }
 fn durable_rename(from: &Path, to: &Path) -> Result<()> {
     #[cfg(test)]
@@ -782,8 +783,8 @@ fn durable_rename(from: &Path, to: &Path) -> Result<()> {
             format!("rename {} -> {}: {error}", from.display(), to.display()),
         )
     })?;
-    plugin_bundle::sync_dir(from.parent().ok_or_else(missing)?)?;
-    plugin_bundle::sync_dir(to.parent().ok_or_else(missing)?)?;
+    custom_node_bundle::sync_dir(from.parent().ok_or_else(missing)?)?;
+    custom_node_bundle::sync_dir(to.parent().ok_or_else(missing)?)?;
     Ok(())
 }
 #[cfg(test)]
@@ -796,9 +797,9 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
         .open(&temporary)?;
     file.write_all(&serde_json::to_vec(value)?)?;
     file.flush()?;
-    plugin_bundle::sync_file(&file)?;
+    custom_node_bundle::sync_file(&file)?;
     fs::rename(&temporary, path)?;
-    plugin_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
+    custom_node_bundle::sync_dir(path.parent().ok_or_else(missing)?)?;
     Ok(())
 }
 
@@ -820,7 +821,7 @@ mod tests {
     }
     fn sealed(root: &Path, source: &Path, request: &str) -> Operation {
         let mut op = begin(root, request, "plugins.install");
-        let bundle = plugin_bundle::capture(source, &op.stage(), root).unwrap();
+        let bundle = custom_node_bundle::capture(source, &op.stage(), root).unwrap();
         op.seal(bundle.bundle_digest).unwrap();
         op
     }
@@ -843,7 +844,7 @@ mod tests {
             .remove_intent(identity, json!({"ok":true}))
             .unwrap_err()
             .to_string()
-            .contains("unfinished plugin operation"));
+            .contains("unfinished custom-node operation"));
         assert!(!root.join("other").exists());
     }
 
@@ -887,11 +888,11 @@ mod tests {
             let source = source(temp.path(), "source");
             let mut op = sealed(&root, &source, "durability");
             let _lease = RootLease::exclusive(&root).unwrap();
-            plugin_bundle::SYNC_FAILURE.with(|fault| fault.set(Some(boundary)));
+            custom_node_bundle::SYNC_FAILURE.with(|fault| fault.set(Some(boundary)));
             let outcome = op
                 .install_intent(None, json!({"ok":true}))
                 .and_then(|_| op.recover());
-            plugin_bundle::SYNC_FAILURE.with(|fault| fault.set(None));
+            custom_node_bundle::SYNC_FAILURE.with(|fault| fault.set(None));
             if outcome.is_err() {
                 failures += 1;
             }
@@ -942,7 +943,7 @@ mod tests {
         fs::rename(op.live(), op.trash()).unwrap();
         // A later same-ID install with exactly the same package bytes.
         let later = source_fixture(temp.path());
-        plugin_bundle::capture(&later, &op.live(), &root).unwrap();
+        custom_node_bundle::capture(&later, &op.live(), &root).unwrap();
         let new_identity = op.target_identity().unwrap().unwrap();
         drop(op);
         let mut retry = begin(&root, "remove", "plugins.uninstall");
@@ -986,7 +987,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("evidence missing"));
-        plugin_bundle::capture(&source, &op.live(), &root).unwrap();
+        custom_node_bundle::capture(&source, &op.live(), &root).unwrap();
         op.target_identity().unwrap(); // Assign another generation, even though bytes match.
         assert!(op.recover().unwrap_err().to_string().contains("superseded"));
         assert!(op.live().exists());
@@ -1005,16 +1006,16 @@ mod tests {
         let error = Operation::begin(&root, "plugins.uninstall", "second", &json!({}), "demo")
             .err()
             .unwrap();
-        assert!(error.to_string().contains("unfinished plugin operation"));
+        assert!(error.to_string().contains("unfinished custom-node operation"));
         assert!(!root.join("demo").exists());
     }
     #[test]
     fn bundle_digest_detects_ui_changes_without_changing_grant_identity() {
         let temp = tempfile::tempdir().unwrap();
         let source = source(temp.path(), "source");
-        let old = plugin_bundle::inspect(&source).unwrap();
+        let old = custom_node_bundle::inspect(&source).unwrap();
         fs::write(source.join("ui.html"), b"new ui").unwrap();
-        let new = plugin_bundle::inspect(&source).unwrap();
+        let new = custom_node_bundle::inspect(&source).unwrap();
         assert_eq!(old.content_hash, new.content_hash);
         assert_ne!(old.bundle_digest, new.bundle_digest);
     }
@@ -1026,10 +1027,10 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let source = source(temp.path(), "source");
         std::os::unix::fs::symlink("entry", source.join("link")).unwrap();
-        assert!(plugin_bundle::capture(&source, &root.join("stage"), &root).is_err());
+        assert!(custom_node_bundle::capture(&source, &root.join("stage"), &root).is_err());
         fs::remove_file(source.join("link")).unwrap();
         fs::write(source.join(MARKER), b"reserved").unwrap();
-        assert!(plugin_bundle::capture(&source, &root.join("stage"), &root).is_err());
-        assert!(plugin_bundle::capture(temp.path(), &root.join("stage"), &root).is_err());
+        assert!(custom_node_bundle::capture(&source, &root.join("stage"), &root).is_err());
+        assert!(custom_node_bundle::capture(temp.path(), &root.join("stage"), &root).is_err());
     }
 }

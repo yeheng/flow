@@ -7,10 +7,10 @@
 //! 会话模型：与派发生命周期 1:1——runtime 每次 invoke 开新会话（spawn →
 //! 握手 → invoke → shutdown），本进程循环只是防御性地多接几轮。
 //!
-//! 环境事实：插件进程环境是宿主白名单注入的（PATH/HOME/TMPDIR 在内，
+//! 环境事实：节点包进程环境是宿主白名单注入的（PATH/HOME/TMPDIR 在内，
 //! 见 flow-node-runtime `plugin_env`）——node 从 PATH 解析，playwright
 //! 浏览器缓存落在 HOME 下的默认位置。runtime 目录不经环境变量，按
-//! `current_exe() → ../runtime` 定位（部署布局由 install-plugins.sh 钉死）。
+//! `current_exe() → ../runtime` 定位（部署布局由 install-custom-nodes.sh 钉死）。
 
 use serde_json::Value;
 
@@ -115,8 +115,8 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
         let _ = try_write(&mut writer, &Message::Response(response)).await;
         return Err(SessionError::Closed);
     }
-    // master_permit_v1：受管插件（manifest 声明了 [permissions]）必须协商；
-    // 本插件不发反向 permission/request（授权在 runtime 派发前完成），
+    // master_permit_v1：受管自定义节点包（manifest 声明了 [permissions]）必须协商；
+    // 本自定义节点包不发反向 permission/request（授权在 runtime 派发前完成），
     // 但能力目录按 wire.md §3.3 如实声明。
     let result = InitializeResult {
         protocol_version: flow_custom_node_sdk::protocol::PROTOCOL_VERSION,
@@ -134,7 +134,7 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
     while let Some(message) = read_message_opt(&mut reader).await? {
         let request = match message {
             Message::Request(request) => request,
-            // 通知（取消等）与迟到响应：忽略——执行由插件侧超时兜底。
+            // 通知（取消等）与迟到响应：忽略——执行由自定义节点包侧超时兜底。
             _ => continue,
         };
         match request.method.as_str() {
@@ -190,7 +190,7 @@ where
             return write_message(writer, &error).await;
         }
     };
-    // 插件根按部署布局定位（current_exe → 上两级）。
+    // 自定义节点包根按部署布局定位（current_exe → 上两级）。
     let plugin_root = plugin_root_near(&std::env::current_exe().unwrap_or_default())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     tracing::info!(

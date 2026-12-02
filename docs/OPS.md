@@ -20,10 +20,13 @@
 ```
 dist/journal/
   run-server.sh          # 入口脚本
+  custom-nodes/          # Harness 和 LLM 的可安装包
   bin/
     flow-journal-server  # 产品服务（WS RPC + cron + webhook + 下载）
     flow-executor        # 受管理执行子进程（被 server/agent 召唤）
-    flow-agent           # 远程执行中继
+    flow-agent           # 远程执行中继与整次工作流 Agent
+    flow-harness-node    # Harness agent 模式实现
+    flow-llm-node        # LLM 请求实现
     flow-cli             # 命令行客户端（纯 RPC）
     flow-journal-tool    # journal 离线维护
     flow-journal-bench   # 写入基准
@@ -42,7 +45,7 @@ FLOW_EXECUTOR_BIN 显式路径（最高优先）
 **不静默回退**。缺执行器时 server 明确起不来，不会退化成进程内执行——
 进程内执行模式已全平台删除。
 
-### 1.2 三种部署形态
+### 1.2 部署形态
 
 #### A. 单机（默认，`mode = "ipc"`）
 
@@ -75,21 +78,38 @@ flow-agent 机（N 台）：
 
 #### D. 整次 workflow 由 Agent 执行
 
-在 workflow 定义中增加 `"runs_on": {"tags": ["pool:build", "os:linux"]}`，使用
-semantics 2。Master 的 HTTP 端口提供 `/workflow-agents/v1`，跨机器使用
-HTTPS 反代。Agent 仅在回环地址接受 HTTP。
+在 workflow 定义中使用 semantics 2，并增加 `"runs_on": {"tags": ["pool:build", "os:linux"]}`。
+Master 在 Journal HTTP 端口提供 WebSocket 路径 `/workflow-agents/v1`。跨机器部署时，
+HTTPS 反代需要转发 WebSocket Upgrade 请求和认证请求头。回环地址也支持 `ws://`。
+
+在「Agent 节点」（`/agents`）或 CLI 中生成邀请并授予工作流权限：
 
 ```sh
 flow-cli journal agents invite build-a --label pool:build --slots 4
-flow-agent --master-url https://flow.example.com --agent-id build-a --slots 4
 flow-cli journal agents permission build-a WORKFLOW_ID --allow true
-flow-cli journal agents offline build-a WORKFLOW_ID 3600
 ```
 
-首次启动 agent 前设置 `FLOW_AGENT_ENROLLMENT_TOKEN` 为邀请中返回的一次性令牌。
-Agent 的凭据和本地 Journal 缺省位于 `FLOW_HOME/workflow-agent`，后续使用同一
-目录启动。为不同 agent 进程配置各自的 `--state-dir`。也可在设置页管理
-Agent 节点、编辑标签和槽位、授予 workflow 执行权限、签发离线许可。
+首次启动时将邀请令牌设为 `FLOW_AGENT_ENROLLMENT_TOKEN`，在 Runner 主机运行：
+
+```sh
+flow-agent --master-url wss://flow.example.com/workflow-agents/v1 --agent-id build-a
+```
+
+Runner 的入口是 `crates/flow-agent/src/main.rs`。从 CI 下载目标平台对应的
+`flow-<target>` artifact，解开其中的 zip 后，将 `flow-agent` 与 `flow-executor`
+放在 Runner 主机的同一目录。Windows 上两者均带 `.exe` 后缀。
+也可从仓库根目录运行 `cargo build --locked --release -p flow-agent -p flow-node-runtime --bins`。
+
+Runner 在升级连接时注册。上报、领任务、授权、操作凭据和结果回传复用同一条 WebSocket，
+断线后自动重连，每个 Runner ID 同时保留一条会话。Master 地址、身份和凭据保存在 Runner 的状态目录中，缺省为
+`FLOW_HOME/workflow-agent`。后续可直接运行 `flow-agent`。使用自定义状态目录时，
+每次传入同一个 `--state-dir`。同一台机器可为不同 Runner 指定各自的目录。
+
+签发可选的离线许可：
+
+```sh
+flow-cli journal agents offline build-a WORKFLOW_ID 3600
+```
 
 `flow-cli journal agents drain build-a --grace-seconds 300` 停止接收新 Run，
 宽限期结束后停止续发在线许可。正常移除要求 Run 已结清。强制移除会撤销
@@ -100,6 +120,28 @@ Agent 节点、编辑标签和槽位、授予 workflow 执行权限、签发离�
 运行的非秘密配置由 `FLOW_AGENT_WORKFLOW_ENV` 提供，值为 JSON 对象。操作密钥
 在执行时由 master 按权限即时提供，断网期间需要密钥的操作等待 master。
 运行详情显示分配状态。已同步的节点和审计事实通过 `run.agent_facts` 按游标读取。
+
+### 1.3 部署自定义节点
+
+在「设置 → 自定义节点与服务」中输入主控可读的包目录，或运行以下命令：
+
+```sh
+flow-cli journal custom-nodes install --source /srv/staging/my-node
+flow-cli journal custom-nodes list
+flow-cli journal custom-nodes recheck
+```
+
+开发环境可用以下命令构建并安装仓库提供的三个包：
+
+```sh
+cargo build --locked -p flow-harness-node -p flow-llm-node -p flow-playwright-node
+sh scripts/install-custom-nodes.sh
+```
+
+安装目录按 `FLOW_CUSTOM_NODES_DIR`、兼容变量
+`FLOW_PLUGINS_DIR`、`<FLOW_HOME>/custom-nodes` 取值。两项变量均未设置时，
+若只有旧的 `<FLOW_HOME>/plugins`，继续从旧目录加载。常驻服务、远程发布和部署
+兼容细节见[自定义节点包的常驻服务与 Web UI](features/custom-node-services.md)。
 
 ---
 
@@ -148,17 +190,6 @@ wss_addr = null                   # 代理终止 TLS 场景；与 [[execution.re
 # token = "…"                      # id/token 在表内都不得重复（token→身份必须一对一）
 # data_addr 已废弃：值被忽略，仅为存量配置兼容保留
 #   （上联自 v4 单流化起只有一条连接，v5 延续；不存在独立的 data 通道）
-
-[agent]                           # flow-agent 侧
-agent_id = null                   # 须与客户端证书 CN 一致
-control_addr = null
-ca_cert = null
-cert = null
-key = null
-executor_bin = null
-slots = 4                         # 必须 > 0
-wss_url = null                    # 优先于 mTLS 直连
-token = null
 
 [journal]
 addr = "127.0.0.1:9802"           # WS RPC
@@ -239,7 +270,7 @@ dist/journal/run-server.sh
 flow-agent \
   --control-addr master.example.com:9700 \
   --agent-id agent-01 \
-  --ca /etc/flow/ca.pem \
+  --ca-cert /etc/flow/ca.pem \
   --cert /etc/flow/agent-01.pem \
   --key /etc/flow/agent-01.key \
   --slots 8
@@ -252,7 +283,7 @@ flow-agent \
   master 侧按 `[[execution.remote.agents]]` 的 token→agent_id 映射表反查身份，
   自报的 `x-flow-agent-id` 头只做一致性断言（不匹配即 401）。
 
-**优先级**：`CLI flag > env > flow.toml [agent] > 报错`。
+逐节点 Worker 中继的连接参数来自 CLI 参数与对应环境变量，CLI 参数优先。旧 `[agent]` 分区在读取时忽略，保存配置时移除。
 `--data-addr` 已废弃——上联自 v4 单流化起就是单条 TLS 连接（v5 延续），该参数被
 忽略（不报错，只为存量脚本兼容）。所谓「单流」是指控制语义与 data 语义的帧复用
 同一条物理连接，靠接收侧的帧预算分类区分，**不是**有两条连接。

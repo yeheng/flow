@@ -8,7 +8,7 @@ publish = false
 #
 # 方法层契约（`llm/invoke`，见本目录 README.md）：请求带方法/URL/头/体/
 # 代理/超时/凭据，响应用二进制帧回传 body 字节 + JSON-RPC 摘要。授权与
-# 审计不在这里——runtime 先拿 permit 才会 invoke 本插件。
+# 审计不在这里——runtime 先拿 permit 才会 invoke 本节点。
 
 [lib]
 name = "flow_llm_node"

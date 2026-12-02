@@ -52,7 +52,7 @@ enum Undo {
     Value(flow_facts::value::ValueUndo),
     /// 写者纪元前像。
     Epoch(u64),
-    /// 插件授予前像（键 → 旧授予；None = 此前未授予）。
+    /// 自定义节点包授予前像（键 → 旧授予；None = 此前未授予）。
     PluginGrant(String, Option<Box<PluginGrant>>),
 }
 
@@ -158,7 +158,7 @@ impl UndoLog {
             }
             // 纪元只有一个标量，旧值本身就是完整前像。
             EventKind::MasterEpochStarted => self.0.push(Undo::Epoch(state.master_epoch)),
-            // 插件授予按 (id, hash) 键整体替换：旧条目可能不存在。
+            // 自定义节点包授予按 (id, hash) 键整体替换：旧条目可能不存在。
             EventKind::PluginGrantUpserted => {
                 let key = string(p, "plugin_id").and_then(|id| {
                     string(p, "content_hash").map(|hash| PluginGrant::key(&id, &hash))

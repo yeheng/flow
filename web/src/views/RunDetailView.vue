@@ -16,7 +16,7 @@ import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import { confirmDialog } from "../state/modal";
 import type { Definition, RunEvent, RunRecord } from "../types";
-import RunPluginTabs from "../components/RunPluginTabs.vue";
+import RunServiceTabs from "../components/RunServiceTabs.vue";
 import RunCanvas from "../components/RunCanvas.vue";
 import RunMonitor from "../components/RunMonitor.vue";
 import LogConsole from "../components/LogConsole.vue";
@@ -33,7 +33,7 @@ const router = useRouter();
 
 const record = ref<RunRecord | null>(null);
 const live = ref(false);
-const pluginTabActive=ref(false);
+const serviceTabActive=ref(false);
 const environment = ref<{ id: string; revision: number } | null>(null);
 const worker = ref<api.WorkflowAgentRun | null>(null);
 const workerLabels: Record<api.WorkflowAgentRun["state"], string> = {
@@ -461,8 +461,8 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <RunPluginTabs :key="props.runId" :run-id="props.runId" @active="pluginTabActive=$event" />
-    <section v-show="!pluginTabActive" class="center">
+    <RunServiceTabs :key="props.runId" :run-id="props.runId" @active="serviceTabActive=$event" />
+    <section v-show="!serviceTabActive" class="center">
       <RunCanvas
         v-if="definition"
         :definition="definition"
@@ -473,7 +473,7 @@ onUnmounted(() => {
       <div v-else class="canvas-hint">工作流定义不可用，仅展示时间线</div>
     </section>
 
-    <div v-show="!pluginTabActive" ref="bottomEl" class="bottom" :style="{ height: bottomResize.size.value + 'px' }">
+    <div v-show="!serviceTabActive" ref="bottomEl" class="bottom" :style="{ height: bottomResize.size.value + 'px' }">
       <ResizeHandle
         orientation="horizontal"
         class="edge-top"

@@ -214,7 +214,7 @@ impl ResidentService {
         config: SpawnConfig,
         methods: Vec<String>,
         host: Option<HostHandler>,
-        lease: Option<flow_config::plugin_fs::RootLease>,
+        lease: Option<flow_config::custom_node_fs::RootLease>,
     ) -> Result<Arc<Self>, String> {
         #[cfg(not(unix))]
         if config.challenge.is_none() {
@@ -344,7 +344,7 @@ impl ResidentService {
         entry: std::path::PathBuf,
         methods: Vec<String>,
         host: HostHandler,
-        lease: flow_config::plugin_fs::RootLease,
+        lease: flow_config::custom_node_fs::RootLease,
     ) -> Result<Arc<Self>, String> {
         Self::start_with_host_lease(
             Self::installed_config(entry)?,
@@ -643,25 +643,25 @@ impl JournalBackend {
         }
         let _starting = self.reserve_service_start(&id).map_err(invalid)?;
         // The plugin root lease spans discovery and process startup, outside the registry lock.
-        let defaults = self.plugin_defaults();
+        let defaults = self.custom_node_defaults();
         let selected_id = id.clone();
         let (lease, entry, declaration, html) = tokio::task::spawn_blocking(move || {
-            let root = flow_config::plugin_fs::plugins_root()
-                .ok_or_else(|| invalid("plugin root unavailable"))?;
-            let lease = flow_config::plugin_fs::RootLease::shared(&root)
+            let root = flow_config::custom_node_fs::custom_nodes_root()
+                .ok_or_else(|| invalid("custom-node root unavailable"))?;
+            let lease = flow_config::custom_node_fs::RootLease::shared(&root)
                 .map_err(|error| invalid(error.to_string()))?;
-            if crate::plugin_operation::Operation::has_unfinished(&root, &selected_id)
+            if crate::custom_node_operation::Operation::has_unfinished(&root, &selected_id)
                 .map_err(|error| invalid(error.to_string()))?
             {
                 return Err(invalid("plugin operation requires recovery"));
             }
-            let plugin = crate::plugin_scan::scan_unlocked(&root, &defaults)
+            let plugin = crate::custom_node_catalog::scan_unlocked(&root, &defaults)
                 .map_err(|error| invalid(error.to_string()))?
                 .rows
                 .into_iter()
                 .filter_map(|row| row.plugin)
-                .find(|plugin| plugin.manifest.plugin.id == selected_id)
-                .ok_or_else(|| invalid("plugin not installed"))?;
+                .find(|plugin| plugin.manifest.package.id == selected_id)
+                .ok_or_else(|| invalid("custom-node package not installed"))?;
             let declaration = plugin
                 .manifest
                 .service
@@ -671,7 +671,7 @@ impl JournalBackend {
                 .as_ref()
                 .map(|path| read_document(&plugin.source, path.as_ref()))
                 .transpose()?;
-            let entry = plugin.source.join(plugin.manifest.plugin.entry);
+            let entry = plugin.source.join(plugin.manifest.package.entry);
             Ok::<_, JournalError>((lease, entry, declaration, html))
         })
         .await
@@ -756,8 +756,8 @@ impl JournalBackend {
     ) -> Result<(), JournalError> {
         let backend = self.clone();
         tokio::spawn(async move {
-            let _operation = backend.reserve_plugin_operation(&id).map_err(|error| {
-                if error == "plugin operation in progress" {
+            let _operation = backend.reserve_custom_node_operation(&id).map_err(|error| {
+                if error == "custom-node operation in progress" {
                     FactsError::Conflict(error.into()).into()
                 } else {
                     invalid(error)

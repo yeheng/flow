@@ -40,7 +40,7 @@ use flow_dispatcher::execution_protocol::contract::{
     bounded_control_text, WorkerProfile, A_MAX, PROTOCOL_VERSION, STARTUP_TIMEOUT_MS, W_BYTES,
 };
 use flow_dispatcher::execution_protocol::message::Message;
-use flow_dispatcher::execution_protocol::plugin_inventory::PluginOffer;
+use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeOffer;
 use flow_dispatcher::execution_protocol::remote::{
     capability, validate_route_identity, ResumeAction, ResumeDecision, ResumeItem, RouteEnvelope,
 };
@@ -277,7 +277,7 @@ struct AgentRegistration {
     /// agent 标识。
     agent_id: String,
     worker_profile: WorkerProfile,
-    inventory: std::sync::RwLock<PluginOffer>,
+    inventory: std::sync::RwLock<CustomNodeOffer>,
     /// 本次上联会话标识（重连会换新值，旧会话因此可被识别为过期）。
     link_session_id: String,
     /// 派发方 → agent 的命令通道。
@@ -391,7 +391,7 @@ impl AgentManager {
         })
     }
 
-    pub(crate) async fn plugin_readiness(
+    pub(crate) async fn custom_node_readiness(
         &self,
         id: &str,
         hash: &str,
@@ -604,7 +604,7 @@ impl AgentManager {
         self: &Arc<Self>,
         transport: &mut FrameTransport,
         agent_id: &str,
-    ) -> std::result::Result<(String, u32, String, WorkerProfile, PluginOffer), String> {
+    ) -> std::result::Result<(String, u32, String, WorkerProfile, CustomNodeOffer), String> {
         let message = tokio::time::timeout(
             Duration::from_millis(STARTUP_TIMEOUT_MS * 2),
             transport.recv(),
@@ -644,7 +644,7 @@ impl AgentManager {
             return Err("invalid agent identity".into());
         }
         let worker_profile = WorkerProfile::from_capabilities(&capabilities)?;
-        let inventory = PluginOffer::from_capabilities(&capabilities)?;
+        let inventory = CustomNodeOffer::from_capabilities(&capabilities)?;
         let link_session_id = format!(
             "link-{}",
             self.session_counter.fetch_add(1, Ordering::Relaxed)
@@ -953,7 +953,7 @@ impl AgentManager {
                                 // Update routing under the same registration lock used
                                 // for reservations. v8 peers without inventory still
                                 // report capacity using their existing format.
-                                let next = PluginOffer::from_capabilities(&capacity.capabilities)?;
+                                let next = CustomNodeOffer::from_capabilities(&capacity.capabilities)?;
                                 let changed = if next.inventory.is_some() {
                                     let _agents = self.agents.lock().await;
                                     let mut inventory = registration.inventory.write().unwrap();
@@ -1259,7 +1259,7 @@ impl AgentManager {
         run_id: &str,
         node_id: &str,
         requires_plugins: bool,
-        plugin: Option<(&str, &flow_domain::journal_state::PluginBinding)>,
+        plugin: Option<(&str, &flow_domain::journal_state::CustomNodeBinding)>,
     ) -> Result<Option<RemoteReservation>> {
         let agents = self.agents.lock().await;
         if agents.is_empty() {
@@ -1286,7 +1286,7 @@ impl AgentManager {
             }
             match (requires_plugins, agent.worker_profile) {
                 (true, WorkerProfile::Builtins) => None,
-                (true, WorkerProfile::Plugins) | (false, WorkerProfile::Builtins) => Some(0),
+                (true, WorkerProfile::CustomNodes) | (false, WorkerProfile::Builtins) => Some(0),
                 _ => Some(1),
             }
         };
@@ -1599,7 +1599,7 @@ impl RemoteDispatcher {
         &self,
         run_id: &str,
         node: &flow_domain::Node,
-        binding: Option<&flow_domain::journal_state::PluginBinding>,
+        binding: Option<&flow_domain::journal_state::CustomNodeBinding>,
     ) -> Result<Option<RemoteReservation>> {
         let plugin_type = node.plugin_type();
         self.manager

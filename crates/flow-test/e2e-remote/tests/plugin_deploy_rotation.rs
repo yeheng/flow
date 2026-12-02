@@ -173,7 +173,7 @@ async fn deploy_rotates_the_local_pool_and_refreshes_live_agents() {
         .collect::<Vec<_>>();
     let old_revision = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let deployment = remote.plugin_deployment("llm").await.unwrap();
+            let deployment = remote.custom_node_deployment("llm").await.unwrap();
             if names
                 .iter()
                 .all(|agent| deployment["agents"][*agent] == "ready")
@@ -277,7 +277,7 @@ async fn deploy_rotates_the_local_pool_and_refreshes_live_agents() {
     assert!(!unavailable.status.success());
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("not_connected"));
     assert_eq!(
-        remote.plugin_deployment("llm").await.unwrap()["publication_revision"],
+        remote.custom_node_deployment("llm").await.unwrap()["publication_revision"],
         result["deployment"]["publication_revision"]
     );
     for agent in &mut agents {

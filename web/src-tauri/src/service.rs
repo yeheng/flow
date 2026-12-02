@@ -1,4 +1,4 @@
-//! 内嵌式 Journal 产品面：复用同一套方法模块，但**不开 WebSocket 监听**。
+//! 内嵌式 Journal 产品 RPC 在进程内调用，Runner 从环回 HTTP 监听接入。
 //! 专用 runtime 拥有执行器、订阅、调度与停机。
 //!
 //! 桌面端与服务端的差别只有「入口」：服务端把方法模块挂到 WebSocket 上，
@@ -64,6 +64,7 @@ pub struct Services {
     pub http_url: String,
     /// 后台任务句柄；停机时统一 abort。
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    stop_runners: tokio::sync::watch::Sender<bool>,
     /// 停机标志：置位后拒绝新请求。
     pub closing: AtomicBool,
     /// 读锁用于排空在途请求，写锁用于停机时独占。
@@ -142,7 +143,7 @@ impl Services {
         .into();
         let downloads = flow_rpc::journal_download::router(journal.clone(), token.clone())
             .map_err(|e| e.to_string())?;
-        // Webhooks and isolated plugin documents use loopback HTTP. RPC and value downloads stay in process.
+        // Webhooks, service UI, and Runner sessions use the loopback listener.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| e.to_string())?;
@@ -150,7 +151,7 @@ impl Services {
             "http://{}",
             listener.local_addr().map_err(|e| e.to_string())?
         );
-        let harness_agent = flow_backend::plugin_config::harness_agent_plugin(&config.harness.agent)?;
+        let harness_agent = flow_backend::custom_node_config::harness_agent_package(&config.harness.agent)?;
         // 09 §7：内置插件幂等自动授予（桌面分发 = 受信二进制）。
         journal.ensure_bundled_grants().await;
         flow_backend::start_execution(&config.execution, harness_agent, &journal)
@@ -165,11 +166,13 @@ impl Services {
         };
         let journal_http = journal.clone();
         let http_token = token.clone();
+        let (stop_runners, stopping_runners) = tokio::sync::watch::channel(false);
         let http = tokio::spawn(async move {
             if let Err(error) = axum::serve(
                 listener,
                 flow_rpc::journal_triggers::router(journal_http.clone(), http_token)
-                    .merge(flow_rpc::journal_download::service_ui_router(journal_http)),
+                    .merge(flow_rpc::journal_download::service_ui_router(journal_http.clone()))
+                    .merge(flow_rpc::workflow_agents::router(journal_http, stopping_runners)),
             )
             .await
             {
@@ -183,6 +186,7 @@ impl Services {
             downloads,
             http_url,
             tasks: Mutex::new(vec![journal_scheduler, http]),
+            stop_runners,
             closing: AtomicBool::new(false),
             gate: RwLock::new(()),
         }))
@@ -268,6 +272,7 @@ impl Services {
     /// 正在写的调用会撞上已关闭的写者。
     async fn shutdown(&self) -> Result<()> {
         self.closing.store(true, Ordering::SeqCst);
+        self.stop_runners.send_replace(true);
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
         for task in &tasks {
             task.abort();

@@ -74,7 +74,7 @@ const previewJson = computed(() =>
     : JSON.stringify(props.item.request_preview, null, 2),
 );
 
-/** G4 插件需求摘要（能力模式的可读目标；纯文本，不可信内容不拼接执行）。 */
+/** G4 自定义节点需求摘要（能力模式的可读目标；纯文本，不可信内容不拼接执行）。 */
 function needText(need: ApprovalSpec): string {
   const first = (key: string): string => {
     const v = need[key];
@@ -173,12 +173,12 @@ function handleDecisionError(e: unknown): void {
       <span class="approval-deadline muted">{{ deadlineText }}</span>
     </div>
 
-    <!-- G4 插件节点：specs 为空时展示 manifest 需求（能力模式，纯文本） -->
+    <!-- G4 自定义节点：specs 为空时展示 manifest 需求（能力模式，纯文本） -->
     <div
       v-if="item.specs.length === 0 && (item.needs?.length ?? 0) > 0"
       class="approval-spec"
     >
-      <span class="spec-action">插件需求</span>
+      <span class="spec-action">自定义节点需求</span>
       <div class="spec-body">
         <div v-for="(need, i) in item.needs" :key="i" class="spec-mono">
           {{ capabilityActionLabel(String(need.action)) }} {{ needText(need) }}

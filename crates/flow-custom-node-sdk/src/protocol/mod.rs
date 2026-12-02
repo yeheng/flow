@@ -1,4 +1,4 @@
-//! 插件线协议（wire 层）：显式信封 + JSON-RPC 2.0 子集 + initialize 握手。
+//! 自定义节点包线协议（wire 层）：显式信封 + JSON-RPC 2.0 子集 + initialize 握手。
 //!
 //! 原 plugin-proto crate 合并入 flow-custom-node-sdk（T7）；协议不依赖 ipc——
 //! 只认字节流。跨语言契约本体仍是 docs/protocol/wire.md 与 tests/vectors/。
@@ -9,7 +9,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
     /// 帧长超过 [`MAX_FRAME_BYTES`]。超限一律拒绝，不截断、不协商：
-    /// 一个坏插件不能靠巨帧撑爆宿主内存。
+    /// 一个坏自定义节点包不能靠巨帧撑爆宿主内存。
     #[error("frame of {0} bytes exceeds limit {MAX_FRAME_BYTES}")]
     FrameTooLarge(usize),
     /// 帧头声明的长度与实际载荷不符（流在帧中间断了）。

@@ -181,9 +181,7 @@ pub struct AgentOutput {
 
 pub(crate) struct AgentRunGate {
     leases: RwLock<BTreeMap<String, Instant>>,
-    client: reqwest::Client,
-    credentials_url: reqwest::Url,
-    credential: String,
+    control: tokio::sync::watch::Receiver<Option<flow_dispatcher::workflow_agent::ControlClient>>,
 }
 
 impl AgentRunGate {
@@ -200,44 +198,26 @@ impl AgentRunGate {
         request: &AgentOperation,
     ) -> Result<Vec<PermitCredential>, JournalError> {
         while self.allows(&request.trigger.run_id) {
-            let response = self
-                .client
-                .post(self.credentials_url.clone())
-                .bearer_auth(&self.credential)
-                .json(request)
-                .send()
-                .await;
-            if let Ok(response) = response {
-                match response.status() {
-                    reqwest::StatusCode::OK => {
-                        let mut response = response;
-                        let mut bytes = Vec::new();
-                        while let Some(chunk) = response
-                            .chunk()
-                            .await
-                            .map_err(|_| invalid("master credential delivery interrupted"))?
-                        {
-                            if chunk.len() > (128 * 1024usize).saturating_sub(bytes.len()) {
-                                return Err(invalid(
-                                    "master credential response exceeds byte limit",
-                                ));
+            let client = self.control.borrow().clone();
+            if let Some(client) = client {
+                if let Some(reply) = client.call("credentials", request).await {
+                    match reply.status {
+                        200 => {
+                            if !self.allows(&request.trigger.run_id) {
+                                break;
                             }
-                            bytes.extend_from_slice(&chunk);
+                            if reply.value.get().len() > 128 * 1024 {
+                                return Err(invalid("master credential response exceeds byte limit"));
+                            }
+                            return Ok(serde_json::from_str(reply.value.get())?);
                         }
-                        if self.allows(&request.trigger.run_id) {
-                            return Ok(serde_json::from_slice(&bytes)?);
+                        400 | 401 | 403 => {
+                            return Err(flow_journal::Error::Forbidden(
+                                "master denied node operation".into(),
+                            ).into());
                         }
-                        break;
+                        _ => {}
                     }
-                    reqwest::StatusCode::UNAUTHORIZED
-                    | reqwest::StatusCode::FORBIDDEN
-                    | reqwest::StatusCode::BAD_REQUEST => {
-                        return Err(flow_journal::Error::Forbidden(
-                            "master denied node operation".into(),
-                        )
-                        .into());
-                    }
-                    _ => {}
                 }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -444,16 +424,12 @@ impl JournalBackend {
     /// Enable the external execution gate before starting the local coordinator.
     pub fn enable_workflow_agent(
         &self,
-        client: reqwest::Client,
-        credentials_url: reqwest::Url,
-        credential: String,
+        control: tokio::sync::watch::Receiver<Option<flow_dispatcher::workflow_agent::ControlClient>>,
     ) -> Result<(), JournalError> {
         self.workflow_agent
             .set(AgentRunGate {
                 leases: RwLock::default(),
-                client,
-                credentials_url,
-                credential,
+                control,
             })
             .map_err(|_| invalid("workflow agent already enabled"))
     }

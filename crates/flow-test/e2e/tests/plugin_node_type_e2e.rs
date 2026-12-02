@@ -1,14 +1,14 @@
 //! 动态节点类型 e2e：manifest 声明全新 node type → listing → publish →
-//! 运行时派发进 python echo 插件进程 → 输出落 journal → run 详情带投影。
+//! 运行时派发进 python echo 节点包进程 → 输出落 journal → run 详情带投影。
 //!
-//! 这是「插件 UI 层 + 动态节点类型」整条特性的验收用例。
+//! 这是「自定义节点包 UI 层 + 动态节点类型」整条特性的验收用例。
 
 use flow_backend::journal::JournalBackend;
 use flow_test_support::client::{call_json, connect};
 use serde_json::{json, Value};
 
 const ECHO_MANIFEST: &str = r#"
-[plugin]
+[custom_node]
 id = "echo-plugin"
 name = "Echo"
 version = "0.1.0"
@@ -51,11 +51,11 @@ summary_keys = ["echo", "mode"]
 async fn plugin_declared_node_type_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let plugins_home = tempfile::tempdir().unwrap();
-    let plugins = plugins_home.path().join("plugins");
+    let plugins = plugins_home.path().join("custom-nodes");
     let plugin_dir = plugins.join("echo-plugin").join("bin");
     std::fs::create_dir_all(&plugin_dir).unwrap();
 
-    // 入口脚本：绝对路径引用仓库内的 python 参考实现（解释器插件无
+    // 入口脚本：绝对路径引用仓库内的 python 参考实现（解释器自定义节点包无
     // manifest args 字段，用 shell 包装器落地——真实部署是自带解释器的
     // 单文件二进制）。
     let python = std::process::Command::new("python3")
@@ -64,7 +64,7 @@ async fn plugin_declared_node_type_end_to_end() {
         .output()
         .expect("probe python3");
     let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
-    let script = flow_test_support::io::repo_root().join("examples/plugin-py/node_echo_plugin.py");
+    let script = flow_test_support::io::repo_root().join("examples/custom-node-py/echo_node.py");
     assert!(
         script.is_file(),
         "echo plugin missing: {}",
@@ -79,20 +79,20 @@ async fn plugin_declared_node_type_end_to_end() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
     let manifest = ECHO_MANIFEST.replace("{ENTRY}", &entry.display().to_string());
-    std::fs::write(plugins.join("echo-plugin").join("plugin.toml"), manifest).unwrap();
+    std::fs::write(plugins.join("echo-plugin").join("custom-node.toml"), manifest).unwrap();
     // A later manifest claims the same node with an entry that cannot serve it.
     // Listing, validation and worker dispatch must all keep the first owner.
     let shadow = plugins.join("zz-shadow");
     std::fs::create_dir(&shadow).unwrap();
     std::fs::write(shadow.join("entry"), b"not an echo plugin").unwrap();
     std::fs::write(
-        shadow.join("plugin.toml"),
+        shadow.join("custom-node.toml"),
         ECHO_MANIFEST
             .replace("echo-plugin", "zz-shadow")
             .replace("{ENTRY}", "entry"),
     )
     .unwrap();
-    std::env::set_var("FLOW_PLUGINS_DIR", &plugins);
+    std::env::set_var("FLOW_CUSTOM_NODES_DIR", &plugins);
 
     let backend: std::sync::Arc<JournalBackend> =
         JournalBackend::open(dir.path(), Default::default())
@@ -116,7 +116,7 @@ async fn plugin_declared_node_type_end_to_end() {
     let plugins_dir = plugins.display().to_string();
     flow_test_support::server::run_case_with_env(
         env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
+        &[("FLOW_CUSTOM_NODES_DIR", plugins_dir.as_str())],
         |ctx| Box::pin(async move {
             let client = connect(ctx.addr(), ctx.token()).await;
             let types: Value =
@@ -184,7 +184,7 @@ async fn plugin_declared_node_type_end_to_end() {
             assert!(good.get("error").is_none(), "合法 echo 定义必须被接受：{good}");
             call_json(&client, "workflow.publish", json!({"workflow_id": workflow_id, "version": 1})).await;
 
-            // ---- run：运行时经插件进程执行 ----
+            // ---- run：运行时经节点包进程执行 ----
             let run = call_json(&client, "run.start", json!({
                 "workflow_id": workflow_id, "input": {}
             })).await;
@@ -200,10 +200,10 @@ async fn plugin_declared_node_type_end_to_end() {
             };
             assert_eq!(
                 terminal["run"]["status"], "succeeded",
-                "echo 插件节点应成功：{terminal}"
+                "echo 自定义节点应成功：{terminal}"
             );
 
-            // 输出来自 python 插件进程（文本重复 3 次 + 大写）。
+            // 输出来自 python 节点包进程（文本重复 3 次 + 大写）。
             // 节点输出走 timeline（run.get.view 的 RunRecord 不含台账）。
             let timeline = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
             let node_output = timeline["nodes"]
@@ -220,11 +220,11 @@ async fn plugin_declared_node_type_end_to_end() {
             assert_eq!(inline["mode"], "upper");
             assert_eq!(inline["via"], "python-echo");
 
-            // run 详情携带冻结的插件投影（历史渲染自持）。
+            // run 详情携带冻结的自定义节点包投影（历史渲染自持）。
             let projections = terminal["plugin_projections"].as_array().cloned().unwrap_or_default();
             assert!(
                 projections.iter().any(|projection| projection["id"] == "echo-plugin"),
-                "run 详情应冻结 echo 插件投影：{projections:?}"
+                "run 详情应冻结 echo 自定义节点包投影：{projections:?}"
             );
 
             // ---- recheck：当前 manifest 下无违规 ----
@@ -294,13 +294,13 @@ async fn plugin_declared_node_type_end_to_end() {
                     .unwrap()
                     .iter()
                     .any(|violation| violation["node_type"] == "echo"),
-                "插件下架后 recheck 必须点名 echo 引用：{recheck}"
+                "自定义节点包下架后 recheck 必须点名 echo 引用：{recheck}"
             );
         }),
     )
     .await;
 
     backend.close().await.unwrap();
-    std::env::remove_var("FLOW_PLUGINS_DIR");
+    std::env::remove_var("FLOW_CUSTOM_NODES_DIR");
     drop(plugins_home);
 }

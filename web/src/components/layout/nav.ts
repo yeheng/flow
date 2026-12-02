@@ -1,5 +1,5 @@
 import type { Component } from "vue";
-import { LayoutDashboard, ScrollText, Settings, ListTree, Workflow } from "@lucide/vue";
+import { LayoutDashboard, ScrollText, Settings, ListTree, Workflow, Server } from "@lucide/vue";
 
 export interface NavLinkItem {
   title: string;
@@ -30,6 +30,10 @@ export const navGroups: NavGroupData[] = [
   {
     title: "编排",
     items: [{ title: "工作流", url: "/workflows", icon: Workflow }],
+  },
+  {
+    title: "执行",
+    items: [{ title: "Agent 节点", url: "/agents", icon: Server }],
   },
   {
     title: "记录",

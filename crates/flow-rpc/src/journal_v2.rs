@@ -114,8 +114,8 @@ fn failure(error: JournalError) -> ErrorObjectOwned {
     }
 }
 
-fn plugin_failure(error: flow_backend::plugin_operation::OperationError) -> ErrorObjectOwned {
-    use flow_backend::{plugin_bundle::BundleError, plugin_operation::OperationError};
+fn plugin_failure(error: flow_backend::custom_node_operation::OperationError) -> ErrorObjectOwned {
+    use flow_backend::{custom_node_bundle::BundleError, custom_node_operation::OperationError};
     let code = match &error {
         OperationError::Invalid(_) | OperationError::Bundle(BundleError::Invalid(_)) => -32602,
         OperationError::Conflict(_) => -32012,
@@ -898,10 +898,10 @@ async fn dispatch_admitted(
         Method::SecretsSet => return secrets_set(ctx, &p).await,
         Method::SecretsDelete => return secrets_delete(ctx, &p).await,
         Method::NodetypesList => {
-            let defaults = b.plugin_defaults();
+            let defaults = b.custom_node_defaults();
             let types = tokio::task::spawn_blocking(move || {
                 let snapshot =
-                    flow_backend::plugin_registry::installed_snapshot_cached_with_defaults(
+                    flow_backend::custom_node_registry::installed_snapshot_cached_with_defaults(
                         &defaults,
                     );
                 crate::node_types(snapshot.rows.into_iter().filter_map(|row| row.plugin))
@@ -978,7 +978,7 @@ async fn dispatch_admitted(
                 .map_err(invalid)?;
             return Ok(json!({"value": value}));
         }
-        Method::PluginsInstall => {
+        Method::CustomNodesInstall => {
             if !caller.permission_admin {
                 return Err(invalid("plugin install requires admin"));
             }
@@ -999,7 +999,7 @@ async fn dispatch_admitted(
                 .await
                 .map_err(plugin_failure);
         }
-        Method::PluginsUninstall => {
+        Method::CustomNodesUninstall => {
             if !caller.permission_admin {
                 return Err(invalid("plugin uninstall requires admin"));
             }
@@ -1020,19 +1020,19 @@ async fn dispatch_admitted(
                 .await
                 .map_err(plugin_failure);
         }
-        Method::PluginsList => {
-            return Ok(json!({"plugins": b.plugins_view().await}));
+        Method::CustomNodesList => {
+            return Ok(json!({"plugins": b.custom_nodes_view().await}));
         }
-        Method::PluginsDeployment => {
+        Method::CustomNodesDeployment => {
             if !caller.permission_admin {
                 return Err(invalid("plugin deployment status requires admin"));
             }
             return b
-                .plugin_deployment(text(&p, "plugin_id")?)
+                .custom_node_deployment(text(&p, "plugin_id")?)
                 .await
                 .map_err(failure);
         }
-        Method::PluginsRecheck => return plugins_recheck(ctx).await,
+        Method::CustomNodesRecheck => return custom_nodes_recheck(ctx).await,
         // ---- 09 权限模型 ----
         Method::RunApprove | Method::RunDeny => {
             let allow = method == Method::RunApprove;
@@ -1119,15 +1119,15 @@ async fn dispatch_admitted(
     serde_json::to_value(receipt).map_err(invalid)
 }
 
-/// 插件升级重校验：全部已发布工作流按**当前**已部署 manifest 重验。
+/// 自定义节点包升级重校验：全部已发布工作流按**当前**已部署 manifest 重验。
 ///
 /// 返回违规清单（工作流/版本/节点/原因）。发布期校验只覆盖发布时刻；
-/// 插件升级收紧闭集后，存量定义可能已非法——这个方法把漂移显式化，
+/// 自定义节点包升级收紧闭集后，存量定义可能已非法——这个方法把漂移显式化，
 /// 不等它在凌晨三点的 run 里爆。
-async fn plugins_recheck(ctx: &Context) -> Result<Value, ErrorObjectOwned> {
+async fn custom_nodes_recheck(ctx: &Context) -> Result<Value, ErrorObjectOwned> {
     let snapshot = tokio::task::spawn_blocking({
-        let defaults = ctx.backend.plugin_defaults();
-        move || flow_backend::plugin_registry::installed_snapshot_cached_with_defaults(&defaults)
+        let defaults = ctx.backend.custom_node_defaults();
+        move || flow_backend::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults)
     })
     .await
     .map_err(invalid)?;
@@ -1157,7 +1157,7 @@ async fn plugins_recheck(ctx: &Context) -> Result<Value, ErrorObjectOwned> {
                 };
                 if dynamic.contains(&node.node_type) {
                     if let Err(reason) =
-                        flow_backend::plugin_registry::validate_dynamic_params(&node, &forms)
+                        flow_backend::custom_node_registry::validate_dynamic_params(&node, &forms)
                     {
                         violations.push(json!({
                             "workflow_id": workflow_id,
@@ -1173,7 +1173,7 @@ async fn plugins_recheck(ctx: &Context) -> Result<Value, ErrorObjectOwned> {
                         "version": version,
                         "node_id": node.id,
                         "node_type": node.node_type,
-                        "reason": "节点类型的插件已不存在（manifest 下架）",
+                        "reason": "节点类型的自定义节点包已不存在（manifest 下架）",
                     }));
                 }
             }
@@ -1334,7 +1334,7 @@ async fn run_get_view(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObjec
         .await
         .map_err(view_failure)?;
     let live = flow_backend::journal_views::is_live(b, run_id).await;
-    let plugin_projections = flow_backend::journal_views::run_plugin_projections(b, run_id).await;
+    let plugin_projections = flow_backend::journal_views::run_custom_node_projections(b, run_id).await;
     let snapshot = b
         .run_snapshot(run_id)
         .await
@@ -1899,11 +1899,11 @@ mod tests {
     /// 这条规则一旦破例，客户端的按码分支会在某次措辞调整后静默失效。
     #[test]
     fn plugin_mutations_use_existing_error_codes_without_error_data() {
-        use flow_backend::{plugin_bundle::BundleError, plugin_operation::OperationError};
+        use flow_backend::{custom_node_bundle::BundleError, custom_node_operation::OperationError};
         for (error, code) in [
             (OperationError::Invalid("bad path".into()), -32602),
             (
-                OperationError::Conflict("plugin operation superseded".into()),
+                OperationError::Conflict("custom-node operation superseded".into()),
                 -32012,
             ),
             (

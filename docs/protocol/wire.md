@@ -1,4 +1,4 @@
-# 插件线协议规范（wire.md）
+# 自定义节点线协议
 
 > 状态：v2（`protocol_version = 2`；v1 → v2：新增 `master_permit_v1` 能力
 > 与 `permission/request` 反向方法，见 §3.3 / §3.7 与 §8 变更记录）。
@@ -9,7 +9,7 @@
 
 ## 0. 这份协议是什么
 
-宿主与插件（或任何子进程 / 远端进程）在**一条可靠有序的字节流**上通信。
+宿主与自定义节点包（或任何子进程 / 远端进程）在**一条可靠有序的字节流**上通信。
 字节流从哪来不在本规范范围内：本地 socket、named pipe、stdio、TCP 都行。
 本规范定义字节流里的帧与消息。
 
@@ -18,7 +18,7 @@
 - unix：宿主用 socketpair 建通道，在 exec 前把通道 dup2 到**固定号 3**，
   经环境变量 `PROC_IPC_FD`（恒为 `"3"`）告知子进程；其余继承 fd 一律
   CLOEXEC，环境变量不继承（白名单注入）。
-- **通道 fd 是非阻塞的**（宿主侧异步运行时所需）。插件侧自行归一：
+- **通道 fd 是非阻塞的**（宿主侧异步运行时所需）。自定义节点包侧自行归一：
   同步实现把它设回阻塞，异步实现直接注册事件循环。
 - 非 unix（Windows named pipe / 回连）：经 `PROC_IPC_ADDR` 回连 +
   `PROC_IPC_TOKEN` 令牌回验（名字本机可见，令牌防抢连）。
@@ -103,7 +103,7 @@ body（kind=0x01）是**单个 JSON 对象**，遵循 JSON-RPC 2.0，但收窄�
 | `jsonrpc` 必须恰好是 `"2.0"` | 没有协商空间 |
 | `method` 必须是非空字符串 | 空方法名按结构非法处理 |
 | Response 必须有 `id` 字段（可为 null，见上） | 无 id 的响应无法配对 |
-| 未知方法 → `-32601`，**不得静默丢弃** | 静默会把「拼错方法名」变成「插件没反应」 |
+| 未知方法 → `-32601`，**不得静默丢弃** | 静默会把「拼错方法名」变成「自定义节点包没反应」 |
 
 ### 2.3 错误码
 
@@ -138,7 +138,7 @@ body（kind=0x01）是**单个 JSON 对象**，遵循 JSON-RPC 2.0，但收窄�
 连接建立后，**宿主先说话**。状态机：
 
 ```
-host                          plugin
+host                          node process
   |--- initialize (request) --->|
   |<---- initialize result -----|   主版本相等 → 继续
   |<---- error (-32001) --------|   主版本不等 → 双方关闭
@@ -156,7 +156,7 @@ host                          plugin
 ```
 
 - `protocol_version`：u32，**高 16 位主版本，低 16 位次版本**。
-  - 主版本不等 → 插件回 `-32001`（message 必须包含双方主版本号），双方关闭。
+  - 主版本不等 → 自定义节点包回 `-32001`（message 必须包含双方主版本号），双方关闭。
   - 次版本只用于诊断，不参与裁决。
 - `capabilities`：宿主能力目录（见 §3.3）。
 - `client_info` / `server_info`：实现标识（至少含 `name` 与 `version` 字符串）。
@@ -176,9 +176,9 @@ host                          plugin
 
 | 能力 | 含义 |
 | --- | --- |
-| `reverse_requests` | 宿主愿意接受插件发来的 **request**（反向调用） |
+| `reverse_requests` | 宿主愿意接受自定义节点包发来的 **request**（反向调用） |
 | `binary_blocks` | 本侧接受 `kind=0x02` 帧 |
-| `master_permit_v1` | 宿主提供 master 权限裁决（`permission/request` 反向方法；09 §8）。受管插件必须协商此能力；未协商的插件在受管（声明了权限的工作流）中拒绝执行，握手缺少该能力即拒 |
+| `master_permit_v1` | 宿主提供 master 权限裁决（`permission/request` 反向方法；09 §8）。受管自定义节点包必须协商此能力；未协商的自定义节点包在受管（声明了权限的工作流）中拒绝执行，握手缺少该能力即拒 |
 
 - 能力名是**闭集**：未知名字在握手时按 `-32602` 拒绝（闭集让「双方对
   同一个名字的理解」永远一致；新增能力名 = bump 次版本）。
@@ -190,7 +190,7 @@ host                          plugin
 
 - 每个方向各自维护请求 id 计数，**从 1 开始递增**；
 - 不得复用 id（响应迟到时旧 id 复用会造成错配对）；
-- 建议：宿主用 number，插件反向 request 用 string（`"r-1"`），排障时一眼分清方向。
+- 建议：宿主用 number，自定义节点包反向 request 用 string（`"r-1"`），排障时一眼分清方向。
 
 ### 3.5 会话令牌回验（回连承载）
 
@@ -199,7 +199,7 @@ host                          plugin
 分开：
 
 1. 宿主 spawn 时生成随机令牌，经 `PROC_IPC_TOKEN` 注入子进程环境；
-2. 插件在 `initialize` 响应的 `result.session_token` 字段**回显**它；
+2. 自定义节点包在 `initialize` 响应的 `result.session_token` 字段**回显**它；
 3. 宿主核对：不等 → 回 `-32002` 并**立即杀掉会话**，不给重试机会
    （重试等于给抢连者猜令牌的机会窗口）。
 
@@ -212,9 +212,9 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
 
 ### 3.6 兼容性说明
 
-### 3.7 `permission/request`（v2：插件 → 宿主反向请求，需 `reverse_requests` + `master_permit_v1`）
+### 3.7 `permission/request`（v2：自定义节点包 → 宿主反向请求，需 `reverse_requests` + `master_permit_v1`）
 
-受管插件在执行工具动作前，逐次向宿主请求裁决（09 权限模型 §8）：
+受管自定义节点包在执行工具动作前，逐次向宿主请求裁决（09 权限模型 §8）：
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"permission/request","params":{
@@ -233,19 +233,19 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
 
 - `tool_call_id`：发起方（agent 提供方）侧唯一；宿主按 `(tool_call_id, 请求摘要)`
   去重**传输重试**（同一调用的新请求必新 id）；
-- `tool` / `params`：宿主按工具闭集派生需求集合，**插件自述仅供参考**，
+- `tool` / `params`：宿主按工具闭集派生需求集合，**自定义节点包自述仅供参考**，
   授权以宿主派生为准；
 - `allowed=true` 绑定本次 `tool_call_id`，不得挪用；拒绝时 `reason` 面向展示；
 - `operation_id`：宿主分配的操作实例 id（审计关联）；
 - **fail-closed**：通道断开、超时、取消或宿主回错误 = 拒绝执行；等待裁决
-  期间插件不得自行放行。裁决时限归宿主侧的编排者（master 的审批
+  期间自定义节点包不得自行放行。裁决时限归宿主侧的编排者（master 的审批
   TTL）；参考实现（flow-node-runtime）不设第二只钟，只在链路断/取消
   时 fail closed；
 - **串行处理**：参考实现的宿主在等待一条反向请求的裁决期间不泵其他
-  消息（通知会延迟到裁决返回后才交付）。插件在等待裁决期间本就不应
+  消息（通知会延迟到裁决返回后才交付）。自定义节点包在等待裁决期间本就不应
   继续推进副作用；若未来需要在等待期间流式上报进度，需先演进宿主为
   并发泵，不要假设已支持；
-- 宿主未注册反向处理器时，必须回 `-32601`（不静默丢弃——否则插件会
+- 宿主未注册反向处理器时，必须回 `-32601`（不静默丢弃——否则自定义节点包会
   挂等一个永不到来的响应）。
 
 向量：`permission_request_request` / `permission_request_response`。
@@ -318,19 +318,19 @@ binary 向量额外携带 `payload_hex`（body 的 hex）。其他语言的用�
 
 | 实现 | 位置 | 说明 |
 | --- | --- | --- |
-| Rust（宿主 + 插件两侧） | `crates/flow-custom-node-sdk/src/protocol` | 帧编解码、JSON-RPC 子集、initialize；对向量逐字节断言 |
+| Rust（宿主 + 自定义节点包两侧） | `crates/flow-custom-node-sdk/src/protocol` | 帧编解码、JSON-RPC 子集、initialize；对向量逐字节断言 |
 | Rust 传输层 | `crates/flow-custom-node-sdk/src/ipc` | spawn + 通道交接 + fd 收敛 + 进程回收（§0 的配套约定） |
-| Python（插件侧） | `examples/plugin-py/plugin_rpc.py` | 纯标准库；「第二种语言能独立复现向量字节」是规范成立的证据 |
+| Python（自定义节点包侧） | `examples/custom-node-py/node_rpc.py` | 纯标准库；「第二种语言能独立复现向量字节」是规范成立的证据 |
 
 Python 侧自检与用法：
 
 ```sh
-python3 examples/plugin-py/test_vectors.py   # 向量逐字节校验
-python3 examples/plugin-py/plugin_rpc.py     # 作为插件被宿主拉起
+python3 examples/custom-node-py/test_vectors.py   # 向量逐字节校验
+python3 examples/custom-node-py/node_rpc.py     # 作为自定义节点包被宿主拉起
 ```
 
 `crates/flow-custom-node-sdk/src/protocol/tests/python_e2e.rs` 是跨语言端到端测试：Rust 宿主
-拉起真实 python3 插件，完成握手、请求往返、-32601、通知忽略与进程回收。
+拉起真实 python3 自定义节点包，完成握手、请求往返、-32601、通知忽略与进程回收。
 机器上没有 python3 时该测试自动跳过（不算失败）。
 
 维护规则：**改协议必须同时改三个地方**——本文档、向量集（只增不改）、
@@ -343,4 +343,4 @@ python3 examples/plugin-py/plugin_rpc.py     # 作为插件被宿主拉起
 | 版本 | 变更 | 破坏性 |
 | --- | --- | --- |
 | v1 | 初始契约：帧格式、JSON-RPC 子集、initialize 握手、binary 块 | — |
-| v2 | 新增 `master_permit_v1` 能力与 `permission/request` 反向方法（09 权限模型 §8）；向量新增 `permission_request_request` / `permission_request_response` | 否（主版本不变；老插件在受管工作流中被拒绝执行，语义由上层 09 §8 定义） |
+| v2 | 新增 `master_permit_v1` 能力与 `permission/request` 反向方法（09 权限模型 §8）；向量新增 `permission_request_request` / `permission_request_response` | 否（主版本不变；老自定义节点包在受管工作流中被拒绝执行，语义由上层 09 §8 定义） |

@@ -111,7 +111,7 @@ pub(crate) struct Parking {
 }
 
 impl IpcDispatcher {
-    /// 绑定执行池并观察插件发布代际。节点级编排仍由每次派发的
+    /// 绑定执行池并观察自定义节点包发布代际。节点级编排仍由每次派发的
     /// [`DispatchRunner`] 持有。
     pub fn new(pool: Arc<ExecutorPool>) -> Self {
         Self {
@@ -122,7 +122,7 @@ impl IpcDispatcher {
 
     async fn rotate_after_publication(&self) -> Result<()> {
         let mut revision = self.publication_revision.lock().await;
-        let current = tokio::task::spawn_blocking(flow_config::plugin_fs::publication_revision)
+        let current = tokio::task::spawn_blocking(flow_config::custom_node_fs::publication_revision)
             .await
             .map_err(|error| invalid(error.to_string()))?;
         match current {
@@ -1393,7 +1393,7 @@ impl DispatchRunner {
         // existing child-admission behavior and are protected by the catalog gate.
         let inherited_bindings = run.execution.as_ref().and(run.plugin_bindings.as_ref());
         let _catalog = if inherited_bindings.is_none() {
-            Some(backend.plugin_catalog.read().await)
+            Some(backend.custom_node_catalog_lock.read().await)
         } else {
             None
         };
@@ -1407,7 +1407,7 @@ impl DispatchRunner {
                     .filter_map(flow_domain::Node::plugin_type)
                     .map(str::to_owned)
                     .collect();
-                crate::policy::freeze_plugins(backend.as_ref(), types, agent_plugin_id.as_deref())
+                crate::policy::freeze_custom_nodes(backend.as_ref(), types, agent_plugin_id.as_deref())
                     .await?
                     .ceilings
             };
@@ -1913,7 +1913,7 @@ impl DispatchRunner {
     }
 
     /// G5 工具级裁决（09 §8）：活跃 agent 回合内的每次工具调用都由 master
-    /// 裁决——插件是执法者不是立法者。Allow 落 PermissionDecided 后回放行；
+    /// 裁决——自定义节点包是执法者不是立法者。Allow 落 PermissionDecided 后回放行；
     /// Ask 落 PermissionAsked（非封口等待，回合保持活跃）并由 drive_approval
     /// 在裁决后回投；Deny 直接回拒。`(dispatch, tool_call_id)` 重复请求按
     /// 折叠态幂等重发（传输重试）。
@@ -2508,7 +2508,7 @@ fn prepare_node_permission(
         .as_ref()
         .is_some_and(|policy| policy.mode == flow_dto::permission::ExecutionMode::Bypass);
     let (specs, needs) = if !bypass && node.kind().is_none() {
-        let needs = match crate::policy::plugin_needs_for_type(run, &node.node_type) {
+        let needs = match crate::policy::custom_node_needs_for_type(run, &node.node_type) {
             Some((id, capabilities, unrestricted)) => {
                 let expected = run
                     .policy
@@ -2521,7 +2521,7 @@ fn prepare_node_permission(
                     })
                     .map(|ceiling| ceiling.content_hash.as_str())
                     .unwrap_or_default();
-                match crate::policy::verify_plugin_identity(&id, expected, &value["plugin"]) {
+                match crate::policy::verify_custom_node_identity(&id, expected, &value["plugin"]) {
                     Ok(()) => NodePermissionNeeds::Plugin {
                         id,
                         capabilities,
@@ -2532,7 +2532,7 @@ fn prepare_node_permission(
                 }
             }
             None => NodePermissionNeeds::Invalid(format!(
-                "节点类型 {} 的插件未部署（manifest 缺失或已下架）：拒绝执行",
+                "节点类型 {} 的自定义节点包未部署（manifest 缺失或已下架）：拒绝执行",
                 node.node_type,
             )),
         };
@@ -2822,7 +2822,7 @@ fn record_of(
     }
 }
 
-/// 工具级拒绝：落 Deny 事实（审计一条不少）并回拒（不阻塞回合——插件
+/// 工具级拒绝：落 Deny 事实（审计一条不少）并回拒（不阻塞回合——自定义节点包
 /// 自行处理工具失败）。事实写不进去（run 终态/派发陈旧）也照发拒绝：
 /// 宁可多拒，不可静默放行。
 async fn commit_tool_denial(attempt: &Attempt, request: &PermissionRequest, reason: &str) -> bool {

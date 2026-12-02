@@ -53,18 +53,8 @@ x_max = 4
 # id = "agent-2"
 # token = "agent-2 的接入令牌"
 
-# `flow-agent` 的部署参数（原先只能 CLI 参数 / 环境变量；CLI flag 仍可逐项覆盖）
-# [agent]
-# control_addr = "10.0.0.8:9700"
-# agent_id = "agent-1"
-# ca_cert = "/etc/flow/ca.pem"
-# cert = "/etc/flow/agent-1.pem"
-# key = "/etc/flow/agent-1.key"
-# executor_bin = "/usr/local/bin/flow-executor"
-# slots = 4
-# WSS 上联（T13，反向代理终止 TLS 场景）；设置后优先于 mTLS 直连，证书可省。
-# wss_url = "ws://127.0.0.1:9710/ws/agent"
-# token = "本 agent 的接入令牌（FLOW_AGENT_TOKEN）；master 按 token→agent_id 映射表反查身份"
+# 整次工作流的 Runner 由 Master 发出注册邀请，Runner 主动连接 WebSocket。
+# 配置示例见 docs/OPS.md 的「整次 workflow 由 Agent 执行」。
 
 # `flow-journal-server`（JSONL v2 产品服务）；token 仍是环境变量 FLOW_JOURNAL_TOKEN（凭据不进配置文件）
 # [journal]

@@ -18,15 +18,15 @@
 //! 通道或进程级故障才走 Reject 回收。
 
 #[cfg(feature = "custom-nodes")]
-mod agent_plugin;
+mod harness_agent;
 #[cfg(feature = "custom-nodes")]
 mod agent_progress;
 pub mod audit;
 pub mod observe;
 #[cfg(feature = "custom-nodes")]
-pub mod plugin_registry;
+pub mod custom_node_registry;
 #[cfg(feature = "custom-nodes")]
-mod plugin_session;
+mod custom_node_session;
 pub mod runtime;
 pub mod task;
 pub mod transfer;
