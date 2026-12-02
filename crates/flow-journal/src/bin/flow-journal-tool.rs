@@ -112,16 +112,10 @@ fn journal_tool_main(command: JournalToolCommand) -> i32 {
         JournalToolCommand::Backup {
             data_dir,
             destination,
-        } => {
-            let _lock = match flow_journal::maintenance::offline_lock(&data_dir) {
-                Ok(lock) => lock,
-                Err(err) => return fail(&err),
-            };
-            match flow_journal::maintenance::backup(&data_dir, &destination, u64::MAX) {
-                Ok(report) => report,
-                Err(err) => return fail(&err),
-            }
-        }
+        } => match flow_journal::maintenance::backup_offline(&data_dir, &destination) {
+            Ok(report) => report,
+            Err(err) => return fail(&err),
+        },
     };
     // 报告以 JSON 输出，便于运维工具解析。
     println!(

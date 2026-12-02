@@ -115,8 +115,11 @@ flow-cli journal agents offline build-a WORKFLOW_ID 3600
 宽限期结束后停止续发在线许可。正常移除要求 Run 已结清。强制移除会撤销
 凭据，已经签发的离线许可受各自的到期时间约束。
 
-整次 Run 由同一台 agent 编排。Master 默认拒绝启动，需按 agent 与 workflow
-显式授权。离线许可按分配签发，秒数设为 0 关闭后续分配的离线授权。Agent 独立
+整次 Run 由同一台 Agent 编排。Master 只会把 Run 分配给标签、运行时和节点内容匹配
+且已获工作流授权的 Agent。没有符合条件的 Agent 时，Run 保持排队。Agent 可拒收
+尚未写入本地 Journal 的分配，原 Run 和待投递命令继续等待合格 Agent。Master 从
+SQLite 同时恢复注册、分配、待投递命令和已回传事实。离线许可按分配签发，
+秒数设为 0 关闭后续分配的离线授权。Agent 独立
 运行的非秘密配置由 `FLOW_AGENT_WORKFLOW_ENV` 提供，值为 JSON 对象。操作密钥
 在执行时由 master 按权限即时提供，断网期间需要密钥的操作等待 master。
 运行详情显示分配状态。已同步的节点和审计事实通过 `run.agent_facts` 按游标读取。
@@ -319,8 +322,9 @@ flow-journal-dev --data-dir <data_dir> check-projection
 
 - verify：SQLite integrity/foreign-key 检查、事实与当前实体摘要、已发布正文闭环检查。
 - rebuild-index：SQLite 原生 REINDEX；不创建应用位置索引。
-- backup：一致快照包含当前状态、事实、回执与正文；校验完成后发布独立主文件。
-  目标必须不存在。不要在线只复制 flow.sqlite；活跃 WAL 也是提交数据的一部分。
+- backup：停机后生成当前状态、事实、回执和正文的快照。启用整次 Run 委托的
+  Master 同时备份 `workflow-dispatch.sqlite`，两份快照通过校验后一起发布。
+  恢复时使用整个备份目录。目标应为新目录或空目录。
 - check-projection：停写后用 reducer 从 LSN 1 重放全部事实，把应得的
   `current_entities` 与库中当前行逐行比较；报告 body/`last_lsn`/缺失/多余行。
   它只读事实、不就地修复；不一致时保留原库作为证据。
@@ -333,7 +337,8 @@ flow-journal-dev --data-dir <data_dir> check-projection
 
 | 路径 | 职责 |
 | --- | --- |
-| flow.sqlite、活跃 WAL | 唯一业务权威，不可当缓存删除 |
+| flow.sqlite、活跃 WAL | 工作流、Run 状态与事实的权威 |
+| workflow-dispatch.sqlite、活跃 WAL | 整次 Run 的 Runner 注册、权限、分配与同步状态 |
 | SQLite shm | SQLite 自行管理，不在运行中手工操作 |
 | observations/ | 独立观测日志，删除后不可恢复，不影响业务状态 |
 
@@ -504,6 +509,9 @@ agent 上联握手 `AgentHello`/`AgentWelcome` 的 `version` 字段不符直接�
 v7 的执行上下文和 regression 隔离要求同批替换全部二进制，旧执行器/agent 在握手处拒绝。
 
 ### 9.3 升级步骤
+
+整次 Run 部署升级前，先用新版 `flow-journal-tool` 备份两份库。新版 Master
+首次打开调度库时会迁移待投递命令表。回退 Master 时使用迁移前的完整备份。
 
 ```sh
 # 1. 停服务（等优雅退出，见 §4.1）

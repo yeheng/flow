@@ -12,6 +12,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
+pub const WORKFLOW_DISPATCH_DATABASE: &str = "workflow-dispatch.sqlite";
+
 /// 原子写入一个文件：先写临时文件并 fsync，再改名并 fsync 父目录。
 ///
 /// 直接就地写会在崩溃后留下半截文件；临时文件 + 改名保证读者要么看到旧
@@ -199,7 +201,8 @@ impl Drop for StagingGuard<'_> {
     }
 }
 
-/// Back up one SQLite read snapshot, including state, receipts, facts and BLOBs.
+/// Back up one journal SQLite read snapshot, including state, receipts, facts and BLOBs.
+/// Use [backup_offline] for a complete Master backup.
 /// A requested old prefix is rejected: its corresponding current state is not retained.
 /// u64::MAX selects the current snapshot. No destination is overwritten, and a
 /// failed attempt leaves nothing behind: the same destination can be retried.
@@ -212,6 +215,27 @@ impl Drop for StagingGuard<'_> {
 /// # Errors
 /// 目标不合法、复制或校验失败时返回错误，源库始终不变。
 pub fn backup(root: &Path, destination: &Path, upper_lsn: u64) -> Result<Recovery> {
+    backup_snapshot(root, destination, upper_lsn, false)
+}
+
+/// Back up all Master databases under the stopped writer's exclusive directory lock.
+pub fn backup_offline(root: &Path, destination: &Path) -> Result<Recovery> {
+    let _lock = offline_lock(root)?;
+    let include_dispatch = match fs::symlink_metadata(root.join(WORKFLOW_DISPATCH_DATABASE)) {
+        Ok(meta) if meta.is_file() => true,
+        Ok(_) => return Err(invalid("workflow dispatch database must be a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    backup_snapshot(root, destination, u64::MAX, include_dispatch)
+}
+
+fn backup_snapshot(
+    root: &Path,
+    destination: &Path,
+    upper_lsn: u64,
+    include_dispatch: bool,
+) -> Result<Recovery> {
     let source = crate::sqlite::read_connection(root)?;
     source.execute_batch("BEGIN").map_err(crate::sqlite::db)?;
     let (journal_id, last_lsn) = crate::sqlite::metadata(&source)?;
@@ -221,9 +245,16 @@ pub fn backup(root: &Path, destination: &Path, upper_lsn: u64) -> Result<Recover
         ));
     }
     let created = prepare_destination(destination, ".backup-", "backup")?;
-    // Publish only a fully verified standalone file. StagingGuard discards a
-    // failed attempt, so a half-copied database never survives at the target.
-    let staging = destination.join(format!(".backup-{}", uuid::Uuid::now_v7()));
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = if include_dispatch {
+        parent
+    } else {
+        destination
+    }
+    .join(format!(".backup-{}", uuid::Uuid::now_v7()));
     let mut guard = StagingGuard {
         destination,
         staging: &staging,
@@ -232,35 +263,70 @@ pub fn backup(root: &Path, destination: &Path, upper_lsn: u64) -> Result<Recover
     };
     private_dir(&staging)?;
     let path = staging.join(crate::sqlite::DATABASE);
-    drop(private_file(&path, true)?);
-    let mut target = rusqlite::Connection::open(&path).map_err(crate::sqlite::db)?;
-    {
-        let copy =
-            rusqlite::backup::Backup::new(&source, &mut target).map_err(crate::sqlite::db)?;
-        copy.run_to_completion(128, std::time::Duration::from_millis(1), None)
-            .map_err(|e| Error::Unavailable(format!("copy SQLite snapshot: {e}")))?;
+    copy_snapshot(&source, &path)?;
+    if include_dispatch {
+        let dispatch = rusqlite::Connection::open_with_flags(
+            root.join(WORKFLOW_DISPATCH_DATABASE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(crate::sqlite::db)?;
+        let path = staging.join(WORKFLOW_DISPATCH_DATABASE);
+        copy_snapshot(&dispatch, &path)?;
+        verify_dispatch(&path)?;
     }
-    target
-        .execute_batch("PRAGMA journal_mode=DELETE;")
-        .map_err(|e| Error::Unavailable(format!("seal SQLite backup: {e}")))?;
-    drop(target);
-    File::open(&path)?.sync_all()?;
-    sync_dir(destination)?;
-    sync_dir(destination.parent().unwrap_or(Path::new(".")))?;
-    // 发布前先验证 staging：宁可这次失败，也不能发布一份没校验过的库。
     let report = verify(&staging)?;
     if report.fault.is_some() || report.journal_id != journal_id || report.last_lsn != last_lsn {
         return Err(invalid("backup verification failed"));
     }
-    // hard_link gives no-replace publication on the same filesystem.
-    fs::hard_link(&path, destination.join(crate::sqlite::DATABASE))?;
-    sync_dir(destination)?;
-    // The sealed backup may still carry a -shm left by the WAL to DELETE switch.
-    // Only the main database file is published; drop the whole staging directory.
-    fs::remove_dir_all(&staging)?;
-    sync_dir(destination)?;
+    if include_dispatch {
+        // Publish both databases together. Windows cannot rename over an empty directory.
+        sync_dir(&staging)?;
+        fs::remove_dir(destination)?;
+        fs::rename(&staging, destination)?;
+    } else {
+        fs::hard_link(&path, destination.join(crate::sqlite::DATABASE))?;
+        fs::remove_dir_all(&staging)?;
+        sync_dir(destination)?;
+    }
     guard.armed = false;
+    sync_dir(parent)?;
     Ok(report)
+}
+
+fn copy_snapshot(source: &rusqlite::Connection, path: &Path) -> Result<()> {
+    drop(private_file(path, true)?);
+    let mut target = rusqlite::Connection::open(path).map_err(crate::sqlite::db)?;
+    rusqlite::backup::Backup::new(source, &mut target)
+        .map_err(crate::sqlite::db)?
+        .run_to_completion(128, std::time::Duration::from_millis(1), None)
+        .map_err(|error| Error::Unavailable(format!("copy SQLite snapshot: {error}")))?;
+    target
+        .execute_batch("PRAGMA journal_mode=DELETE;")
+        .map_err(crate::sqlite::db)?;
+    drop(target);
+    File::open(path)?.sync_all()?;
+    Ok(())
+}
+
+fn verify_dispatch(path: &Path) -> Result<()> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(crate::sqlite::db)?;
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(crate::sqlite::db)?;
+    if integrity != "ok"
+        || conn
+            .prepare("PRAGMA foreign_key_check")
+            .map_err(crate::sqlite::db)?
+            .exists([])
+            .map_err(crate::sqlite::db)?
+    {
+        return Err(invalid(
+            "workflow dispatch database failed integrity checks",
+        ));
+    }
+    Ok(())
 }
 
 /// Indexes are native SQLite indexes; rebuilding never creates an application index file.

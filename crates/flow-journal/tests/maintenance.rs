@@ -150,3 +150,40 @@ async fn backup_reclaims_stale_leftovers_and_rejects_foreign_content() {
 
     j.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn stopped_master_backup_publishes_dispatch_database_with_the_journal() {
+    use flow_journal::maintenance::{backup_offline, WORKFLOW_DISPATCH_DATABASE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let target = dir.path().join("backup");
+    let j = Journal::open(&root, Default::default()).await.unwrap();
+    let dispatch = rusqlite::Connection::open(root.join(WORKFLOW_DISPATCH_DATABASE)).unwrap();
+    dispatch
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+         PRAGMA wal_autocheckpoint=0;
+         CREATE TABLE workflow_agents(agent_id TEXT PRIMARY KEY);
+         INSERT INTO workflow_agents VALUES ('build-a');",
+        )
+        .unwrap();
+
+    assert!(backup_offline(&root, &target).is_err());
+    assert!(!target.exists());
+    j.close().await.unwrap();
+
+    // Keep the SQLite reader alive so the source dispatch WAL is present at backup.
+    let reader = rusqlite::Connection::open(root.join(WORKFLOW_DISPATCH_DATABASE)).unwrap();
+    assert!(root
+        .join(format!("{WORKFLOW_DISPATCH_DATABASE}-wal"))
+        .is_file());
+    backup_offline(&root, &target).unwrap();
+    verify(&target).unwrap();
+    let copied = rusqlite::Connection::open(target.join(WORKFLOW_DISPATCH_DATABASE)).unwrap();
+    let id: String = copied
+        .query_row("SELECT agent_id FROM workflow_agents", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "build-a");
+    drop(reader);
+}

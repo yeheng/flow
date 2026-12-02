@@ -304,3 +304,17 @@ Cancel），但**不会发生 §7.5 的 Resume 对账**——drain 后 agent 不
 当前没有跨 master 的节点注册、租约、接管或日志复制功能；不为未来需求保留注册表脚手架。
 journal-cluster 注册中心已随 git 提交 `cdf593a` 裁剪：存量 `[journal.cluster]` 配置
 显式报 unknown field 错误，`journal.cluster.*` RPC 方法返回 -32601。
+
+
+### 7.8 整次 Run 委托
+
+工作流声明 `runs_on` 时，Master 冻结定义和执行策略，将整个 Run 分配给满足
+标签、能力、槽位和工作流权限的 Runner。Runner 通过 `/workflow-agents/v1`
+注册、接收分配、续租并回传事实和结果。Runner 的本地 Journal 保存该分配和
+本地执行事实，Master 的 `flow.sqlite` 保存 Run 与终态，
+`workflow-dispatch.sqlite` 保存注册、授权、分配、待投递命令和回传进度。
+
+尚未落入 Runner Journal 的分配可以拒收，待投递命令随 Run 保留。已获在线资格
+或签发离线许可的分配通过续租、重连和结果回执继续对账。Master 停机后的官方
+备份会校验并一起发布两份 SQLite 快照，恢复以整个备份目录为单位。
+部署和管理命令见 [整次 Run 部署](../OPS.md#d-整次-workflow-由-agent-执行)。

@@ -19,8 +19,8 @@ use flow_backend::{
     journal::JournalBackend,
 };
 use flow_dispatcher::workflow_agent::{
-    valid_digest, valid_name, AgentState, ControlReply, ControlRequest, Enrollment, CONTROL_PATH,
-    MAX_CONTROL_BYTES,
+    valid_digest, valid_name, AgentReport, AgentState, ControlReply, ControlRequest, Enrollment,
+    CONTROL_PATH, MAX_CONTROL_BYTES,
 };
 use flow_rpc_contract::Method;
 use jsonrpsee::types::ErrorObjectOwned;
@@ -177,6 +177,13 @@ struct Received {
     assignment_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rejected {
+    assignment_id: String,
+    report: AgentReport,
+}
+
 async fn dispatch(
     backend: &Arc<JournalBackend>,
     manager: &DispatcherManager,
@@ -223,6 +230,12 @@ async fn dispatch(
             let message: Received = params(&request, METADATA_LIMIT)?;
             manager
                 .acknowledge(credential, &message.assignment_id)
+                .await
+        }
+        "reject" => {
+            let message: Rejected = params(&request, METADATA_LIMIT)?;
+            manager
+                .reject(backend, credential, &message.assignment_id, &message.report)
                 .await
         }
         "outstanding" => {

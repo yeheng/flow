@@ -347,7 +347,7 @@ impl JournalBackend {
         if !self
             .journal()
             .root()
-            .join("workflow-dispatch.sqlite")
+            .join(flow_journal::maintenance::WORKFLOW_DISPATCH_DATABASE)
             .is_file()
         {
             return Ok(None);

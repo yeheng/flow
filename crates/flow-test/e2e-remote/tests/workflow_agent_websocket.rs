@@ -141,3 +141,143 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
     )
     .await;
 }
+
+#[tokio::test]
+async fn workflow_offer_rejection_over_websocket_requeues_the_run_and_its_commands() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
+
+    type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    async fn request(
+        socket: &mut Socket,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        socket
+            .send(Message::Text(
+                json!({"method":method,"params":params}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(response.to_text().unwrap()).unwrap()
+    }
+
+    let server = io::journal_server_bin();
+    run_case_with_env(
+        server.to_str().unwrap(),
+        &[("FLOW_EXECUTION_MODE", "ipc")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let url = format!("ws://{}{CONTROL_PATH}", ctx.http_addr());
+                let (workflow, _) = publish_workflow(
+                    &client,
+                    "offer rejection",
+                    json!({
+                        "semantics": 2,
+                        "runs_on": {"tags": ["pool:e2e"]},
+                        "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+                        "edges": [{"from":"s","to":"e"}]
+                    }),
+                )
+                .await;
+                let report = json!({
+                    "runtime": flow_dispatcher::execution_protocol::contract::RUNTIME_ID,
+                    "slots": 1, "tags": [], "custom_nodes": []
+                });
+                let enroll = |agent: &'static str, credential: String| {
+                    let client = &client;
+                    let url = &url;
+                    let report = &report;
+                    let workflow = &workflow;
+                    async move {
+                        let invitation = try_call_json(
+                            client,
+                            "agents.invite",
+                            json!({
+                                "agent_id": agent, "labels": ["pool:e2e"], "slot_limit": 1
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                        let mut handshake = url.as_str().into_client_request().unwrap();
+                        handshake
+                            .headers_mut()
+                            .insert("x-flow-agent-id", agent.parse().unwrap());
+                        handshake.headers_mut().insert(
+                            "authorization",
+                            format!("Bearer {credential}").parse().unwrap(),
+                        );
+                        handshake.headers_mut().insert(
+                            "x-flow-enrollment-token",
+                            invitation["enrollment_token"]
+                                .as_str()
+                                .unwrap()
+                                .parse()
+                                .unwrap(),
+                        );
+                        let (mut socket, _) =
+                            tokio_tungstenite::connect_async(handshake).await.unwrap();
+                        assert_eq!(
+                            request(&mut socket, "report", report.clone()).await["status"],
+                            204
+                        );
+                        call_json(
+                            client,
+                            "agents.permission",
+                            json!({
+                                "agent_id": agent, "workflow_id": workflow, "allow": true
+                            }),
+                        )
+                        .await;
+                        socket
+                    }
+                };
+                let mut first = enroll("first", "a".repeat(64)).await;
+                let mut second = enroll("second", "b".repeat(64)).await;
+                let run = start_run(&client, &workflow, json!(null)).await;
+
+                let offer = request(&mut first, "pickup", json!(null)).await;
+                assert_eq!(offer["value"]["run"]["run_id"], run);
+                call_json(&client, "run.cancel", json!({"run_id":run})).await;
+                let revoked = request(
+                    &mut first,
+                    "reject",
+                    json!({
+                        "assignment_id": offer["value"]["assignment_id"], "report": report
+                    }),
+                )
+                .await;
+                assert_eq!(revoked["status"], 204);
+                assert!(request(&mut first, "pickup", json!(null)).await["value"].is_null());
+
+                let replacement = request(&mut second, "pickup", json!(null)).await;
+                assert_eq!(replacement["value"]["run"]["run_id"], run);
+                assert_ne!(
+                    replacement["value"]["assignment_id"],
+                    offer["value"]["assignment_id"]
+                );
+                assert_eq!(
+                    request(
+                        &mut second,
+                        "received",
+                        json!({
+                            "assignment_id": replacement["value"]["assignment_id"]
+                        })
+                    )
+                    .await["status"],
+                    204
+                );
+                let commands = request(&mut second, "commands", json!(null)).await;
+                assert_eq!(commands["value"][0]["run_id"], run);
+                assert_eq!(commands["value"][0]["command"]["kind"], "cancel");
+            })
+        },
+    )
+    .await;
+}

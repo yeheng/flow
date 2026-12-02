@@ -49,9 +49,56 @@ pub struct DispatcherManager {
     pool: SqlitePool,
 }
 
+// Commands belong to a root Run, even while there is no eligible assignment.
+async fn migrate_workflow_commands(pool: &SqlitePool) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workflow_commands')
+                       WHERE name = 'assignment_id')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if legacy {
+        sqlx::query("ALTER TABLE workflow_commands RENAME TO workflow_commands_legacy")
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS workflow_commands (
+             position INTEGER PRIMARY KEY AUTOINCREMENT,
+             command_id TEXT NOT NULL UNIQUE,
+             root_run_id TEXT NOT NULL,
+             run_id TEXT NOT NULL,
+             request_key TEXT NOT NULL,
+             command TEXT NOT NULL,
+             acknowledged INTEGER NOT NULL DEFAULT 0,
+             error TEXT,
+             UNIQUE (run_id, request_key)
+         )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    if legacy {
+        sqlx::query(
+            "INSERT INTO workflow_commands
+                 (position, command_id, root_run_id, run_id, request_key, command, acknowledged, error)
+             SELECT c.position, c.command_id, a.run_id, c.run_id, c.request_key,
+                    c.command, c.acknowledged, c.error
+             FROM workflow_commands_legacy c JOIN workflow_assignments a USING (assignment_id)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE workflow_commands_legacy")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 impl DispatcherManager {
     pub async fn open(root: &Path) -> Result<Self> {
-        let path = root.join("workflow-dispatch.sqlite");
+        let path = root.join(flow_journal::maintenance::WORKFLOW_DISPATCH_DATABASE);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -150,18 +197,14 @@ impl DispatcherManager {
         )
         .execute(&pool)
         .await?;
+        migrate_workflow_commands(&pool).await?;
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS workflow_commands (
-                 position INTEGER PRIMARY KEY AUTOINCREMENT,
-                 command_id TEXT NOT NULL UNIQUE,
-                 assignment_id TEXT NOT NULL REFERENCES workflow_assignments(assignment_id),
-                 run_id TEXT NOT NULL,
-                 request_key TEXT NOT NULL,
-                 command TEXT NOT NULL,
-                 acknowledged INTEGER NOT NULL DEFAULT 0,
-                 error TEXT,
-                 UNIQUE (run_id, request_key)
-             )",
+            "CREATE TABLE IF NOT EXISTS workflow_assignment_rejections (
+                run_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL REFERENCES workflow_agents(agent_id),
+                report TEXT,
+                PRIMARY KEY (run_id, agent_id)
+            )",
         )
         .execute(&pool)
         .await?;
@@ -528,6 +571,8 @@ impl DispatcherManager {
         credential: &str,
     ) -> Result<Option<RunBundle>> {
         let id = self.authenticate(credential).await?;
+        // Serialize ownership changes with local command routing and result acceptance.
+        let _assignment = backend.workflow_assignment.lock().await;
         let outstanding = sqlx::query_scalar::<_, String>(
             "SELECT bundle FROM workflow_assignments
              WHERE agent_id = ? AND received = 0 AND finished = 0 ORDER BY assignment_id LIMIT 1",
@@ -549,20 +594,14 @@ impl DispatcherManager {
         let Some(report) = &agent.report else {
             return Ok(None);
         };
-        // Pick and commit an owner while cancel/signal cannot take the local
-        // path for the same unassigned run.
-        let _assignment = backend.workflow_assignment.lock().await;
+        let report_json = serde_json::to_string(report)?;
         for run in backend.pending_agent_runs().await {
             if !matches_requirements(&run, agent) {
                 continue;
             }
-            if sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM workflow_assignments WHERE run_id = ?",
-            )
-            .bind(&run.run_id)
-            .fetch_one(&self.pool)
-            .await?
-                > 0
+            if !self
+                .can_offer(&run, &id, &report_json, agent.slot_limit.min(report.slots))
+                .await?
             {
                 continue;
             }
@@ -594,6 +633,8 @@ impl DispatcherManager {
                  WHERE agent_id = ? AND credential_hash = ? AND state = 'active'
                    AND last_seen_ms >= ? AND report = ? AND labels = ?
                    AND slot_limit = ?
+                   AND EXISTS (SELECT 1 FROM workflow_execution_policies p
+                               WHERE p.agent_id = workflow_agents.agent_id AND p.workflow_id = ? AND p.allowed = 1)
                    AND COALESCE((SELECT o.ttl_ms FROM workflow_offline_policies o
                         JOIN workflow_execution_policies p USING (agent_id, workflow_id)
                         WHERE o.agent_id = workflow_agents.agent_id AND o.workflow_id = ? AND p.allowed = 1), 0) = ?
@@ -607,9 +648,10 @@ impl DispatcherManager {
             .bind(&id)
             .bind(token_hash(credential))
             .bind(now_ms() - AGENT_ONLINE_SECS * 1000)
-            .bind(serde_json::to_string(report)?)
+            .bind(&report_json)
             .bind(serde_json::to_string(&agent.labels)?)
             .bind(agent.slot_limit)
+            .bind(&bundle.run.workflow_id)
             .bind(&bundle.run.workflow_id)
             .bind(offline_ttl)
             .bind(agent.slot_limit.min(report.slots))
@@ -620,6 +662,132 @@ impl DispatcherManager {
             }
         }
         Ok(None)
+    }
+
+    async fn can_offer(&self, run: &Run, agent: &str, report: &str, slots: u32) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM workflow_execution_policies
+                WHERE agent_id = ? AND workflow_id = ? AND allowed = 1
+            ) AND NOT EXISTS (
+                SELECT 1 FROM workflow_assignment_rejections
+                WHERE run_id = ? AND agent_id = ? AND (report IS NULL OR report = ?)
+            ) AND (
+                SELECT count(*) FROM workflow_assignments
+                WHERE agent_id = ? AND finished = 0
+            ) < ?",
+        )
+        .bind(agent)
+        .bind(&run.workflow_id)
+        .bind(&run.run_id)
+        .bind(agent)
+        .bind(report)
+        .bind(agent)
+        .bind(slots)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !eligible {
+            return Ok(false);
+        }
+
+        // An old offer can be reclaimed if a different eligible Agent is ready
+        // and the original owner was never allowed to execute, even offline.
+        let owner: Option<(String, String, bool)> = sqlx::query_as(
+            "SELECT a.assignment_id, a.agent_id,
+                    a.agent_id != ? AND a.finished = 0
+                    AND json_extract(a.bundle, '$.run.execution.offline_grant') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM workflow_execution_policies p
+                                    WHERE p.agent_id = a.agent_id AND p.workflow_id = ? AND p.allowed = 1)
+                    AND NOT EXISTS (SELECT 1 FROM workflow_triggers t WHERE t.assignment_id = a.assignment_id)
+                    AND NOT EXISTS (SELECT 1 FROM workflow_operation_grants g WHERE g.assignment_id = a.assignment_id)
+             FROM workflow_assignments a WHERE a.run_id = ?",
+        )
+        .bind(agent)
+        .bind(&run.workflow_id)
+        .bind(&run.run_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match owner {
+            None => return Ok(true),
+            Some((_, _, false)) => return Ok(false),
+            Some((assignment, previous, true)) => {
+                // The previous Agent may have imported and synced admission facts.
+                // No execution was authorized and the old copy cannot be reused.
+                sqlx::query("DELETE FROM workflow_run_progress WHERE assignment_id = ?")
+                    .bind(&assignment)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM workflow_fact_pages WHERE assignment_id = ?")
+                    .bind(&assignment)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM workflow_assignments WHERE assignment_id = ?")
+                    .bind(assignment)
+                    .execute(&mut *tx)
+                    .await?;
+                // Signals and cancels may have reached the old local journal
+                // before it received an execution lease. Replay them on the new owner.
+                sqlx::query(
+                    "UPDATE workflow_commands SET acknowledged = 0, error = NULL
+                     WHERE root_run_id = ? AND acknowledged = 1",
+                )
+                .bind(&run.run_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO workflow_assignment_rejections (run_id, agent_id, report)
+                     VALUES (?, ?, NULL)
+                     ON CONFLICT(run_id, agent_id) DO UPDATE SET report = NULL",
+                )
+                .bind(&run.run_id)
+                .bind(previous)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// The authenticated Agent confirms it did not durably import this offer.
+    pub async fn reject(
+        &self,
+        backend: &JournalBackend,
+        credential: &str,
+        assignment: &str,
+        report: &AgentReport,
+    ) -> Result<()> {
+        let _assignment = backend.workflow_assignment.lock().await;
+        let report = serde_json::to_string(report)?;
+        let mut tx = self.pool.begin().await?;
+        let rejected: Option<(String, String)> = sqlx::query_as(
+            "DELETE FROM workflow_assignments
+             WHERE assignment_id = ? AND received = 0 AND finished = 0
+               AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
+                               AND report = ? AND state IN ('active','draining'))
+             RETURNING run_id, agent_id",
+        )
+        .bind(assignment)
+        .bind(token_hash(credential))
+        .bind(&report)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((run, agent)) = rejected else {
+            return Err(DispatchError::Unauthorized);
+        };
+        sqlx::query(
+            "INSERT INTO workflow_assignment_rejections (run_id, agent_id, report)
+             VALUES (?, ?, ?)
+             ON CONFLICT(run_id, agent_id) DO UPDATE SET report = excluded.report",
+        )
+        .bind(run)
+        .bind(agent)
+        .bind(report)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn acknowledge(&self, credential: &str, assignment: &str) -> Result<()> {
@@ -644,15 +812,46 @@ impl DispatcherManager {
         credential: &str,
         authorization: &crate::workflow_run::TriggerAuthorization,
     ) -> Result<()> {
-        let root = self
-            .assigned_run(credential, &authorization.assignment_id)
-            .await?;
+        let (root, received): (String, bool) = sqlx::query_as(
+            "SELECT run_id, received FROM workflow_assignments WHERE assignment_id = ?
+             AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
+                             AND state IN ('active','draining'))",
+        )
+        .bind(&authorization.assignment_id)
+        .bind(token_hash(credential))
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DispatchError::Unauthorized)?;
+        if !received {
+            // A renewal can race with acknowledgement of a durable local import.
+            return Err(DispatchError::Conflict("workflow offer awaiting receipt"));
+        }
         let run = backend
             .run_snapshot(&root)
             .await?
             .ok_or(DispatchError::Unauthorized)?;
         if run.terminal() || !authorization.matches(&run) {
             return Err(DispatchError::Unauthorized);
+        }
+        let mut tx = self.pool.begin().await?;
+        // Preserve pre-start command ordering while renewing independently of
+        // command delivery. A queued cancel also blocks later renewals.
+        let commands_pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workflow_commands
+                            WHERE root_run_id = ? AND run_id = ? AND acknowledged = 0
+                              AND (json_extract(command, '$.kind') = 'cancel'
+                                OR NOT EXISTS (SELECT 1 FROM workflow_triggers
+                                               WHERE assignment_id = ? AND path = '[]')))",
+        )
+        .bind(&root)
+        .bind(&root)
+        .bind(&authorization.assignment_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if commands_pending {
+            return Err(DispatchError::Conflict(
+                "workflow commands pending delivery",
+            ));
         }
         let written = sqlx::query(
             "INSERT INTO workflow_triggers (assignment_id, path, run_id)
@@ -671,11 +870,12 @@ impl DispatcherManager {
         .bind(token_hash(credential))
         .bind(now_ms())
         .bind(&run.workflow_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         if written.rows_affected() == 0 {
             return Err(DispatchError::Unauthorized);
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -698,6 +898,7 @@ impl DispatcherManager {
         credential: &str,
         result: crate::workflow_run::AgentRunResult,
     ) -> Result<()> {
+        let _assignment = backend.workflow_assignment.lock().await;
         let assignment = result.assignment_id.clone();
         let root = self.assigned_run(credential, &assignment).await?;
         backend.accept_agent_result(&root, result).await?;
@@ -914,8 +1115,8 @@ impl DispatcherManager {
         let key = format!("{kind}:{}", request_id.unwrap_or(&id));
         let body = serde_json::to_string(&command)?;
         let written = sqlx::query(
-            "INSERT INTO workflow_commands (command_id, assignment_id, run_id, request_key, command)
-             SELECT ?, a.assignment_id, ?, ?, ? FROM workflow_assignments a
+            "INSERT INTO workflow_commands (command_id, root_run_id, run_id, request_key, command)
+             SELECT ?, a.run_id, ?, ?, ? FROM workflow_assignments a
              WHERE (a.run_id = ? OR EXISTS (SELECT 1 FROM workflow_triggers t
                     WHERE t.run_id = ? AND t.assignment_id = a.assignment_id)) AND a.finished = 0
              ON CONFLICT(run_id, request_key) DO UPDATE SET command = excluded.command
@@ -948,7 +1149,7 @@ impl DispatcherManager {
         let agent = self.authenticate(credential).await?;
         let rows = sqlx::query(
             "SELECT c.command_id, c.run_id, c.command FROM workflow_commands c
-             JOIN workflow_assignments a ON a.assignment_id = c.assignment_id
+             JOIN workflow_assignments a ON a.run_id = c.root_run_id
              WHERE a.agent_id = ? AND a.received = 1 AND a.finished = 0 AND c.acknowledged = 0
              ORDER BY c.position LIMIT 32",
         )
@@ -975,8 +1176,8 @@ impl DispatcherManager {
         let agent = self.authenticate(credential).await?;
         let written = sqlx::query(
             "UPDATE workflow_commands SET acknowledged = 1, error = COALESCE(error, ?)
-             WHERE command_id = ? AND assignment_id IN (SELECT assignment_id FROM workflow_assignments
-                                                       WHERE agent_id = ?)",
+             WHERE command_id = ? AND root_run_id IN (SELECT run_id FROM workflow_assignments
+                                                       WHERE agent_id = ? AND received = 1 AND finished = 0)",
         ).bind(error).bind(command).bind(agent).execute(&self.pool).await?;
         if written.rows_affected() == 0 {
             return Err(DispatchError::Unauthorized);
@@ -1181,6 +1382,153 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn rejected_offer_releases_owner_and_preserves_pending_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = JournalBackend::open(root.path(), Default::default())
+            .await
+            .unwrap();
+        let manager = backend.workflow_dispatcher().await.unwrap();
+        let report = AgentReport {
+            runtime: flow_dispatcher::execution_protocol::contract::RUNTIME_ID.into(),
+            slots: 1,
+            tags: vec![],
+            custom_nodes: vec![],
+        };
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        for (name, credential) in [("agent-a", &a), ("agent-b", &b)] {
+            let invite = manager
+                .invite(Some(name), vec!["pool:build".into()], 1)
+                .await
+                .unwrap();
+            manager
+                .enroll(
+                    &invite.enrollment_token,
+                    Enrollment {
+                        agent_id: name.into(),
+                        credential: credential.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+            manager.report(credential, report.clone()).await.unwrap();
+        }
+        let receipt = backend.workflow_create("rejection", None).await.unwrap();
+        let workflow = receipt.result["workflow_id"].as_str().unwrap();
+        backend
+            .workflow_update(
+                workflow,
+                json!({
+                    "semantics": 2,
+                    "runs_on": {"tags": ["pool:build"]},
+                    "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+                    "edges": [{"from":"s","to":"e"}]
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        backend.workflow_publish(workflow, 1, None).await.unwrap();
+        manager
+            .set_execution_policy("agent-b", workflow, true)
+            .await
+            .unwrap();
+        let receipt = backend
+            .run_start(workflow, None, json!(null), "manual", None, None)
+            .await
+            .unwrap();
+        let run = receipt.result["run_id"].as_str().unwrap();
+        assert!(manager.pickup(&backend, &a).await.unwrap().is_none());
+        manager
+            .set_execution_policy("agent-a", workflow, true)
+            .await
+            .unwrap();
+        let offered = manager.pickup(&backend, &a).await.unwrap().unwrap();
+
+        let queued = backend
+            .run_cancel(run, Some("cancel-pending"))
+            .await
+            .unwrap();
+        assert_eq!(queued.result["status"], "queued");
+        assert!(matches!(
+            manager
+                .reject(&backend, &b, &offered.assignment_id, &report)
+                .await,
+            Err(DispatchError::Unauthorized)
+        ));
+        let mut stale = report.clone();
+        stale.slots = 2;
+        assert!(matches!(
+            manager
+                .reject(&backend, &a, &offered.assignment_id, &stale)
+                .await,
+            Err(DispatchError::Unauthorized)
+        ));
+        manager
+            .reject(&backend, &a, &offered.assignment_id, &report)
+            .await
+            .unwrap();
+        assert!(manager.pickup(&backend, &a).await.unwrap().is_none());
+        assert!(manager
+            .acknowledge(&a, &offered.assignment_id)
+            .await
+            .is_err());
+
+        let assigned = manager.pickup(&backend, &b).await.unwrap().unwrap();
+        assert_eq!(assigned.run.run_id, run);
+        assert_ne!(assigned.assignment_id, offered.assignment_id);
+        manager
+            .acknowledge(&b, &assigned.assignment_id)
+            .await
+            .unwrap();
+        assert!(manager
+            .reject(&backend, &b, &assigned.assignment_id, &report)
+            .await
+            .is_err());
+        assert!(manager.commands(&a).await.unwrap().is_empty());
+        let commands = manager.commands(&b).await.unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].run_id, run);
+        assert_eq!(
+            commands[0].command,
+            crate::workflow_run::AgentRunCommand::Cancel
+        );
+        let trigger = crate::workflow_run::TriggerAuthorization {
+            assignment_id: assigned.assignment_id,
+            run_id: run.into(),
+            path: vec![],
+        };
+        assert!(matches!(
+            manager.authorize(&backend, &b, &trigger).await,
+            Err(DispatchError::Conflict(_))
+        ));
+        manager
+            .acknowledge_command(&b, &commands[0].command_id, None)
+            .await
+            .unwrap();
+
+        // A revoked owner without a trigger or signed grant is safe to reclaim.
+        manager
+            .set_execution_policy("agent-b", workflow, false)
+            .await
+            .unwrap();
+        manager.report(&a, stale).await.unwrap();
+        let moved = manager.pickup(&backend, &a).await.unwrap().unwrap();
+        assert_eq!(moved.run.run_id, run);
+        assert!(manager
+            .assigned_run(&b, &trigger.assignment_id)
+            .await
+            .is_err());
+        manager
+            .acknowledge(&a, &moved.assignment_id)
+            .await
+            .unwrap();
+        let replayed = manager.commands(&a).await.unwrap();
+        assert_eq!(replayed[0].command_id, commands[0].command_id);
+        backend.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn workflow_agent_assignment_needs_explicit_permission_and_offline_grant_is_bound() {
         let root = tempfile::tempdir().unwrap();
         let backend = JournalBackend::open(root.path(), Default::default())
@@ -1257,6 +1605,15 @@ mod tests {
                 .to_owned()
         };
         let run = start().await;
+        assert!(manager
+            .pickup(&backend, &credential)
+            .await
+            .unwrap()
+            .is_none());
+        manager
+            .set_execution_policy("agent-a", workflow, true)
+            .await
+            .unwrap();
         let bundle = manager
             .pickup(&backend, &credential)
             .await
@@ -1288,6 +1645,10 @@ mod tests {
             run_id: run,
             path: Vec::new(),
         };
+        manager
+            .set_execution_policy("agent-a", workflow, false)
+            .await
+            .unwrap();
         assert!(matches!(
             manager.authorize(&backend, &credential, &trigger).await,
             Err(DispatchError::Unauthorized)

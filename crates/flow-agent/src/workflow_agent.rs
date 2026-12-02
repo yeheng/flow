@@ -68,17 +68,19 @@ pub async fn run(
             tag: Some("workflow-agent".into()),
         }))
         .await?;
+    let (probed, probe_updates) = watch::channel(report);
     let mut settings = Runner {
         base,
         agent_id: &identity.agent_id,
         enrollment_token,
         credential: identity.credential,
-        executor,
-        report,
-        last_probe: tokio::time::Instant::now(),
+        report: probe_updates,
         environment,
     };
-    let execution = poll(&mut settings, &journal, control).await;
+    let execution = tokio::select! {
+        result = poll(&mut settings, &journal, control) => result,
+        result = probe_capabilities(&executor, slots, probed) => result,
+    };
     journal.close().await?;
     execution
 }
@@ -88,9 +90,7 @@ struct Runner<'a> {
     agent_id: &'a str,
     enrollment_token: Option<&'a str>,
     credential: String,
-    executor: ExecutorInvocation,
-    report: AgentReport,
-    last_probe: tokio::time::Instant,
+    report: watch::Receiver<AgentReport>,
     environment: serde_json::Value,
 }
 
@@ -162,28 +162,56 @@ async fn poll(
 }
 
 async fn report_and_service(
-    runner: &mut Runner<'_>,
+    runner: &Runner<'_>,
     control: &ControlClient,
     journal: &JournalBackend,
+) -> Result<()> {
+    let (reported, report_updates) = watch::channel(None);
+    tokio::try_join!(
+        maintain_leases(control, journal, runner.report.clone(), reported),
+        sync_runs(control, journal, runner, report_updates),
+    )?;
+    Ok(())
+}
+
+async fn probe_capabilities(
+    executor: &ExecutorInvocation,
+    slots: u32,
+    updates: watch::Sender<AgentReport>,
+) -> Result<()> {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        match probe(executor, slots).await {
+            Ok(report) => {
+                updates.send_replace(report);
+            }
+            Err(error) => tracing::warn!(%error, "workflow agent runtime probe failed"),
+        }
+    }
+}
+
+async fn maintain_leases(
+    control: &ControlClient,
+    journal: &JournalBackend,
+    probe_updates: watch::Receiver<AgentReport>,
+    reported: watch::Sender<Option<AgentReport>>,
 ) -> Result<()> {
     let mut reports = tokio::time::interval(Duration::from_secs(REPORT_INTERVAL_SECS));
     reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         reports.tick().await;
-        if runner.last_probe.elapsed() >= Duration::from_secs(10) {
-            match probe(&runner.executor, runner.report.slots).await {
-                Ok(updated) => runner.report = updated,
-                Err(error) => {
-                    tracing::warn!(%error, "workflow agent runtime probe failed");
-                    continue;
-                }
-            }
-            runner.last_probe = tokio::time::Instant::now();
-        }
-        match send(control, "report", &runner.report).await {
+        let report = probe_updates.borrow().clone();
+        match send(control, "report", &report).await {
             Ok(StatusCode::NO_CONTENT) => {
-                if let Err(error) = service_runs(control, journal, runner).await {
-                    tracing::warn!(%error, "workflow agent control request failed");
+                reported.send_if_modified(|previous| {
+                    if previous.as_ref() == Some(&report) {
+                        return false;
+                    }
+                    *previous = Some(report);
+                    true
+                });
+                if let Err(error) = renew_leases(control, journal).await {
+                    tracing::warn!(%error, "workflow agent lease renewal failed");
                 }
             }
             Ok(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
@@ -195,6 +223,39 @@ async fn report_and_service(
                 tracing::warn!(%status, "master did not accept agent report");
             }
             Err(error) => tracing::warn!(%error, "workflow agent heartbeat failed"),
+        }
+    }
+}
+
+async fn sync_runs(
+    control: &ControlClient,
+    journal: &JournalBackend,
+    runner: &Runner<'_>,
+    mut reports: watch::Receiver<Option<AgentReport>>,
+) -> Result<()> {
+    // Only compare an offer against capabilities already sent to this Master.
+    reports.wait_for(Option::is_some).await?;
+    let mut ticks = tokio::time::interval(Duration::from_secs(REPORT_INTERVAL_SECS));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let report = reports.borrow().clone();
+        let Some(report) = report else { continue };
+        if let Err(error) = receive_offer(control, journal, runner, &report).await {
+            tracing::warn!(%error, "workflow agent could not accept offer");
+        }
+        if let Err(error) = service_commands(control, journal).await {
+            tracing::warn!(%error, "workflow agent command synchronization failed");
+        }
+        match query::<Vec<String>>(control, "outstanding", &(), 128 * 1024).await {
+            Ok(runs) => {
+                for run_id in runs {
+                    if let Err(error) = sync_run(control, journal, &run_id).await {
+                        tracing::warn!(%run_id, %error, "workflow agent run synchronization failed");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "workflow agent could not list outstanding runs"),
         }
     }
 }
@@ -290,43 +351,69 @@ async fn expire_leases(journal: &JournalBackend) -> Result<()> {
     Ok(())
 }
 
-async fn service_runs(
+async fn receive_offer(
     control: &ControlClient,
     journal: &JournalBackend,
     runner: &Runner<'_>,
+    report: &AgentReport,
 ) -> Result<()> {
-    let bundle = query::<Option<RunBundle>>(control, "pickup", &(), MAX_BUNDLE_BYTES).await?;
-    if let Some(bundle) = bundle {
-        bundle.verify_offline_grant(runner.agent_id)?;
+    let Some(bundle) = query::<Option<RunBundle>>(control, "pickup", &(), MAX_BUNDLE_BYTES).await?
+    else {
+        return Ok(());
+    };
+    let id = bundle.assignment_id.clone();
+    let existing = journal.run_snapshot(&bundle.run.run_id).await?;
+    // A lost ACK can cause a replay after capabilities have changed. Once an
+    // import is durable, acknowledge it even when the offer would fail admission today.
+    let already_received = existing
+        .as_ref()
+        .and_then(|run| run.execution.as_ref())
+        .and_then(|execution| execution.agent_assignment.as_deref())
+        == Some(id.as_str());
+    if !already_received {
         let portable = bundle
             .run
             .plugin_bindings
             .iter()
             .flat_map(|bindings| bindings.iter())
             .all(|(kind, binding)| {
-                runner.report.custom_nodes.iter().any(|node| {
+                report.custom_nodes.iter().any(|node| {
                     node.node_type == *kind
                         && node.package_id == binding.plugin_id
                         && node.content_hash == binding.content_hash
                 })
             });
-        if !portable {
-            return Err("workflow bundle requires unavailable custom node content".into());
+        if existing.is_some() || !portable || bundle.verify_offline_grant(runner.agent_id).is_err()
+        {
+            let status = send(
+                control,
+                "reject",
+                &serde_json::json!({"assignment_id": id, "report": report}),
+            )
+            .await?;
+            if status != StatusCode::NO_CONTENT {
+                return Err(format!("workflow offer rejection returned {status}").into());
+            }
+            return Ok(());
         }
-        let id = bundle.assignment_id.clone();
+        // A failed import can be ambiguous. Retry it without releasing ownership.
         journal
             .receive_run_bundle(bundle, Some(runner.environment.clone()))
             .await?;
-        let status = send(
-            control,
-            "received",
-            &serde_json::json!({"assignment_id":id}),
-        )
-        .await?;
-        if status != StatusCode::NO_CONTENT {
-            return Err(format!("workflow bundle acknowledgement returned {status}").into());
-        }
     }
+    let status = send(
+        control,
+        "received",
+        &serde_json::json!({"assignment_id": id}),
+    )
+    .await?;
+    if status != StatusCode::NO_CONTENT {
+        return Err(format!("workflow bundle acknowledgement returned {status}").into());
+    }
+    Ok(())
+}
+
+async fn service_commands(control: &ControlClient, journal: &JournalBackend) -> Result<()> {
     for command in
         query::<Vec<QueuedRunCommand>>(control, "commands", &(), MAX_BUNDLE_BYTES).await?
     {
@@ -346,6 +433,10 @@ async fn service_runs(
             return Err(format!("workflow command acknowledgement returned {status}").into());
         }
     }
+    Ok(())
+}
+
+async fn renew_leases(control: &ControlClient, journal: &JournalBackend) -> Result<()> {
     for trigger in journal.agent_runs().await {
         match send(control, "authorize", &trigger).await {
             Ok(StatusCode::NO_CONTENT) => {
@@ -359,24 +450,26 @@ async fn service_runs(
             _ => journal.agent_lease(&trigger.run_id, None).await?,
         }
     }
-    for run_id in query::<Vec<String>>(control, "outstanding", &(), 128 * 1024).await? {
-        let mut caught_up = true;
-        for trigger in journal.agent_run_tree(&run_id).await? {
-            send_progress(control, journal, &trigger.run_id).await?;
-            let cursor = query::<AgentFactCursor>(control, "fact-cursor", &trigger, 4096).await?;
-            if let Some(batch) = journal.agent_fact_page(trigger, cursor).await? {
-                let status = send(control, "facts", &batch).await?;
-                if status != StatusCode::NO_CONTENT {
-                    return Err(format!("workflow fact acknowledgement returned {status}").into());
-                }
-                caught_up &= batch.next.lsn > journal.journal().durable_lsn();
-            }
-        }
-        if let Some(result) = journal.agent_result(&run_id).await?.filter(|_| caught_up) {
-            let status = send(control, "finish", &result).await?;
+    Ok(())
+}
+
+async fn sync_run(control: &ControlClient, journal: &JournalBackend, run_id: &str) -> Result<()> {
+    let mut caught_up = true;
+    for trigger in journal.agent_run_tree(run_id).await? {
+        send_progress(control, journal, &trigger.run_id).await?;
+        let cursor = query::<AgentFactCursor>(control, "fact-cursor", &trigger, 4096).await?;
+        if let Some(batch) = journal.agent_fact_page(trigger, cursor).await? {
+            let status = send(control, "facts", &batch).await?;
             if status != StatusCode::NO_CONTENT {
-                tracing::warn!(%run_id, %status, "master rejected workflow result");
+                return Err(format!("workflow fact acknowledgement returned {status}").into());
             }
+            caught_up &= batch.next.lsn > journal.journal().durable_lsn();
+        }
+    }
+    if let Some(result) = journal.agent_result(run_id).await?.filter(|_| caught_up) {
+        let status = send(control, "finish", &result).await?;
+        if status != StatusCode::NO_CONTENT {
+            tracing::warn!(%run_id, %status, "master rejected workflow result");
         }
     }
     Ok(())
@@ -571,4 +664,54 @@ fn local_identity(
     file.as_file().sync_all()?;
     file.persist(&path)?;
     Ok(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reports_continue_during_a_pending_pickup() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let (_updates, report) = watch::channel(AgentReport {
+            runtime: RUNTIME_ID.into(),
+            slots: 1,
+            tags: vec![],
+            custom_nodes: vec![],
+        });
+        let runner = Runner {
+            base: Url::parse("http://127.0.0.1").unwrap(),
+            agent_id: "runner",
+            enrollment_token: None,
+            credential: String::new(),
+            report,
+            environment: serde_json::json!({}),
+        };
+        let (control, mut requests) = ControlClient::channel();
+        let verify = async {
+            let report = requests.recv().await.unwrap();
+            assert_eq!(report.request.method, "report");
+            report
+                .reply
+                .send(ControlReply {
+                    status: 204,
+                    value: serde_json::value::RawValue::NULL.to_owned(),
+                })
+                .ok()
+                .unwrap();
+            let pickup = requests.recv().await.unwrap();
+            assert_eq!(pickup.request.method, "pickup");
+            let heartbeat = requests.recv().await.unwrap();
+            assert_eq!(heartbeat.request.method, "report");
+            assert!(!pickup.reply.is_closed());
+        };
+        tokio::select! {
+            result = report_and_service(&runner, &control, &journal) => panic!("{result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(4), verify) => result.unwrap(),
+        }
+        journal.close().await.unwrap();
+    }
 }
