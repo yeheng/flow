@@ -23,12 +23,12 @@
 
 pub mod bootstrap;
 pub mod contract;
+pub mod custom_node_inventory;
 pub mod environment;
 pub mod fixtures;
 pub mod frame;
 pub mod loopback;
 pub mod message;
-pub mod custom_node_inventory;
 pub mod remote;
 #[cfg(unix)]
 pub mod spawn;

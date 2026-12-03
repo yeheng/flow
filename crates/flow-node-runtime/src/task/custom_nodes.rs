@@ -98,14 +98,14 @@ impl TaskRunner {
         timeout_ms: u64,
         credential: Option<String>,
     ) -> Result<(u16, Value, Vec<u8>), TaskError> {
-        let plugin = match self.plugins.resolve("llm") {
-            Some(plugin) => plugin.clone(),
-            None => {
-                return Err(TaskError::Business(
-                    "llm 自定义节点包未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）".into(),
-                ))
-            }
-        };
+        let plugin =
+            match self.plugins.resolve("llm") {
+                Some(plugin) => plugin.clone(),
+                None => return Err(TaskError::Business(
+                    "llm 自定义节点包未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）"
+                        .into(),
+                )),
+            };
         let invoke_params = json!({
             "method": method,
             "url": url,
@@ -221,7 +221,10 @@ impl TaskRunner {
                 &mut budget,
             )
             .await?;
-        logger.info(format!("→ 自定义节点包 {}（{}）", plugin.plugin_id, node.node_type));
+        logger.info(format!(
+            "→ 自定义节点包 {}（{}）",
+            plugin.plugin_id, node.node_type
+        ));
         // G4：动态自定义节点与内置副作用节点同一条授权路径（09 §5）：
         // manifest 需求由 master 裁决，Allow 前 zero 副作用；params 全文
         // 进指纹（换参 = 新请求 = 重新批准）。请求携带自定义节点包内容身份（I35：
@@ -249,7 +252,10 @@ impl TaskRunner {
                     continue;
                 }
                 for field in &form.fields {
-                    if matches!(field.widget, flow_config::custom_node_manifest::Widget::Secret) {
+                    if matches!(
+                        field.widget,
+                        flow_config::custom_node_manifest::Widget::Secret
+                    ) {
                         if let Some(name) = params.get(&field.key).and_then(Value::as_str) {
                             if let Some(value) = flow_dispatcher::execution_protocol::credential_for(
                                 &credentials,

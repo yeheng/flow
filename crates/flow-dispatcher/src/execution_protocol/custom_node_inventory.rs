@@ -147,7 +147,10 @@ mod custom_node_inventory_tests {
         assert_eq!(CustomNodeInventory::from_capabilities(&[]), Ok(None));
         let empty = CustomNodeInventory::default();
         let caps: Vec<_> = empty.capabilities().collect();
-        assert_eq!(CustomNodeInventory::from_capabilities(&caps), Ok(Some(empty)));
+        assert_eq!(
+            CustomNodeInventory::from_capabilities(&caps),
+            Ok(Some(empty))
+        );
 
         let hash = "3".repeat(64);
         let mut inventory = CustomNodeInventory::default();

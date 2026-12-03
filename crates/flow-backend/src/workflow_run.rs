@@ -207,14 +207,17 @@ impl AgentRunGate {
                                 break;
                             }
                             if reply.value.get().len() > 128 * 1024 {
-                                return Err(invalid("master credential response exceeds byte limit"));
+                                return Err(invalid(
+                                    "master credential response exceeds byte limit",
+                                ));
                             }
                             return Ok(serde_json::from_str(reply.value.get())?);
                         }
                         400 | 401 | 403 => {
                             return Err(flow_journal::Error::Forbidden(
                                 "master denied node operation".into(),
-                            ).into());
+                            )
+                            .into());
                         }
                         _ => {}
                     }
@@ -424,7 +427,9 @@ impl JournalBackend {
     /// Enable the external execution gate before starting the local coordinator.
     pub fn enable_workflow_agent(
         &self,
-        control: tokio::sync::watch::Receiver<Option<flow_dispatcher::workflow_agent::ControlClient>>,
+        control: tokio::sync::watch::Receiver<
+            Option<flow_dispatcher::workflow_agent::ControlClient>,
+        >,
     ) -> Result<(), JournalError> {
         self.workflow_agent
             .set(AgentRunGate {

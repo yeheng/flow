@@ -83,7 +83,8 @@ fn main() -> std::process::ExitCode {
     // R3：与 flow-rpc 同一入口（manifest 三源合一）；dev 运行器对配置
     // 错误的处置是打印退出，不静默跳过 agent。
     let harness_agent =
-        match flow_backend::custom_node_config::harness_agent_package(&loaded.config.harness.agent) {
+        match flow_backend::custom_node_config::harness_agent_package(&loaded.config.harness.agent)
+        {
             Ok(installed) => installed,
             Err(error) => {
                 eprintln!("harness agent 配置非法：{error}");

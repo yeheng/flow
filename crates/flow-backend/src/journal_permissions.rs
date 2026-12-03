@@ -419,7 +419,9 @@ fn decide(
     // G4 自定义节点请求无 concrete spec（specs 为空 + 类型解析到已部署自定义节点包）：
     // 用 manifest 需求重跑包含评估，而不是空集拒绝。
     let plugin_recheck = (approval.request.specs.is_empty() && approval.gate == "node")
-        .then(|| crate::policy::custom_node_needs_for_type(run, &approval.request.context.node_type))
+        .then(|| {
+            crate::policy::custom_node_needs_for_type(run, &approval.request.context.node_type)
+        })
         .flatten();
     let evaluation = if let Some((plugin_id, needs, unrestricted)) = &plugin_recheck {
         crate::policy::check_plugin_needs(
@@ -732,7 +734,8 @@ impl JournalBackend {
     /// 启动期内置自定义节点包自动授予（幂等；不覆盖已有人工授予）。
     pub async fn ensure_bundled_grants(&self) {
         for plugin_id in BUNDLED_PLUGIN_IDS {
-            let Some(identity) = crate::custom_node_registry::bundled_or_discovered(plugin_id) else {
+            let Some(identity) = crate::custom_node_registry::bundled_or_discovered(plugin_id)
+            else {
                 continue;
             };
             let key =

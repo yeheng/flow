@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use flow_config::custom_node_manifest::ParamsFormDecl;
-use flow_config::custom_node_manifest::{parse, FieldDecl, CustomNodeManifest, Widget};
+use flow_config::custom_node_manifest::{parse, CustomNodeManifest, FieldDecl, Widget};
 use serde_json::{json, Value};
 
 pub use flow_custom_node_catalog::{content_hash, DiscoveredCustomNode};
@@ -444,7 +444,8 @@ pub fn bundled_or_discovered_with_plugins(
     // 部署布局是同目录。cargo test 的最终 bin 在 target/[<triple>/]debug/。
     // Cargo 1.100 把测试二进制放在 build/<pkg>/<hash>/out/，固定上溯两级
     // 会停在 hash 目录。
-    let entry = route.binary_override(|name| std::env::var_os(name))
+    let entry = route
+        .binary_override(|name| std::env::var_os(name))
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::current_exe().ok().and_then(|exe| {

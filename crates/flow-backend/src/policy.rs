@@ -593,7 +593,9 @@ pub fn start_gate(
                     Some(bindings) => bindings
                         .get(&node.node_type)
                         .map(|binding| binding.plugin_id.clone()),
-                    None => crate::custom_node_registry::bundled_or_discovered_by_type(&node.node_type),
+                    None => {
+                        crate::custom_node_registry::bundled_or_discovered_by_type(&node.node_type)
+                    }
                 };
                 match plugin_id {
                     None => missing.push(format!(

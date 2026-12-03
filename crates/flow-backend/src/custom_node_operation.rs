@@ -567,7 +567,9 @@ impl Operation {
             Phase::PublishIntent | Phase::RemoveIntent
         ) {
             atomic_json(
-                &self.root.join(flow_config::custom_node_fs::PUBLICATION_REVISION),
+                &self
+                    .root
+                    .join(flow_config::custom_node_fs::PUBLICATION_REVISION),
                 &self.receipt.operation_id,
             )?;
         }
@@ -1006,7 +1008,9 @@ mod tests {
         let error = Operation::begin(&root, "plugins.uninstall", "second", &json!({}), "demo")
             .err()
             .unwrap();
-        assert!(error.to_string().contains("unfinished custom-node operation"));
+        assert!(error
+            .to_string()
+            .contains("unfinished custom-node operation"));
         assert!(!root.join("demo").exists());
     }
     #[test]

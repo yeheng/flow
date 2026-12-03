@@ -570,9 +570,9 @@ struct RawField {
 
 impl CustomNodeManifest {
     fn from_raw(raw: RawManifest) -> Result<Self, ManifestError> {
-        let package = raw
-            .custom_node
-            .ok_or_else(|| ManifestError("缺少 [custom_node] 段：manifest 的身份段不可省略".into()))?;
+        let package = raw.custom_node.ok_or_else(|| {
+            ManifestError("缺少 [custom_node] 段：manifest 的身份段不可省略".into())
+        })?;
         let widget = |field: &RawField| -> Result<Widget, ManifestError> {
             match field.widget.as_str() {
                 "text" => Ok(Widget::Text {

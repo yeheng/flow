@@ -645,12 +645,22 @@ impl JournalBackend {
         {
             return Ok(receipt);
         }
-        if let Some(receipt) = self.queue_agent_command(
-            run_id, Some(request_id), &scope, &request, crate::workflow_run::AgentRunCommand::Adjudicate {
-                node_id: node_id.into(), operation_id: operation_id.into(), reason: reason.into(),
-                output: output.clone(), decision: decision.into(),
-            },
-        ).await? {
+        if let Some(receipt) = self
+            .queue_agent_command(
+                run_id,
+                Some(request_id),
+                &scope,
+                &request,
+                crate::workflow_run::AgentRunCommand::Adjudicate {
+                    node_id: node_id.into(),
+                    operation_id: operation_id.into(),
+                    reason: reason.into(),
+                    output: output.clone(),
+                    decision: decision.into(),
+                },
+            )
+            .await?
+        {
             return Ok(receipt);
         }
         let validate = |state: &State| {
@@ -1128,8 +1138,14 @@ impl JournalBackend {
         let _plugin_catalog = self.custom_node_catalog_lock.read().await;
         let (selected, frozen_definition, mut execution, plugin_types) =
             self.freeze_execution(workflow_id, version).await?;
-        if regression.is_some() && execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some()) {
-            return Err(invalid("recorded regression requires local or legacy remote execution").into());
+        if regression.is_some()
+            && execution
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.agent_selection.is_some())
+        {
+            return Err(
+                invalid("recorded regression requires local or legacy remote execution").into(),
+            );
         }
         if let Some(environment_id) = environment_id.filter(|id| *id != "default") {
             let store = self
@@ -1143,8 +1159,8 @@ impl JournalBackend {
             if let Some(value) = binding.config.pointer("/harness/agent") {
                 let config: flow_config::HarnessAgentConfig = serde_json::from_value(value.clone())
                     .map_err(|e| invalid(format!("invalid environment harness.agent: {e}")))?;
-                let installed =
-                    crate::custom_node_config::harness_agent_package(&config).map_err(|e| invalid(&e))?;
+                let installed = crate::custom_node_config::harness_agent_package(&config)
+                    .map_err(|e| invalid(&e))?;
                 snapshot.agent = installed.as_ref().map(|p| p.run_config.clone());
                 snapshot.agent_plugin =
                     installed.map(|p| flow_domain::journal_state::AgentPluginSnapshot {
@@ -1233,7 +1249,8 @@ impl JournalBackend {
             .as_ref()
             .and_then(|snapshot| snapshot.agent_plugin.as_ref())
             .map(|plugin| plugin.id.as_str());
-        let plugins = crate::policy::freeze_custom_nodes(self, plugin_types, agent_plugin_id).await?;
+        let plugins =
+            crate::policy::freeze_custom_nodes(self, plugin_types, agent_plugin_id).await?;
         if !regression_run {
             if let Some(plugin_id) = plugins.draining.first() {
                 return Err(flow_journal::Error::Conflict(format!(
@@ -1383,37 +1400,38 @@ impl JournalBackend {
         let _assignment = self.workflow_assignment.lock().await;
         let scope = format!("run.cancel:{run_id}");
         let request = json!({"run_id":run_id});
-        if let Some(receipt) = self.queue_agent_command(
-            run_id, request_id, &scope, &request, crate::workflow_run::AgentRunCommand::Cancel,
-        ).await? {
+        if let Some(receipt) = self
+            .queue_agent_command(
+                run_id,
+                request_id,
+                &scope,
+                &request,
+                crate::workflow_run::AgentRunCommand::Cancel,
+            )
+            .await?
+        {
             return Ok(receipt);
         }
-        self.command_for_run(
-            run_id,
-            &scope,
-            request_id,
-            &request,
-            |state| {
-                let run = state
-                    .runs
-                    .get(run_id)
-                    .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
-                let mut events = Vec::new();
-                if !run.terminal() {
-                    // 只有非终态 run 才写取消事实；已终态时命令仍然成功，
-                    // 但不产生新的事实——重复取消不应污染序列。
-                    let mut event =
-                        Event::new(EventKind::RunCancelled, json!({"cancel_children":true}));
-                    event.run_id = Some(run_id.into());
-                    event.run_seq = run.last_run_seq + 1;
-                    events.push(event);
-                }
-                Ok((
-                    events,
-                    json!({"delivered":true,"status":"applied","signal_id":request_id}),
-                ))
-            },
-        )
+        self.command_for_run(run_id, &scope, request_id, &request, |state| {
+            let run = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
+            let mut events = Vec::new();
+            if !run.terminal() {
+                // 只有非终态 run 才写取消事实；已终态时命令仍然成功，
+                // 但不产生新的事实——重复取消不应污染序列。
+                let mut event =
+                    Event::new(EventKind::RunCancelled, json!({"cancel_children":true}));
+                event.run_id = Some(run_id.into());
+                event.run_seq = run.last_run_seq + 1;
+                events.push(event);
+            }
+            Ok((
+                events,
+                json!({"delivered":true,"status":"applied","signal_id":request_id}),
+            ))
+        })
         .await
     }
     /// 向节点投递一次信号（人工输入、裁决或业务 signal）。
@@ -1498,13 +1516,21 @@ impl JournalBackend {
                 return Ok(receipt);
             }
         }
-        if let Some(receipt) = self.queue_agent_command(
-            run_id, request_id, &scope, &request, crate::workflow_run::AgentRunCommand::Signal {
-                node_id: node_id.into(), payload: payload.clone(),
-                expected_dispatch: expected_dispatch.map(str::to_owned),
-                invocation,
-            },
-        ).await? {
+        if let Some(receipt) = self
+            .queue_agent_command(
+                run_id,
+                request_id,
+                &scope,
+                &request,
+                crate::workflow_run::AgentRunCommand::Signal {
+                    node_id: node_id.into(),
+                    payload: payload.clone(),
+                    expected_dispatch: expected_dispatch.map(str::to_owned),
+                    invocation,
+                },
+            )
+            .await?
+        {
             return Ok(receipt);
         }
         let snapshot = self

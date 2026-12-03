@@ -79,7 +79,11 @@ async fn plugin_declared_node_type_end_to_end() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
     let manifest = ECHO_MANIFEST.replace("{ENTRY}", &entry.display().to_string());
-    std::fs::write(plugins.join("echo-plugin").join("custom-node.toml"), manifest).unwrap();
+    std::fs::write(
+        plugins.join("echo-plugin").join("custom-node.toml"),
+        manifest,
+    )
+    .unwrap();
     // A later manifest claims the same node with an entry that cannot serve it.
     // Listing, validation and worker dispatch must all keep the first owner.
     let shadow = plugins.join("zz-shadow");

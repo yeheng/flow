@@ -44,7 +44,8 @@ impl JournalBackend {
                 return Ok((selected, root.definition, None, plugin_types));
             }
             if let Some(selection) = &def.runs_on {
-                let tags = agent_selection.get_or_insert_with(|| flow_domain::model::AgentSelection { tags: Vec::new() });
+                let tags = agent_selection
+                    .get_or_insert_with(|| flow_domain::model::AgentSelection { tags: Vec::new() });
                 tags.tags.extend(selection.tags.iter().cloned());
             }
             for node in &def.nodes {

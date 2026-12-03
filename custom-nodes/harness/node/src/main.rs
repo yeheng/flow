@@ -7,12 +7,6 @@
 //! 进程生命周期归宿主（flow-executor）管：宿主杀进程组即整体回收，
 //! 本进程不装信号处理、不自行 daemon 化。
 
-use flow_harness_node::{
-    app_error, classify, initialize_result, project_event, summarize, EventClocks, Incoming,
-};
-use flow_harness_protocol::{
-    RunTurnParams, ASSEMBLY_ERROR, EVENT_METHOD, RUN_TURN_METHOD, TURN_ERROR,
-};
 use flow_custom_node_sdk::ipc::Channel;
 use flow_custom_node_sdk::protocol::envelope::{read_frame, write_frame, Frame, FrameKind};
 use flow_custom_node_sdk::protocol::handshake::{
@@ -20,6 +14,12 @@ use flow_custom_node_sdk::protocol::handshake::{
     PERMISSION_REQUEST_METHOD,
 };
 use flow_custom_node_sdk::protocol::jsonrpc::{Id, Message, Notification, Request, Response};
+use flow_harness_node::{
+    app_error, classify, initialize_result, project_event, summarize, EventClocks, Incoming,
+};
+use flow_harness_protocol::{
+    RunTurnParams, ASSEMBLY_ERROR, EVENT_METHOD, RUN_TURN_METHOD, TURN_ERROR,
+};
 
 const CANCEL_METHOD: &str = "$/cancelRequest";
 
@@ -119,7 +119,8 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
         return Err(SessionError::Closed);
     }
     let result = initialize_result(token);
-    let response = flow_custom_node_sdk::protocol::handshake::initialize_response(request.id, &result);
+    let response =
+        flow_custom_node_sdk::protocol::handshake::initialize_response(request.id, &result);
     write_message(&mut *writer.lock().await, &Message::Response(response)).await?;
 
     // --- 会话循环：一次至多一个在飞回合（宿主按任务串行派发） ---

@@ -838,15 +838,22 @@ impl Definition {
                 return Err("runs_on requires workflow semantics 2".into());
             }
             let mut unique = std::collections::BTreeSet::new();
-            if selection.tags.len() > 128 || selection.tags.iter().any(|tag| {
-                tag.len() > 256 || !tag.split_once(':').is_some_and(|(key, value)| {
-                    [key, value].iter().all(|part| {
-                        !part.is_empty() && part.len() <= 128
-                            && part.as_bytes()[0].is_ascii_alphanumeric()
-                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-                    })
-                }) || !unique.insert(tag)
-            }) {
+            if selection.tags.len() > 128
+                || selection.tags.iter().any(|tag| {
+                    tag.len() > 256
+                        || !tag.split_once(':').is_some_and(|(key, value)| {
+                            [key, value].iter().all(|part| {
+                                !part.is_empty()
+                                    && part.len() <= 128
+                                    && part.as_bytes()[0].is_ascii_alphanumeric()
+                                    && part.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+                                    })
+                            })
+                        })
+                        || !unique.insert(tag)
+                })
+            {
                 return Err("runs_on.tags must contain unique capability tags".into());
             }
         }

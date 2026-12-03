@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use flow_config::custom_node_manifest;
-use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeInventory;
 use flow_custom_node_catalog::{content_hash_path, read_manifest, BUNDLED_ROUTES};
+use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeInventory;
 
 /// 注册来源。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,10 +85,14 @@ impl CustomNodeRegistry {
         let mut registry = Self::default();
         let executor = std::env::current_exe().ok();
         for route in BUNDLED_ROUTES {
-            if let Some(binary) =
-                route.binary(executor.as_deref(), route.binary_override(|name| std::env::var_os(name)))
-            {
-                let content_hash = match content_hash_path(route.manifest_for_binary(&binary).as_bytes(), &binary) {
+            if let Some(binary) = route.binary(
+                executor.as_deref(),
+                route.binary_override(|name| std::env::var_os(name)),
+            ) {
+                let content_hash = match content_hash_path(
+                    route.manifest_for_binary(&binary).as_bytes(),
+                    &binary,
+                ) {
                     Ok(hash) => hash,
                     Err(error) => {
                         tracing::warn!(plugin = route.plugin_id, %error, "bundled plugin unreadable");
@@ -269,7 +273,10 @@ invoke = "agent/runTurn"
         let text = manifest_text("demo", "\"custom\"", "entry-bin");
         assert_eq!(
             content_hash_path(text.as_bytes(), &entry).unwrap(),
-            flow_custom_node_catalog::content_hash(text.as_bytes(), &std::fs::read(&entry).unwrap())
+            flow_custom_node_catalog::content_hash(
+                text.as_bytes(),
+                &std::fs::read(&entry).unwrap()
+            )
         );
         std::fs::write(plugin.join("plugin.toml"), &text).unwrap();
         let mut registry = CustomNodeRegistry::default();
@@ -296,7 +303,9 @@ invoke = "agent/runTurn"
         let mut registry = CustomNodeRegistry::default();
         registry.discover(&dir.join("plugins"));
 
-        let registration = registry.resolve("demo").expect("manifest 自定义节点包已注册");
+        let registration = registry
+            .resolve("demo")
+            .expect("manifest 自定义节点包已注册");
         assert_eq!(registration.plugin_id, "demo-plugin");
         assert_eq!(registration.invoke_method, "agent/runTurn");
         assert_eq!(registration.binary, entry);

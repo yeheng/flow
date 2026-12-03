@@ -272,12 +272,11 @@ pub async fn serve_journal_product(
         // R3：[harness.agent] 值经 manifest 三源合一（custom_node_config 单一
         // 入口）→ resolved 快照 + 自定义节点包声明元数据。解析失败 = 启动失败
         //（配置期显式报错，不带病上岗）。
-        let harness_agent = flow_backend::custom_node_config::harness_agent_package(
-            &config.harness.agent,
-        )
-        .map_err(|error| -> Box<dyn std::error::Error> {
-            format!("harness agent 配置非法：{error}").into()
-        })?;
+        let harness_agent =
+            flow_backend::custom_node_config::harness_agent_package(&config.harness.agent)
+                .map_err(|error| -> Box<dyn std::error::Error> {
+                    format!("harness agent 配置非法：{error}").into()
+                })?;
         // 09 §7：内置自定义节点包随产品分发（受信二进制），启动时幂等自动授予声明
         // 能力；第三方自定义节点包必须经 permissions.grant 显式授予。
         backend.ensure_bundled_grants().await;
@@ -374,10 +373,12 @@ pub(crate) fn node_types(
     for plugin in plugins {
         for form in &plugin.manifest.ui.params_forms {
             if NodeType::parse(&form.node_type).is_none() {
-                types.push(flow_backend::custom_node_registry::manifest_to_node_type_desc(
-                    &plugin.manifest,
-                    form,
-                ));
+                types.push(
+                    flow_backend::custom_node_registry::manifest_to_node_type_desc(
+                        &plugin.manifest,
+                        form,
+                    ),
+                );
             }
         }
     }

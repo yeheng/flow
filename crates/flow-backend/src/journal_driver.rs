@@ -441,8 +441,14 @@ async fn advance_run(
     if cancel_if_parent_cancelled(backend, &run).await? {
         return Ok(());
     }
-    if run.execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some())
-        && !backend.workflow_agent.get().is_some_and(|gate| gate.allows(run_id))
+    if run
+        .execution
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.agent_selection.is_some())
+        && !backend
+            .workflow_agent
+            .get()
+            .is_some_and(|gate| gate.allows(run_id))
     {
         return Ok(());
     }

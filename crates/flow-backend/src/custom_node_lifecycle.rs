@@ -1,9 +1,9 @@
 //! Managed install/uninstall orchestration. Detached workers retain reservations
 //! until filesystem work and process reaping have actually finished.
 use crate::{
-    journal::JournalBackend,
     custom_node_bundle::{self, BundleError, SealedBundle},
     custom_node_operation::{Operation, OperationError, Phase},
+    journal::JournalBackend,
 };
 use flow_config::custom_node_fs::RootLease;
 use serde_json::{json, Value};
@@ -75,7 +75,9 @@ impl JournalBackend {
                     .filter_map(|row| row.plugin)
                     .find(|plugin| plugin.manifest.package.id == id)
                     .ok_or_else(|| {
-                        flow_journal::Error::NotFound("installed custom-node package not found".into())
+                        flow_journal::Error::NotFound(
+                            "installed custom-node package not found".into(),
+                        )
                     })?;
             let root = package
                 .source
@@ -227,7 +229,12 @@ impl JournalBackend {
                 .flatten();
             let id = match prior {
                 Some(receipt) => receipt.plugin_id,
-                None => custom_node_bundle::bounded_manifest(&source_path)?.1.package.id,
+                None => {
+                    custom_node_bundle::bounded_manifest(&source_path)?
+                        .1
+                        .package
+                        .id
+                }
             };
             Ok((root, arguments, id, replay))
         })
@@ -235,7 +242,9 @@ impl JournalBackend {
         if let Some(result) = replay {
             return Ok(result);
         }
-        let _reservation = self.reserve_custom_node_operation(&id).map_err(reservation)?;
+        let _reservation = self
+            .reserve_custom_node_operation(&id)
+            .map_err(reservation)?;
         let running = self
             .services
             .lock()
@@ -452,7 +461,9 @@ impl JournalBackend {
         if let Some(result) = replay {
             return Ok(result);
         }
-        let _reservation = self.reserve_custom_node_operation(&id).map_err(reservation)?;
+        let _reservation = self
+            .reserve_custom_node_operation(&id)
+            .map_err(reservation)?;
         let _catalog = self.custom_node_catalog_lock.write().await;
         let mut op = blocking(move || {
             Operation::reconcile_pending(&root, &id)?;

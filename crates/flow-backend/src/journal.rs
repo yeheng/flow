@@ -218,9 +218,14 @@ const APPROVAL_TTL_RANGE_MS: (u64, u64) = (60 * 1000, 7 * 24 * 60 * 60 * 1000);
 impl JournalBackend {
     pub async fn workflow_dispatcher(
         &self,
-    ) -> std::result::Result<&crate::dispatcher_manager::DispatcherManager, crate::dispatcher_manager::DispatchError> {
+    ) -> std::result::Result<
+        &crate::dispatcher_manager::DispatcherManager,
+        crate::dispatcher_manager::DispatchError,
+    > {
         self.workflow_dispatcher
-            .get_or_try_init(|| crate::dispatcher_manager::DispatcherManager::open(self.journal.root()))
+            .get_or_try_init(|| {
+                crate::dispatcher_manager::DispatcherManager::open(self.journal.root())
+            })
             .await
     }
 
@@ -364,7 +369,9 @@ impl JournalBackend {
                         })
                     }
                     None => {
-                        tracing::warn!("harness agent 自定义节点包元数据补齐失败（快照将缺 UI 投影）");
+                        tracing::warn!(
+                            "harness agent 自定义节点包元数据补齐失败（快照将缺 UI 投影）"
+                        );
                         Some(crate::custom_node_config::InstalledHarnessAgent {
                             run_config,
                             plugin_id: "harness-agent".into(),

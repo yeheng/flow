@@ -122,9 +122,10 @@ impl IpcDispatcher {
 
     async fn rotate_after_publication(&self) -> Result<()> {
         let mut revision = self.publication_revision.lock().await;
-        let current = tokio::task::spawn_blocking(flow_config::custom_node_fs::publication_revision)
-            .await
-            .map_err(|error| invalid(error.to_string()))?;
+        let current =
+            tokio::task::spawn_blocking(flow_config::custom_node_fs::publication_revision)
+                .await
+                .map_err(|error| invalid(error.to_string()))?;
         match current {
             Ok(current) if current != *revision => {
                 self.pool.rotate();
@@ -1397,20 +1398,21 @@ impl DispatchRunner {
         } else {
             None
         };
-        let child_ceilings =
-            if let Some(policy) = run.policy.as_ref().filter(|_| inherited_bindings.is_some()) {
-                policy.plugin_ceilings.clone()
-            } else {
-                let types = definition
-                    .nodes
-                    .iter()
-                    .filter_map(flow_domain::Node::plugin_type)
-                    .map(str::to_owned)
-                    .collect();
-                crate::policy::freeze_custom_nodes(backend.as_ref(), types, agent_plugin_id.as_deref())
-                    .await?
-                    .ceilings
-            };
+        let child_ceilings = if let Some(policy) =
+            run.policy.as_ref().filter(|_| inherited_bindings.is_some())
+        {
+            policy.plugin_ceilings.clone()
+        } else {
+            let types = definition
+                .nodes
+                .iter()
+                .filter_map(flow_domain::Node::plugin_type)
+                .map(str::to_owned)
+                .collect();
+            crate::policy::freeze_custom_nodes(backend.as_ref(), types, agent_plugin_id.as_deref())
+                .await?
+                .ceilings
+        };
         if run
             .execution
             .as_ref()
@@ -1652,7 +1654,9 @@ impl DispatchRunner {
         };
         let run = self.snapshot().await?;
         let request_value: Value = serde_json::from_slice(&request_bytes)?;
-        let agent_credentials = self.agent_credentials(&run, &operation_id, &request_value).await?;
+        let agent_credentials = self
+            .agent_credentials(&run, &operation_id, &request_value)
+            .await?;
         // Manifest resolution and request derivation happen before taking the writer lock.
         let (request, needs) = prepare_node_permission(
             &run,
@@ -1762,11 +1766,13 @@ impl DispatchRunner {
                             ),
                     );
                 }
-                let credentials = agent_credentials.unwrap_or_else(|| credentials::from_allowed_request(
-                    &self.node.node_type,
-                    &request.specs,
-                    &request_value["params"],
-                ));
+                let credentials = agent_credentials.unwrap_or_else(|| {
+                    credentials::from_allowed_request(
+                        &self.node.node_type,
+                        &request.specs,
+                        &request_value["params"],
+                    )
+                });
                 if !self
                     .enqueue_operation_permit(link, &operation, credentials)
                     .await?
@@ -1787,19 +1793,27 @@ impl DispatchRunner {
         let Some(gate) = self.attempt.backend.workflow_agent.get() else {
             return Ok(None);
         };
-        let snapshot = run.execution.as_ref().ok_or_else(|| invalid("missing agent snapshot"))?;
-        let assignment_id = snapshot.agent_assignment.clone().ok_or_else(|| invalid("missing agent assignment"))?;
-        let credentials = gate.operation_credentials(&crate::workflow_run::AgentOperation {
-            trigger: crate::workflow_run::TriggerAuthorization {
-                assignment_id,
-                run_id: run.run_id.clone(),
-                path: snapshot.path.clone(),
-            },
-            node_id: self.attempt.node_id.clone(),
-            dispatch_id: self.attempt.dispatch_id.clone(),
-            operation_id: operation_id.to_owned(),
-            request: request.clone(),
-        }).await?;
+        let snapshot = run
+            .execution
+            .as_ref()
+            .ok_or_else(|| invalid("missing agent snapshot"))?;
+        let assignment_id = snapshot
+            .agent_assignment
+            .clone()
+            .ok_or_else(|| invalid("missing agent assignment"))?;
+        let credentials = gate
+            .operation_credentials(&crate::workflow_run::AgentOperation {
+                trigger: crate::workflow_run::TriggerAuthorization {
+                    assignment_id,
+                    run_id: run.run_id.clone(),
+                    path: snapshot.path.clone(),
+                },
+                node_id: self.attempt.node_id.clone(),
+                dispatch_id: self.attempt.dispatch_id.clone(),
+                operation_id: operation_id.to_owned(),
+                request: request.clone(),
+            })
+            .await?;
         Ok(Some(credentials))
     }
 
@@ -1822,8 +1836,13 @@ impl DispatchRunner {
         let request = operation.request.clone();
         let request = tokio::task::spawn_blocking(move || {
             flow_journal::value::materialize(&root, upper, &request, flow_journal::VALUE_BUDGET)
-        }).await.map_err(|error| invalid(error.to_string()))??;
-        Ok(self.agent_credentials(run, &operation.operation_id, &request).await?.unwrap_or_default())
+        })
+        .await
+        .map_err(|error| invalid(error.to_string()))??;
+        Ok(self
+            .agent_credentials(run, &operation.operation_id, &request)
+            .await?
+            .unwrap_or_default())
     }
 
     /// Reserve the queue slot first, then verify and enqueue under the same
@@ -1860,7 +1879,13 @@ impl DispatchRunner {
                 }) else {
                     return Ok((vec![], false));
                 };
-                if self.attempt.backend.workflow_agent.get().is_some_and(|gate| !gate.allows(&self.attempt.run_id)) {
+                if self
+                    .attempt
+                    .backend
+                    .workflow_agent
+                    .get()
+                    .is_some_and(|gate| !gate.allows(&self.attempt.run_id))
+                {
                     return Ok((vec![], false));
                 }
                 permit.send(ToSession::Send(Box::new(Message::OperationPermit {
@@ -2217,8 +2242,17 @@ impl DispatchRunner {
         turn_permit_id: &str,
         require_approval: bool,
     ) -> Result<()> {
-        if self.attempt.backend.workflow_agent.get().is_some_and(|gate| !gate.allows(&self.attempt.run_id)) {
-            return Err(flow_journal::Error::Forbidden("workflow agent authorization expired".into()).into());
+        if self
+            .attempt
+            .backend
+            .workflow_agent
+            .get()
+            .is_some_and(|gate| !gate.allows(&self.attempt.run_id))
+        {
+            return Err(flow_journal::Error::Forbidden(
+                "workflow agent authorization expired".into(),
+            )
+            .into());
         }
         let Some(tool_call_id) = &request.context.tool_call_id else {
             return Err(invalid("tool decision missing call id"));
@@ -2391,7 +2425,9 @@ impl DispatchRunner {
                 };
                 self.pending_approval = None;
                 self.unpark(link).await;
-                let credentials = self.operation_credentials(&run, operation, Some(&approval.request.specs)).await?;
+                let credentials = self
+                    .operation_credentials(&run, operation, Some(&approval.request.specs))
+                    .await?;
                 if self
                     .enqueue_operation_permit(link, operation, credentials)
                     .await?
@@ -2586,28 +2622,51 @@ pub(crate) async fn workflow_operation_requirements(
     command: &crate::workflow_run::AgentOperation,
     approved: bool,
 ) -> Result<Option<Vec<PermitCredential>>> {
-    let execution = run.execution.as_ref().ok_or_else(|| invalid("missing root execution snapshot"))?;
+    let execution = run
+        .execution
+        .as_ref()
+        .ok_or_else(|| invalid("missing root execution snapshot"))?;
     let mut key = format!("{}@{}", run.workflow_id, run.workflow_version);
-    let mut definition = backend.cached_frozen_definition(&key, &run.definition).await?;
-    let mut policy = run.policy.clone().ok_or_else(|| invalid("missing root policy"))?;
+    let mut definition = backend
+        .cached_frozen_definition(&key, &run.definition)
+        .await?;
+    let mut policy = run
+        .policy
+        .clone()
+        .ok_or_else(|| invalid("missing root policy"))?;
     for node_id in &command.trigger.path {
-        let edge = execution.bindings.get(&format!("{key}/{node_id}"))
+        let edge = execution
+            .bindings
+            .get(&format!("{key}/{node_id}"))
             .ok_or_else(|| invalid("unbound child workflow operation"))?;
-        let version = execution.definitions.get(edge)
+        let version = execution
+            .definitions
+            .get(edge)
             .ok_or_else(|| invalid("missing child workflow definition"))?;
-        definition = backend.cached_frozen_definition(edge, &version.definition).await?;
+        definition = backend
+            .cached_frozen_definition(edge, &version.definition)
+            .await?;
         policy = crate::policy::freeze_child(
-            &definition, &policy, &run.run_id, node_id, policy.plugin_ceilings.clone()
+            &definition,
+            &policy,
+            &run.run_id,
+            node_id,
+            policy.plugin_ceilings.clone(),
         );
         key = edge.clone();
-        let (workflow_id, _) = edge.rsplit_once('@').ok_or_else(|| invalid("invalid child identity"))?;
+        let (workflow_id, _) = edge
+            .rsplit_once('@')
+            .ok_or_else(|| invalid("invalid child identity"))?;
         run.workflow_id = workflow_id.to_owned();
         run.workflow_version = version.version;
         run.approvals.clear();
     }
     run.policy = Some(policy);
     run.run_id = command.trigger.run_id.clone();
-    let node = definition.nodes.iter().find(|node| node.id == command.node_id)
+    let node = definition
+        .nodes
+        .iter()
+        .find(|node| node.id == command.node_id)
         .ok_or_else(|| invalid("unknown workflow operation node"))?;
     let attempt = Attempt {
         backend: backend.clone(),
@@ -2617,25 +2676,49 @@ pub(crate) async fn workflow_operation_requirements(
     };
     let fingerprint = flow_dto::permission::canonical_digest(&command.request);
     let (request, needs) = prepare_node_permission(
-        &run, node, &command.request, &command.operation_id, &fingerprint, &attempt,
+        &run,
+        node,
+        &command.request,
+        &command.operation_id,
+        &fingerprint,
+        &attempt,
     );
-    let evaluation = evaluate_node_permission(&run, &request, &needs, Utc::now(), backend.approval_ttl_ms());
+    let evaluation = evaluate_node_permission(
+        &run,
+        &request,
+        &needs,
+        Utc::now(),
+        backend.approval_ttl_ms(),
+    );
     match evaluation {
-        NodeAuthorization::Denied(_) => return Err(flow_journal::Error::Forbidden("master policy denied workflow operation".into()).into()),
+        NodeAuthorization::Denied(_) => {
+            return Err(flow_journal::Error::Forbidden(
+                "master policy denied workflow operation".into(),
+            )
+            .into())
+        }
         NodeAuthorization::Pending { .. } if !approved => return Ok(None),
         _ => {}
     }
     credentials::with_run_scope(backend, &run, async {
-        let issued = credentials::from_allowed_request(&node.node_type, &request.specs, &command.request["params"]);
+        let issued = credentials::from_allowed_request(
+            &node.node_type,
+            &request.specs,
+            &command.request["params"],
+        );
         for spec in &request.specs {
             if let flow_dto::permission::OperationSpec::Secret { secret_name } = spec {
                 if !issued.iter().any(|entry| &entry.name == secret_name) {
-                    return Err(flow_journal::Error::Forbidden("workflow operation secret unavailable".into()).into());
+                    return Err(flow_journal::Error::Forbidden(
+                        "workflow operation secret unavailable".into(),
+                    )
+                    .into());
                 }
             }
         }
         Ok(Some(issued))
-    }).await
+    })
+    .await
 }
 
 /// The caller holds the decision lock, so Run approvals and inherited deadlines

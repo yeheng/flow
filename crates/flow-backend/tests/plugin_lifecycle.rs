@@ -160,7 +160,9 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
         fs::rename(intent.live(), intent.trash()).unwrap();
     }
     drop(intent);
-    assert!(flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap());
+    assert!(
+        flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap()
+    );
     let absent = backend
         .plugin_uninstall("orphan".into(), false, "new-orphan".into())
         .await
@@ -175,7 +177,9 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
     .unwrap()
     .unwrap();
     assert_eq!(old.replay().unwrap(), Some(json!({"removed":true})));
-    assert!(!flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap());
+    assert!(
+        !flow_backend::custom_node_operation::Operation::has_unfinished(&root, "orphan").unwrap()
+    );
     // Capacity counts broken scan rows, and final publication serializes
     // competing node-type owners across different plugin IDs.
     for index in 0..63 {

@@ -12,8 +12,8 @@ use flow_dispatcher::execution_protocol::bootstrap::spawn_executor_transport;
 use flow_dispatcher::execution_protocol::contract::{
     ExecutorInvocation, WorkerProfile, DRAIN_GRACE_MS, HEARTBEAT_TIMEOUT_MS, STARTUP_TIMEOUT_MS,
 };
-use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeInventory;
+use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::transport::{
     master_handshake, ExecutorHello, FrameTransport,
 };

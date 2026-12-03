@@ -18,13 +18,13 @@
 
 use std::time::Duration;
 
-use flow_dispatcher::execution_protocol::environment::EXECUTOR_ENV_WHITELIST;
 use flow_custom_node_sdk::ipc::{Session, SpawnConfig};
 use flow_custom_node_sdk::protocol::envelope::{read_frame, write_frame, Frame, FrameKind};
 use flow_custom_node_sdk::protocol::handshake::{
     check_version, initialize_request, verify_session_token, InitializeParams, PROTOCOL_VERSION,
 };
 use flow_custom_node_sdk::protocol::jsonrpc::{Error, ErrorCode, Id, Message, Request, Response};
+use flow_dispatcher::execution_protocol::environment::EXECUTOR_ENV_WHITELIST;
 use futures::future::BoxFuture;
 
 #[cfg(not(unix))]
@@ -79,12 +79,14 @@ pub(super) async fn open(
     };
     let publication_lease = if let Some(root) = root {
         Some(
-            tokio::task::spawn_blocking(move || flow_config::custom_node_fs::RootLease::shared(&root))
-                .await
-                .map_err(|e| CustomNodeSessionError::Setup(e.to_string()))?
-                .map_err(|e| {
-                    CustomNodeSessionError::Setup(format!("plugin publication lease failed: {e}"))
-                })?,
+            tokio::task::spawn_blocking(move || {
+                flow_config::custom_node_fs::RootLease::shared(&root)
+            })
+            .await
+            .map_err(|e| CustomNodeSessionError::Setup(e.to_string()))?
+            .map_err(|e| {
+                CustomNodeSessionError::Setup(format!("plugin publication lease failed: {e}"))
+            })?,
         )
     } else {
         None
@@ -124,7 +126,8 @@ pub(super) async fn open(
 
     drop(publication_lease);
 
-    let mut capabilities = vec![flow_custom_node_sdk::protocol::handshake::Capability::MasterPermitV1];
+    let mut capabilities =
+        vec![flow_custom_node_sdk::protocol::handshake::Capability::MasterPermitV1];
     if require_binary_blocks {
         capabilities.push(flow_custom_node_sdk::protocol::handshake::Capability::BinaryBlocks);
     }
@@ -142,7 +145,9 @@ pub(super) async fn open(
     let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(session.channel_mut()))
         .await
         .map_err(|_| CustomNodeSessionError::Setup("plugin handshake timeout".into()))?
-        .map_err(|error| CustomNodeSessionError::Setup(format!("plugin handshake io failed: {error}")))?
+        .map_err(|error| {
+            CustomNodeSessionError::Setup(format!("plugin handshake io failed: {error}"))
+        })?
         .as_rpc()
         .map_err(|error| {
             CustomNodeSessionError::Setup(format!("plugin handshake protocol failed: {error}"))
@@ -162,12 +167,15 @@ pub(super) async fn open(
             error.message
         )));
     }
-    let result: flow_custom_node_sdk::protocol::handshake::InitializeResult = serde_json::from_value(
-        response
-            .result
-            .ok_or_else(|| CustomNodeSessionError::Setup("handshake result missing".into()))?,
-    )
-    .map_err(|error| CustomNodeSessionError::Setup(format!("handshake result malformed: {error}")))?;
+    let result: flow_custom_node_sdk::protocol::handshake::InitializeResult =
+        serde_json::from_value(
+            response
+                .result
+                .ok_or_else(|| CustomNodeSessionError::Setup("handshake result missing".into()))?,
+        )
+        .map_err(|error| {
+            CustomNodeSessionError::Setup(format!("handshake result malformed: {error}"))
+        })?;
     check_version(result.protocol_version).map_err(CustomNodeSessionError::Setup)?;
     // 令牌回验：回连承载校验 spawn 时生成的 challenge；unix fd 承载
     // 双方均无令牌（expected_token = None），直接通过。
@@ -216,7 +224,9 @@ pub(super) async fn invoke_with_reverse<'a>(
     on_notification: impl FnMut(&flow_custom_node_sdk::protocol::jsonrpc::Notification),
     on_request: Option<
         Box<
-            dyn FnMut(flow_custom_node_sdk::protocol::jsonrpc::Request) -> BoxFuture<'static, Message>
+            dyn FnMut(
+                    flow_custom_node_sdk::protocol::jsonrpc::Request,
+                ) -> BoxFuture<'static, Message>
                 + Send
                 + 'a,
         >,
@@ -243,7 +253,9 @@ async fn invoke_loop<'a>(
     mut on_notification: impl FnMut(&flow_custom_node_sdk::protocol::jsonrpc::Notification),
     mut on_request: Option<
         Box<
-            dyn FnMut(flow_custom_node_sdk::protocol::jsonrpc::Request) -> BoxFuture<'static, Message>
+            dyn FnMut(
+                    flow_custom_node_sdk::protocol::jsonrpc::Request,
+                ) -> BoxFuture<'static, Message>
                 + Send
                 + 'a,
         >,
@@ -256,9 +268,9 @@ async fn invoke_loop<'a>(
         method: method.to_string(),
         params: Some(params),
     });
-    write_rpc(session, &request)
-        .await
-        .map_err(|error| CustomNodeSessionError::Invoke(format!("plugin channel failed: {error}")))?;
+    write_rpc(session, &request).await.map_err(|error| {
+        CustomNodeSessionError::Invoke(format!("plugin channel failed: {error}"))
+    })?;
     let mut binary = Vec::new();
     loop {
         let frame = read_frame(session.channel_mut()).await.map_err(|error| {
@@ -436,9 +448,10 @@ mod tests {
     /// F5：无反向处理器时，自定义节点包的请求必须拿到 -32601，而不是石汖大海。
     #[tokio::test]
     async fn reverse_request_without_handler_is_nacked_not_dropped() {
-        let mut session =
-            spawn_helper("custom_node_session::tests::child_reverse_without_handler_gets_nack_helper")
-                .await;
+        let mut session = spawn_helper(
+            "custom_node_session::tests::child_reverse_without_handler_gets_nack_helper",
+        )
+        .await;
         let outcome = invoke_loop(
             &mut session,
             "llm/invoke",
@@ -459,7 +472,8 @@ mod tests {
     /// F3：binary 累积超预算即 Invoke 错误，不无界增长。
     #[tokio::test]
     async fn binary_accumulation_beyond_budget_fails_as_invoke_error() {
-        let mut session = spawn_helper("custom_node_session::tests::child_binary_flood_helper").await;
+        let mut session =
+            spawn_helper("custom_node_session::tests::child_binary_flood_helper").await;
         let error = invoke_loop(
             &mut session,
             "llm/invoke",

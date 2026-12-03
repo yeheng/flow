@@ -1,6 +1,5 @@
 //! Host-owned resident session. Calls are transient, bounded, and never retried implicitly.
 use crate::journal::{JournalBackend, JournalError};
-use flow_journal::Error as FactsError;
 use flow_custom_node_sdk::protocol::{
     envelope::{read_frame, write_frame},
     handshake::{
@@ -9,6 +8,7 @@ use flow_custom_node_sdk::protocol::{
     },
 };
 use flow_custom_node_sdk::{Id, Message, Request, Session, SpawnConfig};
+use flow_journal::Error as FactsError;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -482,12 +482,13 @@ impl ResidentService {
                 let page = match result {
                     Ok(page) => page,
                     Err(error) => {
-                        let _ =
-                            sender.try_send(Message::Notification(flow_custom_node_sdk::Notification {
+                        let _ = sender.try_send(Message::Notification(
+                            flow_custom_node_sdk::Notification {
                                 jsonrpc: "2.0",
                                 method: "flow/stream_closed".into(),
                                 params: Some(json!({"subscription":subscription,"error":error})),
-                            }));
+                            },
+                        ));
                         return;
                     }
                 };
@@ -756,13 +757,15 @@ impl JournalBackend {
     ) -> Result<(), JournalError> {
         let backend = self.clone();
         tokio::spawn(async move {
-            let _operation = backend.reserve_custom_node_operation(&id).map_err(|error| {
-                if error == "custom-node operation in progress" {
-                    FactsError::Conflict(error.into()).into()
-                } else {
-                    invalid(error)
-                }
-            })?;
+            let _operation = backend
+                .reserve_custom_node_operation(&id)
+                .map_err(|error| {
+                    if error == "custom-node operation in progress" {
+                        FactsError::Conflict(error.into()).into()
+                    } else {
+                        invalid(error)
+                    }
+                })?;
             let service = {
                 let mut services = backend.services.lock().await;
                 let service = services
