@@ -116,7 +116,8 @@ async fn rust_host_talks_to_python_plugin_end_to_end() {
     let result: InitializeResult = serde_json::from_value(result).expect("InitializeResult shape");
     check_version(result.protocol_version).expect("peer version must match");
     // unix fd 承载：双方都无令牌，直接通过（回连承载的核对在单测里钉）。
-    flow_custom_node_sdk::protocol::handshake::verify_session_token(None, &result).expect("token check");
+    flow_custom_node_sdk::protocol::handshake::verify_session_token(None, &result)
+        .expect("token check");
     assert_eq!(
         result.server_info["name"], "python-reference",
         "对面必须是 Python 参考实现"

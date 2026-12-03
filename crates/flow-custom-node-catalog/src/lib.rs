@@ -1,5 +1,5 @@
 //! One immutable discovery result shared by list, routing and validation.
-use flow_config::custom_node_manifest::{manifest_path, parse, FieldDecl, CustomNodeManifest};
+use flow_config::custom_node_manifest::{manifest_path, parse, CustomNodeManifest, FieldDecl};
 use flow_domain::NodeType;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -99,7 +99,10 @@ pub const BUNDLED_ROUTES: &[BundledRoute] = &[
 
 impl BundledRoute {
     pub fn manifest_for_binary(&self, binary: &Path) -> &'static str {
-        if binary.file_stem().is_some_and(|name| name == self.legacy_sibling) {
+        if binary
+            .file_stem()
+            .is_some_and(|name| name == self.legacy_sibling)
+        {
             self.legacy_manifest
         } else {
             self.manifest
@@ -107,7 +110,8 @@ impl BundledRoute {
     }
 
     pub fn sibling_binary(&self, directory: &Path) -> Option<PathBuf> {
-        [self.sibling, self.legacy_sibling].iter()
+        [self.sibling, self.legacy_sibling]
+            .iter()
             .map(|name| directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
     }
@@ -399,7 +403,10 @@ fn scan_stamps(root: &Path, snapshot: &CustomNodeSnapshot) -> io::Result<Vec<Sca
 }
 /// Listing/recheck optimization only. Same-length writes preserving timestamps
 /// can be missed. Never use this cache to authorize a spawn or managed publication.
-pub fn scan_cached(root: &Path, defaults: &BTreeMap<String, String>) -> io::Result<CustomNodeSnapshot> {
+pub fn scan_cached(
+    root: &Path,
+    defaults: &BTreeMap<String, String>,
+) -> io::Result<CustomNodeSnapshot> {
     let root = root.canonicalize()?;
     let _lease = flow_config::custom_node_fs::RootLease::shared(&root)?;
     let old = cache()
@@ -445,8 +452,16 @@ mod tests {
         use std::ffi::OsString;
 
         for (route, current, legacy) in [
-            (&BUNDLED_ROUTES[0], "FLOW_HARNESS_NODE_BIN", "FLOW_AGENT_PLUGIN_BIN"),
-            (&BUNDLED_ROUTES[1], "FLOW_LLM_NODE_BIN", "FLOW_LLM_PLUGIN_BIN"),
+            (
+                &BUNDLED_ROUTES[0],
+                "FLOW_HARNESS_NODE_BIN",
+                "FLOW_AGENT_PLUGIN_BIN",
+            ),
+            (
+                &BUNDLED_ROUTES[1],
+                "FLOW_LLM_NODE_BIN",
+                "FLOW_LLM_PLUGIN_BIN",
+            ),
         ] {
             let current_path = Some(OsString::from("current"));
             let legacy_path = Some(OsString::from("legacy"));

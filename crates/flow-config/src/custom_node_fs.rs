@@ -10,15 +10,17 @@ pub fn custom_nodes_root() -> Option<PathBuf> {
     std::env::var_os("FLOW_CUSTOM_NODES_DIR")
         .or_else(|| std::env::var_os("FLOW_PLUGINS_DIR"))
         .map(PathBuf::from)
-        .or_else(|| crate::flow_home().map(|home| {
-            let current = home.join("custom-nodes");
-            let legacy = home.join("plugins");
-            if !current.exists() && legacy.exists() {
-                legacy
-            } else {
-                current
-            }
-        }))
+        .or_else(|| {
+            crate::flow_home().map(|home| {
+                let current = home.join("custom-nodes");
+                let legacy = home.join("plugins");
+                if !current.exists() && legacy.exists() {
+                    legacy
+                } else {
+                    current
+                }
+            })
+        })
 }
 
 pub const PUBLICATION_REVISION: &str = ".publish-revision";

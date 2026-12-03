@@ -200,7 +200,8 @@ pub async fn run_executor(config: ExecutorConfig) -> i32 {
         flow_dispatcher::execution_protocol::transport::SendBacklog::with_capacity(4);
     #[cfg(feature = "custom-nodes")]
     let plugins = {
-        let registry = registry.unwrap_or_else(crate::custom_node_registry::CustomNodeRegistry::load);
+        let registry =
+            registry.unwrap_or_else(crate::custom_node_registry::CustomNodeRegistry::load);
         tracing::info!(registered = registry.len(), "custom-node registry loaded");
         std::sync::Arc::new(registry)
     };
@@ -367,7 +368,9 @@ fn handle_message(
     identity: &SessionIdentity,
     limits: NegotiatedLimits,
     remote_replay: bool,
-    #[cfg(feature = "custom-nodes")] plugins: &std::sync::Arc<crate::custom_node_registry::CustomNodeRegistry>,
+    #[cfg(feature = "custom-nodes")] plugins: &std::sync::Arc<
+        crate::custom_node_registry::CustomNodeRegistry,
+    >,
 ) -> Option<i32> {
     match message {
         message @ (Message::Execute { .. } | Message::PrepareJob { .. }) => {

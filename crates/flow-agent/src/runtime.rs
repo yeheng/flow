@@ -19,8 +19,8 @@ use flow_dispatcher::execution_protocol::contract::bounded_control_text;
 use flow_dispatcher::execution_protocol::contract::{
     ExecutorInvocation, WorkerProfile, DRAIN_GRACE_MS, PROTOCOL_VERSION,
 };
-use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeOffer;
+use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::remote::{
     Capacity, ResumeAction, ResumeItem, ResumeState, RESUME_PAGE_MAX,
 };

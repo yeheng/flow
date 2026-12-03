@@ -1158,8 +1158,15 @@ impl DispatcherManager {
                     WHERE t.run_id = ? AND t.assignment_id = a.assignment_id)) AND a.finished = 0
              ON CONFLICT(run_id, request_key) DO UPDATE SET command = excluded.command
                  WHERE workflow_commands.command = excluded.command",
-        ).bind(&id).bind(run_id).bind(&key).bind(&body).bind(run_id).bind(run_id)
-            .execute(&self.pool).await?;
+        )
+        .bind(&id)
+        .bind(run_id)
+        .bind(&key)
+        .bind(&body)
+        .bind(run_id)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         if written.rows_affected() == 1 {
             return Ok(true);
         }
@@ -1556,10 +1563,7 @@ mod tests {
             .assigned_run(&b, &trigger.assignment_id)
             .await
             .is_err());
-        manager
-            .acknowledge(&a, &moved.assignment_id)
-            .await
-            .unwrap();
+        manager.acknowledge(&a, &moved.assignment_id).await.unwrap();
         let replayed = manager.commands(&a).await.unwrap();
         assert_eq!(replayed[0].command_id, commands[0].command_id);
         backend.close().await.unwrap();
@@ -1702,10 +1706,22 @@ mod tests {
             .authorize(&backend, &credential, &trigger)
             .await
             .unwrap();
-        manager.set_state("agent-a", AgentState::Draining, false, 0).await.unwrap();
-        assert!(matches!(manager.authorize(&backend, &credential, &trigger).await, Err(DispatchError::Unauthorized)));
-        manager.set_state("agent-a", AgentState::Active, false, 0).await.unwrap();
-        manager.authorize(&backend, &credential, &trigger).await.unwrap();
+        manager
+            .set_state("agent-a", AgentState::Draining, false, 0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            manager.authorize(&backend, &credential, &trigger).await,
+            Err(DispatchError::Unauthorized)
+        ));
+        manager
+            .set_state("agent-a", AgentState::Active, false, 0)
+            .await
+            .unwrap();
+        manager
+            .authorize(&backend, &credential, &trigger)
+            .await
+            .unwrap();
         assert!(manager
             .pickup(&backend, &credential)
             .await

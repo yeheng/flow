@@ -39,8 +39,8 @@ use tokio_rustls::TlsAcceptor;
 use flow_dispatcher::execution_protocol::contract::{
     bounded_control_text, WorkerProfile, A_MAX, PROTOCOL_VERSION, STARTUP_TIMEOUT_MS, W_BYTES,
 };
-use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::custom_node_inventory::CustomNodeOffer;
+use flow_dispatcher::execution_protocol::message::Message;
 use flow_dispatcher::execution_protocol::remote::{
     capability, validate_route_identity, ResumeAction, ResumeDecision, ResumeItem, RouteEnvelope,
 };

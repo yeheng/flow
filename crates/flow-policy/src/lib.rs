@@ -225,7 +225,10 @@ pub fn check_plugin_needs(
         .find(|c| c.plugin_id == input.plugin_id)
     else {
         return Evaluation::Deny {
-            reason: format!("自定义节点包 {} 无授予记录（待授予状态拒绝执行）", input.plugin_id),
+            reason: format!(
+                "自定义节点包 {} 无授予记录（待授予状态拒绝执行）",
+                input.plugin_id
+            ),
             matched: vec![],
         };
     };

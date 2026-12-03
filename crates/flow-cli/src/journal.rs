@@ -105,14 +105,22 @@ pub enum AgentCommand {
         #[arg(long, default_value_t = 300)]
         grace_seconds: u32,
     },
-    Resume { agent_id: String },
+    Resume {
+        agent_id: String,
+    },
     Remove {
         agent_id: String,
         #[arg(long)]
         force: bool,
     },
-    Rotate { agent_id: String },
-    Offline { agent_id: String, workflow_id: String, seconds: u32 },
+    Rotate {
+        agent_id: String,
+    },
+    Offline {
+        agent_id: String,
+        workflow_id: String,
+        seconds: u32,
+    },
     Permission {
         agent_id: String,
         workflow_id: String,
@@ -308,21 +316,64 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
         Command::Agents { command } => {
             let (method, params) = match command {
                 AgentCommand::List => ("agents.list", json!({})),
-                AgentCommand::Invite { agent_id, slots, labels } =>
-                    ("agents.invite", json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels})),
-                AgentCommand::Configure { agent_id, slots, labels } =>
-                    ("agents.configure", json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels})),
-                AgentCommand::Drain { agent_id, grace_seconds } => ("agents.drain", json!({"agent_id":agent_id,"grace_seconds":grace_seconds})),
-                AgentCommand::Resume { agent_id } => ("agents.resume", json!({"agent_id":agent_id})),
-                AgentCommand::Remove { agent_id, force } => ("agents.remove", json!({"agent_id":agent_id,"force":force})),
-                AgentCommand::Rotate { agent_id } => ("agents.rotate", json!({"agent_id":agent_id})),
-                AgentCommand::Offline { agent_id, workflow_id, seconds } =>
-                    ("agents.offline", json!({"agent_id":agent_id,"workflow_id":workflow_id,"seconds":seconds})),
-                AgentCommand::Permission { agent_id, workflow_id, allow } =>
-                    ("agents.permission", json!({"agent_id":agent_id,"workflow_id":workflow_id,"allow":allow})),
+                AgentCommand::Invite {
+                    agent_id,
+                    slots,
+                    labels,
+                } => (
+                    "agents.invite",
+                    json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels}),
+                ),
+                AgentCommand::Configure {
+                    agent_id,
+                    slots,
+                    labels,
+                } => (
+                    "agents.configure",
+                    json!({"agent_id":agent_id,"slot_limit":slots,"labels":labels}),
+                ),
+                AgentCommand::Drain {
+                    agent_id,
+                    grace_seconds,
+                } => (
+                    "agents.drain",
+                    json!({"agent_id":agent_id,"grace_seconds":grace_seconds}),
+                ),
+                AgentCommand::Resume { agent_id } => {
+                    ("agents.resume", json!({"agent_id":agent_id}))
+                }
+                AgentCommand::Remove { agent_id, force } => {
+                    ("agents.remove", json!({"agent_id":agent_id,"force":force}))
+                }
+                AgentCommand::Rotate { agent_id } => {
+                    ("agents.rotate", json!({"agent_id":agent_id}))
+                }
+                AgentCommand::Offline {
+                    agent_id,
+                    workflow_id,
+                    seconds,
+                } => (
+                    "agents.offline",
+                    json!({"agent_id":agent_id,"workflow_id":workflow_id,"seconds":seconds}),
+                ),
+                AgentCommand::Permission {
+                    agent_id,
+                    workflow_id,
+                    allow,
+                } => (
+                    "agents.permission",
+                    json!({"agent_id":agent_id,"workflow_id":workflow_id,"allow":allow}),
+                ),
                 AgentCommand::Operations => ("agents.operations", json!({})),
-                AgentCommand::DecideOperation { assignment_id, operation_id, fingerprint, allow } =>
-                    ("agents.decide_operation", json!({"assignment_id":assignment_id,"operation_id":operation_id,"fingerprint":fingerprint,"allow":allow})),
+                AgentCommand::DecideOperation {
+                    assignment_id,
+                    operation_id,
+                    fingerprint,
+                    allow,
+                } => (
+                    "agents.decide_operation",
+                    json!({"assignment_id":assignment_id,"operation_id":operation_id,"fingerprint":fingerprint,"allow":allow}),
+                ),
             };
             let result = call(client, &token, method, params).await?;
             println!("{}", serde_json::to_string_pretty(&result).map_err(error)?);
@@ -343,7 +394,8 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
                     timeout,
                 } => {
                     let result =
-                        deploy_custom_node(client, &token, source, replace, &agents, timeout).await?;
+                        deploy_custom_node(client, &token, source, replace, &agents, timeout)
+                            .await?;
                     println!("{}", serde_json::to_string_pretty(&result).map_err(error)?);
                     return Ok(());
                 }

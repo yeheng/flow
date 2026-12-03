@@ -27,7 +27,9 @@ use flow_custom_node_sdk::protocol::envelope::{read_frame, write_frame, Frame, F
 use flow_custom_node_sdk::protocol::handshake::{
     parse_initialize_params, Capability, INITIALIZE_METHOD,
 };
-use flow_custom_node_sdk::protocol::jsonrpc::{Error, ErrorCode, Id, Message, Notification, Request};
+use flow_custom_node_sdk::protocol::jsonrpc::{
+    Error, ErrorCode, Id, Message, Notification, Request,
+};
 
 /// 出站失败（不确定类）。
 pub const EGRESS_ERROR: i64 = -32020;
@@ -170,7 +172,8 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
         server_info: serde_json::json!({"name": "flow-llm-node", "version": "0.1.0"}),
         session_token: token,
     };
-    let response = flow_custom_node_sdk::protocol::handshake::initialize_response(request.id, &result);
+    let response =
+        flow_custom_node_sdk::protocol::handshake::initialize_response(request.id, &result);
     write_message(&mut writer, &Message::Response(response)).await?;
 
     // --- 会话循环：单请求单响应（与派发 1:1） ---

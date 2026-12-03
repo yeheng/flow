@@ -13,12 +13,13 @@
 //! 停用判定在调用方：值对象为空 = 未启用（manifest 里 base_url/model
 //! 必填，空值集永远不可能解析通过，由调用方先行判定，本层只做纯合并）。
 
-use flow_config::custom_node_manifest::{FieldDecl, CustomNodeManifest, Widget};
+use flow_config::custom_node_manifest::{CustomNodeManifest, FieldDecl, Widget};
 use flow_config::HarnessAgentConfig;
 use serde_json::{json, Value};
 
 /// 随包内置的 harness-agent manifest 副本（编译期嵌入；显式部署可覆盖）。
-const EMBEDDED_HARNESS_MANIFEST: &str = include_str!("../../../custom-nodes/harness/node/custom-node.toml");
+const EMBEDDED_HARNESS_MANIFEST: &str =
+    include_str!("../../../custom-nodes/harness/node/custom-node.toml");
 
 /// 已安装自定义节点包的运行时形态：resolved 配置 + 快照冻结用的声明元数据。
 #[derive(Debug, Clone, PartialEq)]
@@ -132,7 +133,10 @@ pub fn resolve_custom_node_config(
         }
         let Some(default) = &field.default else {
             if field.required {
-                return Err(format!("自定义节点包 {plugin_id} 缺少必填配置 {:?}", field.key));
+                return Err(format!(
+                    "自定义节点包 {plugin_id} 缺少必填配置 {:?}",
+                    field.key
+                ));
             }
             continue;
         };
@@ -144,7 +148,12 @@ pub fn resolve_custom_node_config(
 }
 
 fn validate_value(plugin_id: &str, field: &FieldDecl, value: &Value) -> Result<Value, String> {
-    let reject = |reason: String| Err(format!("自定义节点包 {plugin_id} 的配置 {:?} {reason}", field.key));
+    let reject = |reason: String| {
+        Err(format!(
+            "自定义节点包 {plugin_id} 的配置 {:?} {reason}",
+            field.key
+        ))
+    };
     match &field.widget {
         Widget::Text { .. } | Widget::Code { .. } => {
             let text = value
@@ -222,7 +231,8 @@ pub fn harness_agent_package(
         return Ok(None);
     }
     let manifest = harness_agent_manifest()?;
-    let resolved = resolve_custom_node_config(&manifest.package.id, &manifest.config_fields, &values)?;
+    let resolved =
+        resolve_custom_node_config(&manifest.package.id, &manifest.config_fields, &values)?;
     let run_config: flow_dto::AgentRunConfig = serde_json::from_value(resolved)
         .map_err(|error| format!("resolved 配置与 AgentRunConfig 形状不符：{error}"))?;
     let (permissions, content_hash) = harness_agent_identity(&manifest, None);
@@ -351,11 +361,13 @@ mod tests {
                 .unwrap_err()
                 .contains("model")
         );
-        assert!(
-            resolve_custom_node_config(plugin, &fields, &json!({"base_url": "   ", "model": "m"}))
-                .unwrap_err()
-                .contains("空白")
-        );
+        assert!(resolve_custom_node_config(
+            plugin,
+            &fields,
+            &json!({"base_url": "   ", "model": "m"})
+        )
+        .unwrap_err()
+        .contains("空白"));
 
         // 数值类型强校验（字符串数字不接受——TOML 值本来就是类型的）。
         assert!(resolve_custom_node_config(
@@ -488,7 +500,8 @@ mod tests {
     /// manifest 解析器出口与投影序列化的冒烟（include_str 副本健康）。
     #[test]
     fn embedded_manifest_parses() {
-        let manifest = custom_node_manifest::parse(EMBEDDED_HARNESS_MANIFEST).expect("内置副本合法");
+        let manifest =
+            custom_node_manifest::parse(EMBEDDED_HARNESS_MANIFEST).expect("内置副本合法");
         assert_eq!(manifest.package.id, "harness-agent");
         assert_eq!(manifest.methods.invoke, "agent/runTurn");
     }

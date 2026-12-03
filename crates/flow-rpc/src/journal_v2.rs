@@ -63,7 +63,9 @@ fn resolve_caller(ctx: &Context, method: &str, supplied: &str) -> Result<Caller,
         // 权限管理（grant/keys）admin。
         let required: &'static str = match method {
             "run.approve" | "run.deny" => "approve",
-            "permissions.grant" | "custom_nodes.install" | "custom_nodes.uninstall"
+            "permissions.grant"
+            | "custom_nodes.install"
+            | "custom_nodes.uninstall"
             | "custom_nodes.deployment" => "admin",
             m if m.starts_with("agents.") => "admin",
             "run.subscribe" => "read",
@@ -593,13 +595,28 @@ async fn dispatch_admitted(
             let position = &p["after"];
             let lsn = position["lsn"].as_i64().unwrap_or(1).max(1);
             let index = position["event_index"].as_i64().unwrap_or(0).max(0);
-            let manager = b.workflow_dispatcher().await.map_err(|_| invalid("workflow dispatcher unavailable"))?;
-            return manager.run_facts(run, lsn, index).await.map_err(|_| invalid("workflow agent facts unavailable"));
+            let manager = b
+                .workflow_dispatcher()
+                .await
+                .map_err(|_| invalid("workflow dispatcher unavailable"))?;
+            return manager
+                .run_facts(run, lsn, index)
+                .await
+                .map_err(|_| invalid("workflow agent facts unavailable"));
         }
-        Method::AgentsList | Method::AgentsInvite | Method::AgentsConfigure
-        | Method::AgentsDrain | Method::AgentsResume | Method::AgentsRemove
-        | Method::AgentsRotate | Method::AgentsOffline | Method::AgentsPermission | Method::AgentsOperations
-        | Method::AgentsDecideOperation => return crate::workflow_agents::admin(b, method, p).await,
+        Method::AgentsList
+        | Method::AgentsInvite
+        | Method::AgentsConfigure
+        | Method::AgentsDrain
+        | Method::AgentsResume
+        | Method::AgentsRemove
+        | Method::AgentsRotate
+        | Method::AgentsOffline
+        | Method::AgentsPermission
+        | Method::AgentsOperations
+        | Method::AgentsDecideOperation => {
+            return crate::workflow_agents::admin(b, method, p).await
+        }
         // ---- 观测 / 读面（直接返回，不走回执解包） ----
         Method::RunObservationsPage => return observations_page(b, &p).await,
         Method::CommandStatus => {
@@ -1127,7 +1144,9 @@ async fn dispatch_admitted(
 async fn custom_nodes_recheck(ctx: &Context) -> Result<Value, ErrorObjectOwned> {
     let snapshot = tokio::task::spawn_blocking({
         let defaults = ctx.backend.custom_node_defaults();
-        move || flow_backend::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults)
+        move || {
+            flow_backend::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults)
+        }
     })
     .await
     .map_err(invalid)?;
@@ -1334,17 +1353,24 @@ async fn run_get_view(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObjec
         .await
         .map_err(view_failure)?;
     let live = flow_backend::journal_views::is_live(b, run_id).await;
-    let plugin_projections = flow_backend::journal_views::run_custom_node_projections(b, run_id).await;
-    let snapshot = b
-        .run_snapshot(run_id)
-        .await
-        .map_err(failure)?;
+    let plugin_projections =
+        flow_backend::journal_views::run_custom_node_projections(b, run_id).await;
+    let snapshot = b.run_snapshot(run_id).await.map_err(failure)?;
     let execution = snapshot.and_then(|run| run.execution);
     let mut result = json!({"run": run, "live": live, "plugin_projections": plugin_projections,
         "environment": execution.as_ref().and_then(|snapshot| snapshot.environment.as_ref())});
-    if execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some()) {
-        let manager = b.workflow_dispatcher().await.map_err(|_| invalid("workflow dispatcher unavailable"))?;
-        result["workflow_agent"] = manager.run_status(run_id).await.map_err(|_| invalid("workflow agent status unavailable"))?;
+    if execution
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.agent_selection.is_some())
+    {
+        let manager = b
+            .workflow_dispatcher()
+            .await
+            .map_err(|_| invalid("workflow dispatcher unavailable"))?;
+        result["workflow_agent"] = manager
+            .run_status(run_id)
+            .await
+            .map_err(|_| invalid("workflow agent status unavailable"))?;
     }
     Ok(result)
 }
@@ -1899,7 +1925,9 @@ mod tests {
     /// 这条规则一旦破例，客户端的按码分支会在某次措辞调整后静默失效。
     #[test]
     fn plugin_mutations_use_existing_error_codes_without_error_data() {
-        use flow_backend::{custom_node_bundle::BundleError, custom_node_operation::OperationError};
+        use flow_backend::{
+            custom_node_bundle::BundleError, custom_node_operation::OperationError,
+        };
         for (error, code) in [
             (OperationError::Invalid("bad path".into()), -32602),
             (
