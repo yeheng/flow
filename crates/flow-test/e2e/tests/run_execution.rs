@@ -1,11 +1,11 @@
-//! run 执行引擎的端到端语义：script / condition / delay / 输出收集 / 跳过传播 /
-//! 事件日志 / run.list 查询。
+//! run 执行引擎的端到端语义：script / condition（含多分支）/ 输出收集 /
+//! 跳过传播 / 事件日志 / run.list 查询。
 //!
 //! 契约来源：DESIGN.md §3（事件日志）、§3.3（折叠器）、§9.1-§9.2（汇合、输出、真值）。
 
 use flow_e2e::e2e_test;
 use flow_test_support::fixtures::{
-    condition_def, delay_def, failing_def, join_skip_def, linear_def, multi_end_def,
+    condition_def, failing_def, join_skip_def, linear_def, multi_branch_def, multi_end_def,
     multi_pred_def, skip_chain_def, timeline_node,
 };
 use flow_test_support::{
@@ -226,7 +226,7 @@ e2e_test!(
     skip_propagates_through_multiple_downstream_levels,
     |ctx: &mut Ctx| Box::pin(async move {
         let client = ctx.client().await;
-        // false 分支是 delay → human_task → end_f 的三层下游：跳过必须推进到不动点，
+        // false 分支是 script → human_task → end_f 的三层下游：跳过必须推进到不动点，
         // 否则 human_task 没被跳过会让 Driver 误判「调度停滞」或挂等信号
         let (workflow_id, _) = publish_workflow(&client, "深层跳过", skip_chain_def("true")).await;
         let run_id = start_run(&client, &workflow_id, json!({ "seed": 1 })).await;
@@ -255,7 +255,7 @@ e2e_test!(
             "跳过无执行"
         );
 
-        // 取另一分支：三层下游要走通——delay 执行、human_task 挂起等信号。
+        // 取另一分支：三层下游要走通——script 执行、human_task 挂起等信号。
         // 注意：活着的 human_task 等待期 runs.status 仍是 running（awaiting_resume
         // 只属于崩溃恢复里的人工裁决，不是运行中等待外部输入的状态）
         let (workflow_id, _) = publish_workflow(&client, "深层执行", skip_chain_def("false")).await;
@@ -293,28 +293,69 @@ e2e_test!(and_join_skips_when_one_branch_skipped, |ctx: &mut Ctx| {
     })
 });
 
-e2e_test!(delay_node_waits_full_duration, |ctx: &mut Ctx| Box::pin(
-    async move {
+e2e_test!(multi_branch_condition_routes_by_port, |ctx: &mut Ctx| {
+    Box::pin(async move {
         let client = ctx.client().await;
-        let (workflow_id, _) = publish_workflow(&client, "等待", delay_def(400)).await;
-        let started = std::time::Instant::now();
-        let run_id = start_run(&client, &workflow_id, json!({})).await;
-        wait_run_terminal(&client, &run_id, SHORT).await;
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(350),
-            "delay 至少等待配置时长"
-        );
-
+        let (workflow_id, _) = publish_workflow(&client, "多分支", multi_branch_def()).await;
+        // 命中第二条：big 分支整节点跳过，mid 下游拿到命中表达式的值
+        let run_id = start_run(&client, &workflow_id, json!({"n": 50})).await;
+        let run = wait_run_terminal(&client, &run_id, SHORT).await;
+        assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
         let timeline: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
-
+        assert_eq!(timeline_node(&timeline, "pick")["output"], json!(true));
         assert_eq!(
-            timeline_node(&timeline, "d")["output"],
-            json!({ "slept_ms": 400 })
+            timeline_node(&timeline, "big_out")["state"],
+            json!("skipped")
         );
-        let run = call_json(&client, "run.get.view", json!({"run_id": run_id})).await;
-        assert_eq!(run["run"]["output"], json!({ "slept_ms": 400 }));
-    }
-));
+        assert_eq!(
+            timeline_node(&timeline, "mid_out")["state"],
+            json!("completed")
+        );
+        assert_eq!(
+            timeline_node(&timeline, "else_out")["state"],
+            json!("skipped")
+        );
+        assert_eq!(
+            timeline_node(&timeline, "mid_out")["output"],
+            json!({"path": "mid", "value": true})
+        );
+        // 全不命中：走 else 端口，condition 输出为 null
+        let run_id = start_run(&client, &workflow_id, json!({"n": 1})).await;
+        let run = wait_run_terminal(&client, &run_id, SHORT).await;
+        assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
+        let timeline: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
+        assert_eq!(timeline_node(&timeline, "pick")["output"], json!(null));
+        assert_eq!(
+            timeline_node(&timeline, "else_out")["state"],
+            json!("completed")
+        );
+        assert_eq!(
+            timeline_node(&timeline, "else_out")["output"],
+            json!({"path": "else", "value": null})
+        );
+        // 命中第一条
+        let run_id = start_run(&client, &workflow_id, json!({"n": 500})).await;
+        let timeline = wait_node_state(&client, &run_id, "big_out", "completed", SHORT).await;
+        assert_eq!(
+            timeline_node(&timeline, "mid_out")["state"],
+            json!("skipped")
+        );
+        assert_eq!(
+            timeline_node(&timeline, "big_out")["output"],
+            json!({"path": "big", "value": true})
+        );
+        // 建图期：出边端口必须是该节点自己的分支端口
+        let mut bad = multi_branch_def();
+        bad["edges"][1]["port"] = json!("true");
+        let err = call_err(
+            &client,
+            "workflow.update",
+            json!({"workflow_id": workflow_id, "definition": bad}),
+        )
+        .await;
+        assert_eq!(err.code(), -32602, "{err}");
+    })
+});
 
 e2e_test!(
     script_reads_input_and_predecessor_outputs,

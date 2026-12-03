@@ -4,15 +4,14 @@
 
 ## 8. 定义模型与校验
 
-### 8.1 节点类型（13 种）
+### 8.1 节点类型（11 种）
 
 | 类型 | wire 名 | 外部副作用 | 崩溃后可安全重放 | 说明 |
 | --- | --- | --- | --- | --- |
 | `Start` | `start` | 否 | 是 | 入口，无操作 |
 | `End` | `end` | 否 | 是 | 收口，输出计入 run output |
 | `Script` | `script` | 否 | 是 | QuickJS 沙箱执行 |
-| `Condition` | `condition` | 否 | 是 | 真值判定，产出 `branch: bool` |
-| `Delay` | `delay` | 否 | 是 | 持久等待 `wake_at` |
+| `Condition` | `condition` | 否 | 是 | 多分支：按顺序逐条求值 `cases`，首个为真的分支被选中，全部不命中走 `else` 端口；选中结果记为端口名 `branch: string`。旧版单条件写法（仅 `expr`）等价于 `true`/`false` 两个端口 |
 | `HttpCall` | `http_call` | **是** | **否** | 任意出站 HTTP |
 | `HumanTask` | `human_task` | 否 | 否（等 signal） | 人工任务，挂起等 `run.signal` |
 | `Input` | `input` | 否 | 否（等 signal） | 表单收集，缺字段挂起 |
@@ -20,7 +19,11 @@
 | `Harness` | `harness` | **是** | **否** | agent CLI/内置 runner：`mode=command` 跑外部 CLI（prompt 经 stdin，stdout 为输出）；`mode=agent` 由执行器内联驱动 conga-host 无头装配（typed 配置、密钥走参数、无独立 runner；配置冻结自 `[harness.agent]`；workdir 可选，缺省为每次派发的临时沙箱） |
 | `Email` | `email` | **是** | **否** | Resend 兼容 HTTP API |
 | `Llm` | `llm` | **是** | **否** | 一次持久录制的 HTTP JSON 模型调用；与 `http_call` / `email` 共用同一条授权与 outcome 路径，字节由 llm 自定义节点包传出；工具操作用独立节点 |
-| `Parallel` | `parallel` | 否 | 是 | 分叉：把汇合后的前驱值原样交给全部出边，自己不等待。下游仍用各自的 `join` |
+
+已删除的内置类型：`delay`（持久等待）与 `parallel`（显式分叉）没有实际用途——
+任何节点的多条出边本身就会并行触发，合流由下游节点的 `join` 决定；需要等待用
+`human_task` / `input`（等人工）或重试退避（纯计算）。旧 journal 里的 delay 等待
+事实仍可读、会被照常唤醒，但新定义里这两个类型名按「类型未知」拒绝。
 
 **`has_side_effect()` 是 C3/C4 的开关**：这四种外部类型会走
 `OperationIntent`/`OperationAuthorized` 授权路径。其余类型失败后可以放心重试。
@@ -34,7 +37,9 @@
 ### 8.2 校验规则（`flow-domain/src/model.rs`）
 
 - **DAG 完整性**：节点 id 唯一、边引用的节点存在、无环、恰好一个 `start`。
-- **端口合法性**：`condition` 的出边可带 `port: "true" | "false"`，其他类型不可带。
+- **端口合法性**：`condition` 的出边必须带 `port`，取值是该节点自己的分支 id 或兜底端口
+  `else`（旧版单条件写法为 `"true" | "false"`）；其他类型不可带。分支 id 非空、无空白、
+  ≤ 64 字节、节点内唯一，不得占用 `in` / `else`。
 - **参数 schema**：每类型的 `params` 有独立校验；`input` 节点的 `fields` 必须
   是数组（空数组目前不被拒绝，属已知宽松点）、每项含非空 `key`，`${...}` 模板
   值放行（运行期展开）。

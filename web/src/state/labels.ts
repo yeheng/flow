@@ -77,8 +77,6 @@ export function nodeTypeLabel(type: string): string {
       return "脚本";
     case "condition":
       return "条件分支";
-    case "delay":
-      return "等待";
     case "http_call":
       return "HTTP 请求";
     case "email":
@@ -93,8 +91,6 @@ export function nodeTypeLabel(type: string): string {
       return "输入";
     case "sub_workflow":
       return "子工作流";
-    case "parallel":
-      return "并行";
     default:
       return type;
   }

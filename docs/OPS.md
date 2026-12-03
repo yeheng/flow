@@ -82,7 +82,10 @@ flow-agent 机（N 台）：
 Master 在 Journal HTTP 端口提供 WebSocket 路径 `/workflow-agents/v1`。跨机器部署时，
 HTTPS 反代需要转发 WebSocket Upgrade 请求和认证请求头。回环地址也支持 `ws://`。
 
-在「Agent 节点」（`/agents`）或 CLI 中生成邀请并授予工作流权限：
+在「Agent 节点」（`/agents`）页头点「邀请节点」生成邀请；行尾「⋯」菜单里的
+「执行权限」「离线许可」按节点配置策略，弹窗会列出该节点已配置的条目。
+`agents.list` 的每个节点带 `execution_policies` 与 `offline_policies` 回显。
+CLI 等价命令：
 
 ```sh
 flow-cli journal agents invite build-a --label pool:build --slots 4
@@ -497,7 +500,7 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 
 ### 9.2 协议版本
 
-`PROTOCOL_VERSION = 7`（postcard 单流帧：`u32 body_len | postcard(Message)`）。
+`PROTOCOL_VERSION = 9`（postcard 单流帧：`u32 body_len | postcard(Message)`）。
 **master 与 executor/agent 必须同版本**——执行器握手 `Hello`/`Welcome` 与
 agent 上联握手 `AgentHello`/`AgentWelcome` 的 `version` 字段不符直接失败，
 不协商、不降级、不逐帧校验（版本门集中在握手）。postcard 的变体索引是
@@ -506,7 +509,8 @@ agent 上联握手 `AgentHello`/`AgentWelcome` 的 `version` 字段不符直接�
 改 `flow-dispatcher/src/execution_protocol/contract.rs` 的任何常量都构成协议变更，
 必须 bump `PROTOCOL_VERSION`。升级 = **同批替换全部二进制**
 （`flow-journal-server` + `flow-executor` + `flow-agent`）。
-v7 的执行上下文和 regression 隔离要求同批替换全部二进制，旧执行器/agent 在握手处拒绝。
+v7 的执行上下文和 regression 隔离、v8 的权限模型、v9 的 condition 多分支（`branch` 改为端口名、
+等待请求去掉 delay 类别）都要求同批替换全部二进制，旧执行器/agent 在握手处拒绝。
 
 ### 9.3 升级步骤
 
@@ -640,7 +644,7 @@ cargo build --locked --offline --release -p flow-executor -p backend-perf --bin 
 ./target/release/flow-capacity agent-soak /tmp/flow-agent-soak /tmp/flow-agent-soak.json 180 ./target/release/flow-executor
 ```
 
-使用全新目录。负载包含普通脚本、日志、HTTP、delay、人工任务、取消及内联 agent 的两轮模型/真实 bash 工具调用。
+使用全新目录。负载包含普通脚本、日志、HTTP、输入节点、人工任务、取消及内联 agent 的两轮模型/真实 bash 工具调用。
 provider 为本地确定性 mock，不消耗真实模型费用。JSON 写明环境、时长、提交/成功/取消/失败数、provider 调用数、延迟、进程树资源、重启与持久化诊断。
 默认最多 4 个并发 run、每 200ms 尝试提交一次；这是可复现的回归场景，不是饱和容量或生产 SLO。
 生产发布还需在目标平台按实际模型响应、工作目录体量、并发和持续时间复测。

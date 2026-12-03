@@ -60,9 +60,16 @@ fn invalid_definitions() -> Vec<(&'static str, Value)> {
                    "edges": [{"from": "start", "to": "n1"}, {"from": "n1", "to": "end"}]}),
         ),
         (
-            "delay 缺 ms",
-            json!({"nodes": [start.clone(), node("d", "delay", json!({})), end.clone()],
-                   "edges": [{"from": "start", "to": "d"}, {"from": "d", "to": "end"}]}),
+            "condition 缺 cases",
+            json!({"nodes": [start.clone(), node("c", "condition", json!({})), end.clone()],
+                   "edges": [{"from": "start", "to": "c"}, {"from": "c", "to": "end"}]}),
+        ),
+        (
+            "condition 分支 id 重复",
+            json!({"nodes": [start.clone(), node("c", "condition", json!({"cases": [
+                {"id": "a", "expr": "true"}, {"id": "a", "expr": "false"}
+            ]})), end.clone()],
+                   "edges": [{"from": "start", "to": "c"}, {"from": "c", "to": "end"}]}),
         ),
         (
             "重复的边",
@@ -409,7 +416,6 @@ e2e_test!(
                 "end",
                 "script",
                 "condition",
-                "delay",
                 "http_call",
                 "human_task",
                 "input",
@@ -417,7 +423,6 @@ e2e_test!(
                 "harness",
                 "email",
                 "llm",
-                "parallel",
             ],
             "未安装自定义节点包时的内置节点类型：{ids:?}"
         );
@@ -435,13 +440,20 @@ e2e_test!(
             find("start")["ports"],
             json!([{"id": "out", "label": "出"}])
         );
+        // condition 的类型级端口只有恒存在的入与兜底；分支端口按节点 params.cases 推导
+        let condition = find("condition");
         assert_eq!(
-            find("condition")["ports"],
-            json!([
-                {"id": "in", "label": "入"},
-                {"id": "true", "label": "真"},
-                {"id": "false", "label": "假"}
-            ])
+            condition["ports"],
+            json!([{"id": "in", "label": "入"}, {"id": "else", "label": "否则"}])
+        );
+        assert_eq!(condition["params_schema"]["required"], json!(["cases"]));
+        assert_eq!(
+            condition["params_schema"]["properties"]["cases"]["x-widget"],
+            json!("condition-cases")
+        );
+        assert_eq!(
+            condition["params_schema"]["properties"]["cases"]["x-opaque"],
+            json!(true)
         );
 
         // params_schema：JSON Schema 子集 + x-* 扩展
@@ -468,10 +480,8 @@ e2e_test!(
         );
         assert_eq!(sub["supports_retry"], json!(true));
 
-        // human_task / delay 不声明重试（不在 supports_retry 闭集里）
+        // human_task 不声明重试（不在 supports_retry 闭集里）
         assert!(find("human_task").get("supports_retry").is_none());
-        assert!(find("delay").get("supports_retry").is_none());
-        assert!(find("delay")["params_schema"]["required"] == json!(["ms"]));
     })
 );
 

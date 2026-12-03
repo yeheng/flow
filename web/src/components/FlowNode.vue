@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Handle, Position } from "@vue-flow/core";
-import { editor, nodeValidationError, sourcePortsOf, type FlowNodeData } from "../state/editor";
+import { editor, nodeValidationError, nodeSourcePorts, type FlowNodeData } from "../state/editor";
 import { nodeChildRunId, nodeRunState } from "../state/monitor";
 
 const props = defineProps<{
@@ -13,7 +13,7 @@ const emit = defineEmits<{ "open-child": [childRunId: string] }>();
 
 // 协议约定：id 为 "in" 的是入端口（target），其余都是出端口（source）
 const targetPorts = computed(() => props.data.nodeType.ports.filter((p) => p.id === "in"));
-const sourcePorts = computed(() => sourcePortsOf(props.data.nodeType));
+const sourcePorts = computed(() => nodeSourcePorts(props.data));
 // 只读运行画布（RunCanvas）在 data 里显式注入 runState/childRunId（键存在即生效，可为 null）；
 // 编辑器画布不含这两个键，走 monitor 查询
 const runState = computed(() =>
@@ -33,7 +33,6 @@ const icons: Record<string, string> = {
   end: '<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/>',
   script: '<path d="M6 4 3 8l3 4M10 4l3 4-3 4"/>',
   condition: '<path d="M8 2.5 13.5 8 8 13.5 2.5 8Z"/>',
-  delay: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>',
   http_call:
     '<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-3.2 3.2-3.2 7.8 0 11M8 2.5c3.2 3.2 3.2 7.8 0 11"/>',
   human_task: '<circle cx="8" cy="5" r="2.2"/><path d="M3.5 13c.6-2.6 2.4-4 4.5-4s3.9 1.4 4.5 4"/>',

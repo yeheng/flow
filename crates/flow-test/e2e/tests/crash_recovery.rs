@@ -1,12 +1,14 @@
 //! 崩溃恢复端到端：SIGKILL 后用同一份 journal 重启，验证 §7 恢复分类。
 //!
-//! - delay 中杀掉：重放整段时长后跑完（不续算剩余时间）；
+//! - 纯计算重试等待中杀掉：journal 里的 retry 唤醒时刻是权威，重启后到期重派发；
 //! - http_call 请求在飞时杀掉：副作用状态不明 → awaiting_resume 人工裁决
 //!   （succeeded / failed / retry 三个分支）；
 //! - 已终结的 run 重启后不重复执行（事件日志不变，无第二个写者）。
 
 use flow_e2e::e2e_test;
-use flow_test_support::fixtures::{delay_def, http_def_full, linear_def, timeline_node, StubHttp};
+use flow_test_support::fixtures::{
+    failing_def, http_def_full, linear_def, timeline_node, StubHttp,
+};
 use flow_test_support::{
     call, call_json, publish_workflow, start_run, wait_run_status, wait_run_terminal, Conn, Ctx,
     SHORT, TIMEOUT,
@@ -34,35 +36,52 @@ async fn wait_node_started(client: &Conn, run_id: &str, node_id: &str) {
     }
 }
 
+/// 等节点登记指定类别的等待（wait.kind 匹配）。
+async fn wait_node_waiting_kind(client: &Conn, run_id: &str, node_id: &str, kind: &str) -> Value {
+    let deadline = std::time::Instant::now() + SHORT;
+    loop {
+        let timeline: Value = call_json(client, "run.timeline", json!({"run_id": run_id})).await;
+        let node = timeline_node(&timeline, node_id);
+        if node["wait"]["kind"] == json!(kind) {
+            return timeline;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "节点 {node_id} 未登记 {kind} 等待：{timeline}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 e2e_test!(
-    restart_resumes_run_interrupted_mid_delay,
+    restart_resumes_retry_wait_registered_before_crash,
     |ctx: &mut Ctx| Box::pin(async move {
         let client = ctx.client().await;
-        let (workflow_id, _) = publish_workflow(&client, "中断的等待", delay_def(1_200)).await;
+        // 第一次失败后登记 1.5s 的 retry 等待：到期时刻落在 journal 里，
+        // 内存计时器不是权威（§6.5/§7 已知限制）
+        let (workflow_id, _) = publish_workflow(
+            &client,
+            "中断的重试",
+            failing_def(
+                "throw new Error('nope');",
+                Some(json!({"max_attempts": 2, "backoff_ms": 1500})),
+            ),
+        )
+        .await;
         let run_id = start_run(&client, &workflow_id, json!({})).await;
-        wait_node_started(&client, &run_id, "d").await;
+        wait_node_waiting_kind(&client, &run_id, "boom", "retry").await;
+        let before: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
+        assert_eq!(timeline_node(&before, "boom")["attempts"], json!(1));
 
-        // delay 只过了个零头就 SIGKILL：内存计时器不是权威（§6.5/§7 已知限制）
         ctx.restart().await;
         let client = ctx.client().await;
 
         let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
-        assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
-
-        // 重放整段时长：journal 无墙钟（ended_at null），时长语义由输出钉住。
-        assert!(run["run"]["ended_at"].is_null());
-        assert_eq!(
-            run["run"]["output"],
-            json!({ "slept_ms": 1200 }),
-            "delay 必须重放整段"
-        );
-
+        assert_eq!(run["run"]["status"], json!("failed"), "{run}");
+        // 重启后按 journal 里的唤醒时刻重派发第二次尝试，耗尽后 fatal；
+        // 不多不少正好两次——重启没有凭空再排一次。
         let timeline: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
-        assert_eq!(timeline_node(&timeline, "d")["state"], json!("completed"));
-        assert_eq!(
-            timeline_node(&timeline, "d")["output"],
-            json!({ "slept_ms": 1200 })
-        );
+        assert_eq!(timeline_node(&timeline, "boom")["attempts"], json!(2));
     })
 );
 

@@ -1,6 +1,6 @@
 //! Durable registration and admission of agents that execute complete workflows.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use crate::{
     journal::JournalBackend,
@@ -8,7 +8,7 @@ use crate::{
 };
 use flow_dispatcher::workflow_agent::{
     valid_digest, valid_name, valid_tag, AgentInvitation, AgentReport, AgentState, AgentView,
-    Enrollment, AGENT_ONLINE_SECS,
+    Enrollment, ExecutionPolicyView, OfflinePolicyView, AGENT_ONLINE_SECS,
 };
 use flow_domain::journal_state::Run;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -529,6 +529,40 @@ impl DispatcherManager {
         )
         .fetch_all(&self.pool)
         .await?;
+        // 策略按 agent 一次取齐再分组，避免 N+1；主键 (agent_id, workflow_id) 保证同 agent 内有序
+        let policies = sqlx::query(
+            "SELECT agent_id, workflow_id, allowed FROM workflow_execution_policies
+             ORDER BY agent_id, workflow_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut execution: HashMap<String, Vec<ExecutionPolicyView>> = HashMap::new();
+        for row in policies {
+            execution
+                .entry(row.try_get("agent_id")?)
+                .or_default()
+                .push(ExecutionPolicyView {
+                    workflow_id: row.try_get("workflow_id")?,
+                    allowed: row.try_get::<i64, _>("allowed")? != 0,
+                });
+        }
+        let policies = sqlx::query(
+            "SELECT agent_id, workflow_id, ttl_ms FROM workflow_offline_policies
+             ORDER BY agent_id, workflow_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut offline: HashMap<String, Vec<OfflinePolicyView>> = HashMap::new();
+        for row in policies {
+            let ttl_ms: i64 = row.try_get("ttl_ms")?;
+            offline
+                .entry(row.try_get("agent_id")?)
+                .or_default()
+                .push(OfflinePolicyView {
+                    workflow_id: row.try_get("workflow_id")?,
+                    seconds: u32::try_from(ttl_ms.div_euclid(1000)).unwrap_or(0),
+                });
+        }
         rows.into_iter()
             .map(|row| {
                 let state = match row.try_get::<&str, _>("state")? {
@@ -548,8 +582,11 @@ impl DispatcherManager {
                     .map(serde_json::from_str)
                     .transpose()?;
                 let last_seen_ms: Option<i64> = row.try_get("last_seen_ms")?;
+                let agent_id: String = row.try_get("agent_id")?;
                 Ok(AgentView {
-                    agent_id: row.try_get("agent_id")?,
+                    execution_policies: execution.remove(agent_id.as_str()).unwrap_or_default(),
+                    offline_policies: offline.remove(agent_id.as_str()).unwrap_or_default(),
+                    agent_id,
                     state,
                     labels,
                     report,
@@ -1723,6 +1760,49 @@ mod tests {
                 .await,
             Err(DispatchError::Unauthorized)
         ));
+        backend.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_exposes_execution_and_offline_policies_per_agent() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = JournalBackend::open(root.path(), Default::default())
+            .await
+            .unwrap();
+        let manager = backend.workflow_dispatcher().await.unwrap();
+        for name in ["agent-a", "agent-b"] {
+            manager.invite(Some(name), vec![], 1).await.unwrap();
+        }
+        manager
+            .set_execution_policy("agent-a", "wf-zeta", true)
+            .await
+            .unwrap();
+        manager
+            .set_execution_policy("agent-a", "wf-alpha", false)
+            .await
+            .unwrap();
+        manager
+            .set_offline_policy("agent-a", "wf-zeta", 90)
+            .await
+            .unwrap();
+
+        let list = manager.list().await.unwrap();
+        let a = list.iter().find(|a| a.agent_id == "agent-a").unwrap();
+        // 按 workflow_id 升序回显，allow=false 的显式拒绝也要看得到
+        assert_eq!(
+            a.execution_policies,
+            vec![
+                ExecutionPolicyView { workflow_id: "wf-alpha".into(), allowed: false },
+                ExecutionPolicyView { workflow_id: "wf-zeta".into(), allowed: true },
+            ]
+        );
+        assert_eq!(
+            a.offline_policies,
+            vec![OfflinePolicyView { workflow_id: "wf-zeta".into(), seconds: 90 }]
+        );
+        let b = list.iter().find(|a| a.agent_id == "agent-b").unwrap();
+        assert!(b.execution_policies.is_empty());
+        assert!(b.offline_policies.is_empty());
         backend.close().await.unwrap();
     }
 }

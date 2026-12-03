@@ -6,7 +6,7 @@
 //! 「流自然结束」在 wire 上可观测为「终态事件之后不再有任何事件」。
 
 use flow_e2e::e2e_test;
-use flow_test_support::fixtures::{delay_def, human_def, linear_def, timeline_node};
+use flow_test_support::fixtures::{human_def, linear_def, timeline_node};
 use flow_test_support::{
     call, call_json, collect_run_events, publish_workflow, start_run, subscribe, wait_run_terminal,
     Ctx, SHORT, TIMEOUT,
@@ -155,9 +155,8 @@ e2e_test!(subscribe_unknown_run_ends_immediately, |ctx: &mut Ctx| {
         );
 
         // 空日志窗口（run 行已建、run_started 未落盘）同样立即结束——
-        // 用 delay 中的订阅对照：真实 run 的订阅必须能收到事件，证明上面的静默
-        // 不是「订阅整体坏掉」
-        let (workflow_id, _) = publish_workflow(&client, "对照", delay_def(30)).await;
+        // 用真实 run 的订阅对照：必须能收到事件，证明上面的静默不是「订阅整体坏掉」
+        let (workflow_id, _) = publish_workflow(&client, "对照", linear_def("return 1;")).await;
         let run_id = start_run(&client, &workflow_id, json!({})).await;
         let mut sub = subscribe(&client, &run_id).await;
         let streamed = collect_run_events(&mut sub, &run_id, SHORT).await;

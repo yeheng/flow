@@ -1,4 +1,6 @@
 import type { EditorEdge, EditorNode } from "./editor";
+import { conditionCasesError } from "./condition";
+import { nodeSourcePorts } from "./ports";
 import { validateCapabilities } from "./capabilities";
 import type { NodeTypeDesc } from "../types";
 
@@ -50,12 +52,18 @@ export function validateDefinition(
         errors.push({ nodeId: node.id, permission: true, message: `节点「${node.id}」权限：${msg}` });
       }
     }
-    // required 参数非空（undefined / null / 空串视为缺失）
-    for (const key of desc.params_schema.required ?? []) {
-      const v = node.data.params[key];
-      if (v === undefined || v === null || v === "") {
-        const label = desc.params_schema.properties?.[key]?.["x-label"] ?? key;
-        errors.push({ nodeId: node.id, message: `节点「${node.id}」缺少必填参数 ${label}` });
+    // condition 的必填有两种写法（多分支 cases / 旧版单条件 expr）：按它自己的规则校验
+    if (desc.type === "condition") {
+      const problem = conditionCasesError(node.data.params);
+      if (problem) errors.push({ nodeId: node.id, message: `节点「${node.id}」${problem}` });
+    } else {
+      // required 参数非空（undefined / null / 空串视为缺失）
+      for (const key of desc.params_schema.required ?? []) {
+        const v = node.data.params[key];
+        if (v === undefined || v === null || v === "") {
+          const label = desc.params_schema.properties?.[key]?.["x-label"] ?? key;
+          errors.push({ nodeId: node.id, message: `节点「${node.id}」缺少必填参数 ${label}` });
+        }
       }
     }
   }
@@ -97,12 +105,12 @@ export function validateDefinition(
       continue;
     }
     edgeKeys.add(key);
-    // 出边端口必须存在于源节点的出端口元数据（与 isValidConnection 同源，不再硬编码 condition）
+    // 出边端口必须存在于源节点的出端口（类型 ports 元数据；condition 按自身分支推导）
     const source = byId.get(e.source);
     const desc = source?.data?.nodeType;
-    if (desc && typeOf.has(desc.type)) {
+    if (source && desc && typeOf.has(desc.type)) {
       const handle = e.sourceHandle ?? "out";
-      const outPorts = desc.ports.filter((p) => p.id !== "in");
+      const outPorts = nodeSourcePorts(source.data);
       if (!outPorts.some((p) => p.id === handle)) {
         const valid = outPorts.map((p) => p.id).join("/");
         errors.push({

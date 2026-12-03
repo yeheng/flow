@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
-import { nodeValidationError, selectedNode } from "../state/editor";
+import { nodeValidationError, selectedNode, setConditionCases } from "../state/editor";
+import { editableCases, type ConditionCase } from "../state/condition";
 import { useModalFocusTrap } from "../state/modal-a11y";
 import { commitParams } from "../state/history";
 import { openOverlay, overlaysOf, type OverlayEntry } from "../state/overlays";
@@ -69,8 +70,24 @@ function onName(ev: Event): void {
   data.value.name = (ev.target as HTMLInputElement).value;
 }
 
+/** 旧版兼容字段（x-hidden）不进表单：服务端仍接受，但新定义只该用新写法 */
+const visibleProperties = computed(() =>
+  Object.entries(schema.value?.properties ?? {}).filter(([, prop]) => !prop["x-hidden"]),
+);
+
+/** 表单读值：旧版单条件节点（仅 expr）的分支编辑器把它显示为一条 id 为 true 的分支 */
+function paramValue(key: string): unknown {
+  if (key === "cases" && desc.value?.type === "condition") return editableCases(data.value?.params);
+  return data.value?.params[key];
+}
+
 function setParam(name: string, value: unknown): void {
   if (!data.value || !node.value) return;
+  // condition 的分支表随端口走（旧版 false 出边改接 else、改名跟随、删分支删边）
+  if (name === "cases" && Array.isArray(value)) {
+    setConditionCases(node.value, value as ConditionCase[]);
+    return;
+  }
   commitParams(`${node.value.id}:${name}`);
   if (value === undefined) {
     delete data.value.params[name];
@@ -128,12 +145,12 @@ function editPermissions(): void {
           </div>
           <!-- key 带节点 id：切换节点时强制重建，清掉 json 等字段的本地编辑状态 -->
           <SchemaField
-            v-for="(prop, key) in schema?.properties ?? {}"
+            v-for="([key, prop]) in visibleProperties"
             :key="`${node.id}:${key}`"
             :name="key"
             :schema="prop"
             :required="schema?.required?.includes(key)"
-            :model-value="data.params[key]"
+            :model-value="paramValue(key)"
             @update:model-value="setParam(key, $event)"
           />
           <fieldset v-if="desc.supports_retry" class="retry">

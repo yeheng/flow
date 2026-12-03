@@ -264,7 +264,10 @@ fn console_stream(name: &str) -> LogStream {
     }
 }
 
-pub use flow_domain::script::{truthy, JsDeterminism, ScriptTask, SCRIPT_V1_HANDLER as SCRIPT_V1};
+pub use flow_domain::script::{
+    condition_outcome, truthy, JsDeterminism, ScriptTask, CONDITION_MARKER,
+    SCRIPT_V1_HANDLER as SCRIPT_V1,
+};
 
 /// 沙箱的资源预算集合。
 ///
@@ -697,6 +700,7 @@ fn expand_templates_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flow_domain::NodeType;
     use serde_json::json;
 
     // 表达式求值面的行为测试：注入语义、出口转换、大整数边界与沙箱边界。
@@ -737,6 +741,63 @@ mod tests {
         let (input, nodes) = ctx();
         let out = eval_expr("input.amount > 100", &input, &nodes, Duration::from_secs(2)).unwrap();
         assert_eq!(out, json!(false));
+    }
+
+    /// 多分支 condition 的生成脚本在真实沙箱里跑通：按顺序短路求值（后面的
+    /// 分支抛错也不该被碰到），命中下标换算成分支 id 与命中值，全不命中走 else。
+    #[test]
+    fn multi_branch_condition_short_circuits_in_the_sandbox() {
+        let (input, _) = ctx();
+        let params = json!({"cases": [
+            {"id": "big", "expr": "input.amount > 100"},
+            {"id": "ok", "expr": "input.amount > 10"},
+            {"id": "never", "expr": "input.missing.deep.field"}
+        ]});
+        let task = ScriptTask::from_prepared(
+            NodeType::Condition,
+            &params,
+            input.clone(),
+            Value::Null,
+            None,
+        )
+        .unwrap();
+        let raw = execute_script(&task, &NodeLogger::disabled()).unwrap();
+        assert_eq!(raw[CONDITION_MARKER], json!(1));
+        assert_eq!(raw["value"], json!(true));
+        assert_eq!(
+            condition_outcome(&params, raw).unwrap(),
+            (json!(true), Some("ok".into()))
+        );
+        // 全不命中：else，输出 null
+        let params = json!({"cases": [
+            {"id": "big", "expr": "input.amount > 100"},
+            {"id": "ok", "expr": "input.amount > 10"}
+        ]});
+        let task = ScriptTask::from_prepared(
+            NodeType::Condition,
+            &params,
+            json!({"amount": 1}),
+            Value::Null,
+            None,
+        )
+        .unwrap();
+        let raw = execute_script(&task, &NodeLogger::disabled()).unwrap();
+        assert_eq!(raw[CONDITION_MARKER], json!(-1));
+        assert_eq!(
+            condition_outcome(&params, raw).unwrap(),
+            (Value::Null, Some("else".into()))
+        );
+        // 旧版单条件写法仍走 `return (expr);`
+        let legacy = json!({"expr": "input.amount > 10"});
+        let task =
+            ScriptTask::from_prepared(NodeType::Condition, &legacy, input, Value::Null, None)
+                .unwrap();
+        assert_eq!(task.code, "return (input.amount > 10);");
+        let raw = execute_script(&task, &NodeLogger::disabled()).unwrap();
+        assert_eq!(
+            condition_outcome(&legacy, raw).unwrap(),
+            (json!(true), Some("true".into()))
+        );
     }
 
     /// JS 异常必须以 `EngineError::Expr` 呈现（业务失败），而不是沙箱级崩溃。

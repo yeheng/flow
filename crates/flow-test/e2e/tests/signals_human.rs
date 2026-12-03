@@ -4,7 +4,7 @@
 //! request_id（持久 inbox 落账语义已随 pg 臂退役；journal 命令日志即权威账）。
 
 use flow_e2e::e2e_test;
-use flow_test_support::fixtures::{delay_def, human_def, linear_def, timeline_node};
+use flow_test_support::fixtures::{human_def, linear_def, timeline_node};
 use flow_test_support::{
     call, call_err, call_json, publish_workflow, start_run, wait_run_status, wait_run_terminal,
     Conn, Ctx, SHORT, TIMEOUT,
@@ -170,30 +170,38 @@ e2e_test!(
     })
 );
 
-e2e_test!(cancel_aborts_inflight_delay, |ctx: &mut Ctx| Box::pin(
-    async move {
+e2e_test!(cancel_aborts_run_waiting_on_signal, |ctx: &mut Ctx| {
+    Box::pin(async move {
         let client = ctx.client().await;
-        let (workflow_id, _) = publish_workflow(&client, "长等待", delay_def(30_000)).await;
+        let (workflow_id, _) = publish_workflow(&client, "长等待", human_def()).await;
         let run_id = start_run(&client, &workflow_id, json!({})).await;
-        let timeline = wait_node_waiting(&client, &run_id, "d").await;
-        assert_eq!(timeline_node(&timeline, "d")["state"], json!("running"));
+        let timeline = wait_node_waiting(&client, &run_id, "h").await;
+        assert_eq!(timeline_node(&timeline, "h")["state"], json!("running"));
 
         let started = std::time::Instant::now();
         call_json(&client, "run.cancel", json!({"run_id": run_id})).await;
         let run = wait_run_status(&client, &run_id, "cancelled", TIMEOUT).await;
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
-            "cancel 必须立刻中断在飞的 delay，而不是等 30s：{:?}",
+            "cancel 必须立刻中断等待信号的 run：{:?}",
             started.elapsed()
         );
         assert_eq!(run["run"]["status"], json!("cancelled"));
 
         let timeline: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
         assert_eq!(timeline["status"], json!("cancelled"));
-    }
-));
+        // 等待已随取消收口：迟到的 signal 不得再把节点救活（终态 run：-32012）
+        let err = call_err(
+            &client,
+            "run.signal",
+            json!({"run_id": run_id, "node_id": "h", "payload": {}}),
+        )
+        .await;
+        assert_eq!(err.code(), -32012, "{err}");
+    })
+});
 
-/// human_task / delay 等运行中状态的观测助手。
+/// human_task 等运行中状态的观测助手。
 async fn wait_node_running(client: &Conn, run_id: &str, node_id: &str) -> Value {
     let deadline = std::time::Instant::now() + SHORT;
     loop {

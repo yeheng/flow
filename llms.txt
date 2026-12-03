@@ -75,7 +75,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 }
 
 { "from": "start", "to": "risk" }                  // 普通边
-{ "from": "big", "to": "approve", "port": "true" } // 仅 condition 出边可带 port
+{ "from": "big", "to": "approve", "port": "big" } // 仅 condition 出边可带 port（分支 id 或 else）
 ```
 
 ### 建图校验规则（导入时全部生效）
@@ -87,7 +87,8 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 - 无环（必须是 DAG），且所有节点从 `start` 可达；
 - 节点 id 唯一、非空；不得使用传输协议保留名 `run-input` / `prepared-params`；
 - 边的两端必须是已存在的节点，禁止自环，禁止重复边；
-- `condition` 的出边必须带 `port: "true" | "false"`，其他节点出边不得带 port；
+- `condition` 的出边必须带 `port`，取值是该节点 `cases[].id` 之一或兜底端口 `"else"`（旧版单条件定义为 `"true" | "false"`）；其他节点出边不得带 port；
+- `condition.cases` 至少一条，每项 `{id, expr, label?}`：`id` 非空、无空白、≤ 64 字节、节点内唯一，不能是 `in` / `else`；`expr` 非空；
 - `semantics: 1` 下，`condition` 的多个端口**不得指向同一节点**（AND-join 会让未被选中的端口把目标整体跳过，run 却仍记成功）；semantics 2 用 selected 合流，不受此限；
 - 每种类型的必填参数必须存在且非空；`${}` 模板值在建图期放行、运行期判定；
 - 节点声明了 `permissions` 而工作流没有顶层 `permissions` 块 → 拒绝
@@ -102,17 +103,16 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 新定义一律写 `"semantics": 2`；只有需要复现旧行为时才显式写 `1`。定义里**省略** `semantics` 时，服务端在校验前注入 `2`（离线校验器同样注入，见「本地校验」）。
 
-## 节点类型（13 种内置 + 自定义节点类型）
+## 节点类型（11 种内置 + 自定义节点类型）
 
-内置类型只有 13 种（`NODE_TYPE_TABLE` 是唯一权威）：
+内置类型只有 11 种（`NODE_TYPE_TABLE` 是唯一权威）。`delay`（等待）与 `parallel`（并行）已删除：前者没有实际用途（要等人工用 `human_task` / `input`），后者是多余的分叉点——任何节点的多条出边本身就并行触发；存量定义里出现这两个类型名会按「类型未知」拒绝。
 
 | type | 必填 params | 可选 params | 输出形状 | 外部副作用 |
 | --- | --- | --- | --- | --- |
 | `start` | — | — | — | 否 |
 | `end` | — | — | 计入 run output | 否 |
 | `script` | `code` | `timeout_ms`（默认 2000） | `code` 的返回值 | 否 |
-| `condition` | `expr` | `timeout_ms`（默认 2000） | `{branch: bool}` | 否 |
-| `delay` | `ms`（整数或 `${}`） | — | — | 否 |
+| `condition` | `cases`（或旧版 `expr`） | `timeout_ms`（默认 2000） | 命中分支表达式的值（走 `else` 时为 null） | 否 |
 | `http_call` | `url` | `method`、`headers`、`body`、`proxy`、`timeout_ms`、`effect_policy`、`retry` | `{status, headers, body}` | **是** |
 | `human_task` | — | `prompt` | `run.signal` 交付的 payload | 否（等信号） |
 | `input` | `fields` | — | 逐字段解析结果 | 否（等信号） |
@@ -120,7 +120,6 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 | `harness` | `prompt`（`mode=command` 另需 `command`；`mode=agent` 另需 `api_key`） | `mode`、`command`、`args`、`workdir`、`timeout_ms`、`api_key` | `{exit_code, stdout, stderr, result?}` | **是** |
 | `email` | `api_key`、`from`、`to`、`subject`、`body` | `endpoint` | — | **是** |
 | `llm` | `url`、`body` | `headers`、`credential`、`response_schema`、`timeout_ms` | `{status, headers, body}` | **是** |
-| `parallel` | — | — | 汇合后的前驱值（原样交给全部出边） | 否 |
 
 所有非 `start` 节点都可加`join`。`http_call` / `harness` / `email` / `llm` 可加 `effect_policy`。
 
@@ -150,11 +149,17 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 }
 ```
 
-**`condition`** — `expr` 是一个**表达式**，不是函数体（引擎会包成 `return (expr);`）。按真值判定：非空字符串、非零数字为真。
+**`condition`** — 多分支。`cases` 按顺序逐条求值（短路：命中后不再碰后面的表达式），首个为真的分支被选中；全部不命中走兜底端口 `else`。每条 `{id, label, expr}`：`id` 就是出端口名（出边 `port` 填它），`label` 只是画布显示名，`expr` 是**表达式**而非函数体。按真值判定：非空字符串、非零数字为真。节点输出是命中分支表达式的值（走 `else` 时为 `null`），下游用 `nodes.<id>` 取。
 
 ```jsonc
-{ "id": "big", "type": "condition", "params": {"expr": "nodes.risk.body.score > 800"} }
+{ "id": "route", "type": "condition", "params": {"cases": [
+    {"id": "big",  "label": "大额", "expr": "nodes.risk.body.score > 800"},
+    {"id": "mid",  "label": "中等", "expr": "nodes.risk.body.score > 100"}
+]}}
+// 出边：{"from": "route", "to": "approve", "port": "big"} / "mid" / "else"
 ```
+
+旧版单条件写法 `{ "expr": "..." }` 仍可执行：等价于 `true`（为真）/ `false`（否则）两个端口，输出是表达式原值。`cases` 与 `expr` 不能同时出现。
 
 **`http_call`** — `method` 取`GET`/`POST`/`PUT`/`PATCH`/`DELETE`（大小写不敏感，默认 GET）。响应体能解析为 JSON 时 `body` 是解析结果，否则是字符串。
 
@@ -179,11 +184,9 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 它与 `http_call` / `email` 共用同一条授权与结果记录路径（同样的 `effect_policy`、同样的响应录制与输出派生），只是请求字节由 llm 节点包进程发出——所以**llm 自定义节点包必须已部署并被授予**。
 
-**`parallel`** — 分叉控制节点：**无必填参数、无副作用、可安全重放**。它把**汇合后的前驱值原样**交给全部出边：自己不做任何计算，也不等待下游；下游节点仍按各自的 `join` 规则合流。前驱只有一个时输出就是该前驱的值；多个时是 `{前驱 id: 值}` 映射。
-
 ## 数据引用与模板展开
 
-除 `script.code` 与 `condition.expr`（`x-opaque`）之外，所有 params 在执行前统一做模板展开。
+除 `script.code` 与 `condition.cases`（及其旧版 `expr`，`x-opaque`）之外，所有 params 在执行前统一做模板展开。
 
 **整值 vs 插值**：
 
@@ -259,7 +262,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 （添加 permissions 并显式授予能力）后才能启动新 run          ← code -32020
 ```
 
-纯计算定义（只有 `script` / `condition` / `delay` 等）不需要权限块，照常跑。迁移 = 给定义补 `permissions` 块、导入新版本并发布。**权限块的变更需要 admin 主体**：主令牌（`FLOW_JOURNAL_TOKEN`）即 admin，API key 需要 `admin` scope。
+纯计算定义（只有 `script` / `condition` 等）不需要权限块，照常跑。迁移 = 给定义补 `permissions` 块、导入新版本并发布。**权限块的变更需要 admin 主体**：主令牌（`FLOW_JOURNAL_TOKEN`）即 admin，API key 需要 `admin` scope。
 
 能力对不上时同样 fail-closed（不会静默放行）：
 
@@ -348,7 +351,9 @@ permission denied: workflow 能力上限未满足
         "id": "big",
         "type": "condition",
         "name": "是否超阈值",
-        "params": {"expr": "nodes.risk.body.score > 800"}
+        "params": {"cases": [
+          {"id": "over", "label": "超阈值", "expr": "nodes.risk.body.score > 800"}
+        ]}
       },
       {
         "id": "approve",
@@ -384,8 +389,8 @@ permission denied: workflow 能力上限未满足
     "edges": [
       {"from": "start", "to": "risk"},
       {"from": "risk", "to": "big"},
-      {"from": "big", "to": "approve", "port": "true"},
-      {"from": "big", "to": "reserve", "port": "false"},
+      {"from": "big", "to": "approve", "port": "over"},
+      {"from": "big", "to": "reserve", "port": "else"},
       {"from": "approve", "to": "reserve"},
       {"from": "reserve", "to": "notify"},
       {"from": "notify", "to": "end"}
@@ -394,7 +399,7 @@ permission denied: workflow 能力上限未满足
 }
 ```
 
-注意 `approve` 与 `reserve` 都汇入 `reserve`（id重复出现在不同边上是允许的）：走人工审批时 `big` 的 false 分支让 `approve` 变inactive，不会阻断 `reserve`。
+注意 `approve` 与 `reserve` 都汇入 `reserve`（同一节点作为多条边的终点是允许的）：分数没超阈值时走 `else` 直接扣库存，`approve` 变 inactive，不会阻断 `reserve`。
 
 邮件收件人写的是**字面量**：权限字段不接受模板，运行时才知道的收件人无法静态授权（要么写死，要么把 `approval` 设为 `ask` 并接受每次询问）。
 
@@ -423,28 +428,7 @@ permission denied: workflow 能力上限未满足
 
 需要"任一分支完成即启动"或"必须等全部成功"时，在目标节点加 `params.join`。
 
-### 用 `parallel` 显式分叉
-
-普通节点的多条出边本身就会并行触发；想要一个语义明确的分叉点，用 `parallel` 节点：
-
-```jsonc
-{
-  "nodes": [
-    {"id": "start", "type": "start"},
-    {"id": "fan", "type": "parallel"},
-    {"id": "a", "type": "script", "params": {"code": "return 1;"}},
-    {"id": "b", "type": "script", "params": {"code": "return 2;"}},
-    {"id": "end", "type": "end", "params": {"join": "all"}}
-  ],
-  "edges": [
-    {"from": "start", "to": "fan"},
-    {"from": "fan", "to": "a"},
-    {"from": "fan", "to": "b"},
-    {"from": "a", "to": "end"},
-    {"from": "b", "to": "end"}
-  ]
-}
-```
+没有单独的「并行」节点：普通节点的多条出边本身就会并行触发（上面 `start` 直接扇出两条 `http_call` 就是并行分支），合流规则写在**下游**节点的 `params.join` 上。
 
 `fan` 的输出 = 它的前驱合流值（这里就是 run 输入），`a` 与 `b` 各自拿到它并同时跑；`end` 按 `join: "all"` 等两条分支都成功。
 
@@ -570,7 +554,9 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `-32602` invalid params | 定义非法（含全部建图校验失败）、写方法缺 `request_id`、schema 用了不支持的关键字 |
 | `必须且只能有一个 start 节点` | 有 0 个或 ≥2 个 start |
 | `节点 X 没有入边，永远无法触发` | 中间节点没连入边 |
-| `condition 节点 X 的多个端口不能指向同一节点` | semantics 1 下true/false 指向同一节点，会造成静默跳过 |
+| `condition 节点 X 的多个端口不能指向同一节点` | semantics 1 下两个分支端口指向同一节点，会造成静默跳过 |
+| `节点 X（condition）...` | 分支表不合法：`cases` 为空 / `id` 重复或用了保留名 `in` / `else` / 分支缺 `expr` / `cases` 与旧版 `expr` 同时出现 |
+| `condition 节点 X 的出边端口必须是 a/b/else，当前为 ...` | 出边 `port` 不是该节点自己的分支 id 或 `else`（分支改名/删除后出边要跟着改） |
 | `missing secret NAME` | 引用的密钥未配置（`FLOW_SECRET_NAME` 或设置页未添加） |
 | `no published version` | 导入用了 `--no-publish`，或该工作流从未发布 |
 | `permission denied: workflow 能力上限未满足` | 权限块里的能力与节点实际要做的动作对不上（如 URL 前缀、模型名、收件人） |
@@ -580,15 +566,15 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 
 1. 有且仅有一个 `start`，至少一个 `end`，图是 DAG 且全部从 start 可达；
 2. 节点 id 唯一、非简短语义、不使用 `run-input` / `prepared-params`；
-3. `condition` 出边带 `port`，且两个端口指向**不同**节点（semantics 1 的硬性要求）；
-4. 每类节点的必填参数齐全（`script.code`、`condition.expr`、`delay.ms`、`http_call.url`、`input.fields`、`sub_workflow.workflow_id`、`harness.prompt`（`mode=command` 另需 `command`，`mode=agent` 另需 `api_key`）、`email` 五项、`llm.url`+`body`）；
-5. `script.code` 用 `return` 返回值，`condition.expr` **不写** `return`；
+3. `condition` 出边带 `port`（分支 id 或 `else`），且多个端口指向**不同**节点（semantics 1 的硬性要求）；
+4. 每类节点的必填参数齐全（`script.code`、`condition.cases`（每条 `id` + `expr`）、`http_call.url`、`input.fields`、`sub_workflow.workflow_id`、`harness.prompt`（`mode=command` 另需 `command`，`mode=agent` 另需 `api_key`）、`email` 五项、`llm.url`+`body`）；
+5. `script.code` 用 `return` 返回值，`condition` 的分支表达式**不写** `return`；
 6. **有副作用节点就必须写顶层 `permissions`**：逐条列出该工作流允许的 `net` / `llm_call` / `secret` / `send_email` / `exec` / `shell` / 文件动作，字段写成字面量（不吃模板），`approval` 按需选 `auto` / `ask`；
 7. 外部副作用节点明确 `effect_policy`（不确定重复调用是否安全就留 `manual`）；
 8. 密钥只写名称；
 9. 有 `input_schema` 就让必填字段真正必填，并用 `input` 节点承接运行期补充输入；
 10. 用 `flow-cli workflow import --no-publish` 先试跑一次 `run start`，确认无误再发布；
-11. 要显式分叉用 `parallel` 节点（无参数、无副作用）；分叉后的合流在**下游**节点上写 `params.join`；
+11. 并行分支不需要专门的节点：一个节点连多条出边即并行触发，合流规则写在**下游**节点的 `params.join`；
 12. 用自定义节点（`playwright` 等）时：自定义节点包已部署 + 管理员已授予 + workflow 权限块镜像了自定义节点包里能在 workflow 层表达的必需能力，三者缺一不可。
 
 ## 相关文件

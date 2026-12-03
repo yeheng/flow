@@ -231,9 +231,8 @@ async fn tls_agent_end_to_end_business() {
         json!({"nodes":[
             {"id":"s","type":"start"},
             {"id":"n","type":"script","params":{"code":"console.log('remote'); return {n: input.n * 2};"}},
-            {"id":"d","type":"delay","params":{"ms": 10}},
             {"id":"e","type":"end"}],
-            "edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]}),
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),
     )
     .await;
     let created = backend
@@ -259,7 +258,7 @@ async fn tls_agent_end_to_end_business() {
         )
         .unwrap(),
     };
-    assert_eq!(output["slept_ms"], 10);
+    assert_eq!(output, json!({"n": 42}));
     // script 输出经中继进入权威日志。
     match done.nodes["n"].output.clone().unwrap() {
         StoredValue::Inline(value) => assert_eq!(value["n"], 42),

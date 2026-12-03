@@ -109,6 +109,24 @@ pub struct AgentView {
     pub report: Option<AgentReport>,
     pub last_seen_ms: Option<i64>,
     pub online: bool,
+    /// 已配置的工作流执行策略（按 workflow_id 升序），供管理面回显
+    #[serde(default)]
+    pub execution_policies: Vec<ExecutionPolicyView>,
+    /// 已配置的离线许可（按 workflow_id 升序），供管理面回显
+    #[serde(default)]
+    pub offline_policies: Vec<OfflinePolicyView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionPolicyView {
+    pub workflow_id: String,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflinePolicyView {
+    pub workflow_id: String,
+    pub seconds: u32,
 }
 
 #[derive(Serialize)]

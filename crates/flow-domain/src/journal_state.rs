@@ -29,6 +29,27 @@ fn invalid(s: impl Into<String>) -> flow_facts::Error {
     flow_facts::Error::Invalid(s.into())
 }
 
+/// `branch` 的兼容读取：多分支 condition 落的是选中的端口名（字符串）；
+/// 旧日志 / 旧快照里是 true/false 布尔，等价于端口 `"true"` / `"false"`。
+/// 其余形态（缺失、null、别的类型）一律视为「无分支」，不猜。
+fn branch_from_json(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::Bool(true)) => Some("true".into()),
+        Some(Value::Bool(false)) => Some("false".into()),
+        Some(Value::String(port)) => Some(port.clone()),
+        _ => None,
+    }
+}
+
+/// [`Node::branch`] 的 serde 入口：快照反序列化走这里，兼容布尔旧形态。
+fn deserialize_branch<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(branch_from_json(value.as_ref()))
+}
+
 // Accept numeric snapshot counters from earlier development logs, emit lossless strings.
 // 早期开发日志里的计数器是 JSON 数字，而磁盘契约要求十进制字符串（u64 会超出
 // f64 的精确整数区间）。这里只放宽读取侧，写出侧一律用字符串，
@@ -81,6 +102,8 @@ impl std::fmt::Display for NodeStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
+    /// 旧 delay 节点的定时等待。节点已删除，不再产生新事实；保留变体是为了
+    /// 旧日志里的等待仍能读回并被协调循环照常唤醒。
     Delay,
     Signal,
     Child,
@@ -381,7 +404,10 @@ pub struct Node {
     pub dispatch_id: String,
     pub status: NodeStatus,
     pub output: Option<StoredValue>,
-    pub branch: Option<bool>,
+    /// condition 选中的出端口名；无分支节点为 None。旧日志落的是 true/false
+    /// 布尔（单条件写法的两个端口名），解码时归一成同名字符串。
+    #[serde(default, deserialize_with = "deserialize_branch")]
+    pub branch: Option<String>,
     pub prepared: Option<Prepared>,
     pub wait: Option<Wait>,
     pub operation: Option<Operation>,
@@ -405,7 +431,7 @@ impl crate::progression::WorkflowNodeState for Node {
         crate::progression::NodeView {
             status: self.status,
             output: self.output.as_ref(),
-            branch: self.branch,
+            branch: self.branch.as_deref(),
             error: self.error.as_deref(),
             skip_reason: self.skip_reason.as_deref(),
         }
@@ -533,7 +559,7 @@ impl Node {
             dispatch_id: self.dispatch_id.clone(),
             status: self.status,
             output: self.output.clone(),
-            branch: self.branch,
+            branch: self.branch.clone(),
             prepared: self.prepared.clone(),
             wait: self.wait.clone(),
             operation: self.operation.clone(),
@@ -571,6 +597,7 @@ pub use crate::Prepared;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "WaitWire", into = "WaitWire")]
 pub enum Wait {
+    /// 旧 delay 节点的等待（见 [`WaitKind::Delay`]）：只读兼容，不再产生。
     Delay {
         wake_at: i64,
         output: Option<StoredValue>,
@@ -1994,7 +2021,7 @@ impl State {
                     EventKind::NodeCompleted => {
                         node.apply_outcome(crate::progression::NodeOutcome::Succeeded {
                             output: serde_json::from_value(p["output"].clone())?,
-                            branch: p.get("branch").and_then(Value::as_bool),
+                            branch: branch_from_json(p.get("branch")),
                         });
                     }
                     EventKind::WaitRegistered => {
@@ -2496,6 +2523,32 @@ mod wait_compat_tests {
                 "{bad}"
             );
         }
+    }
+
+    /// 节点 `branch` 的兼容解码：旧快照的 true/false 布尔归一成端口名，
+    /// 多分支的端口名原样读回；null / 缺失视为无分支。
+    #[test]
+    fn node_branch_decodes_legacy_bools_and_port_names() {
+        let node = |branch: Value| {
+            serde_json::from_value::<Node>(json!({
+                "node_execution_id": "n", "attempt": 1, "dispatch_id": "d",
+                "status": "succeeded", "output": null, "branch": branch,
+                "prepared": null, "wait": null, "operation": null, "attempts": {},
+                "error": null
+            }))
+            .unwrap()
+        };
+        assert_eq!(node(json!(true)).branch.as_deref(), Some("true"));
+        assert_eq!(node(json!(false)).branch.as_deref(), Some("false"));
+        assert_eq!(node(json!("big")).branch.as_deref(), Some("big"));
+        assert_eq!(node(Value::Null).branch, None);
+        assert_eq!(branch_from_json(None), None);
+        assert_eq!(branch_from_json(Some(&json!(7))), None);
+        // 再序列化：无分支仍是显式 null（快照形状不变），端口名按字符串落盘
+        let mut bare = node(Value::Null);
+        bare.branch = Some("else".into());
+        let encoded = serde_json::to_value(&bare).unwrap();
+        assert_eq!(encoded["branch"], json!("else"));
     }
 }
 

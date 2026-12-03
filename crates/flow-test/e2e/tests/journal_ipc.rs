@@ -1,5 +1,5 @@
 //! 二期 IPC 集成回归（I08/I10）：真实 flow-executor 子进程走通
-//! 模板/script/condition/HTTP/delay/human/sub_workflow、取消排空、
+//! 模板/script/condition/HTTP/input/human/sub_workflow、取消排空、
 //! 进程回收、重启恢复与一期语义等价。
 
 use flow_backend::journal::JournalBackend;
@@ -104,7 +104,7 @@ async fn script_condition_and_templates_execute_in_subprocess() {
             "nodes": [
                 {"id":"s","type":"start"},
                 {"id":"a","type":"script","params":{"code":"console.log('from child'); return {n: input.n + 1, name: input.name};"}},
-                {"id":"d","type":"delay","params":{"ms": "${input.ms}"}},
+                {"id":"d","type":"input","params":{"fields": "${input.fields}"}},
                 {"id":"c","type":"condition","params":{"expr":"input.n >= 10"}},
                 {"id":"e","type":"end"},
                 {"id":"x","type":"end"}
@@ -122,7 +122,7 @@ async fn script_condition_and_templates_execute_in_subprocess() {
     let run_id = start_run(
         &backend,
         &workflow,
-        json!({"n": 41, "name": "flow", "ms": 40}),
+        json!({"n": 41, "name": "flow", "fields": [{"key": "n"}]}),
     )
     .await;
     let done = until(&backend, &run_id, Run::terminal).await;
@@ -142,12 +142,14 @@ async fn script_condition_and_templates_execute_in_subprocess() {
     let script_output = materialize(&backend, &done, "a").await;
     assert_eq!(script_output["n"], 42);
     assert_eq!(script_output["name"], "flow");
-    assert_eq!(done.nodes["c"].branch, Some(true));
-    // 模板在子进程展开：delay 的 ms 来自 ${input.ms}。
+    assert_eq!(done.nodes["c"].branch.as_deref(), Some("true"));
+    // 模板在子进程展开：input 节点的 fields 来自 ${input.fields}（整值保留数组类型），
+    // 字段 n 在 run 输入里已有，节点直接放行。
     match &done.nodes["d"].prepared.as_ref().unwrap().params {
-        StoredValue::Inline(value) => assert_eq!(value["ms"], 40),
+        StoredValue::Inline(value) => assert_eq!(value["fields"], json!([{"key": "n"}])),
         StoredValue::Ref(_) => panic!("small params must be inline"),
     }
+    assert_eq!(materialize(&backend, &done, "d").await, json!({"n": 41}));
     // end 的直接前驱是 condition：单值直通。
     let output = materialize(&backend, &done, "e").await;
     assert_eq!(output, json!(true));
@@ -238,21 +240,20 @@ async fn http_call_requires_permit_and_persists_outcome_via_ipc() {
 }
 
 #[tokio::test]
-async fn delay_and_signal_waits_release_executor_slots() {
+async fn signal_wait_releases_executor_slots() {
     let root = temp();
     let backend = ipc_backend_explicit(&root).await;
     let workflow = install(
         &backend,
         json!({"nodes":[
             {"id":"s","type":"start"},
-            {"id":"d","type":"delay","params":{"ms": 300}},
             {"id":"h","type":"human_task","params":{"prompt": "decide"}},
             {"id":"e","type":"end"}],
-            "edges":[{"from":"s","to":"d"},{"from":"d","to":"h"},{"from":"h","to":"e"}]}),
+            "edges":[{"from":"s","to":"h"},{"from":"h","to":"e"}]}),
     )
     .await;
     let run_id = start_run(&backend, &workflow, json!({})).await;
-    // delay 等待登记后不占执行进程；human_task 等信号。
+    // human_task 等信号：等待登记后不占执行进程。
     let waiting = until(&backend, &run_id, |r| {
         r.nodes
             .get("h")
@@ -272,8 +273,6 @@ async fn delay_and_signal_waits_release_executor_slots() {
         }
         panic!("run terminal early: {:?}\n{}", waiting.error, report);
     }
-    assert_eq!(waiting.nodes["d"].status, NodeStatus::Succeeded);
-    assert!(waiting.nodes["d"].wait.is_none());
     backend
         .run_signal(&run_id, "h", json!({"decision": true}), Some("signal"))
         .await
@@ -617,9 +616,8 @@ async fn journal_events_equivalent_between_in_process_and_ipc() {
     let definition = json!({"nodes":[
         {"id":"s","type":"start"},
         {"id":"n","type":"script","params":{"code":"return {n: input.n + 1};"}},
-        {"id":"d","type":"delay","params":{"ms": 50}},
         {"id":"e","type":"end"}],
-        "edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]});
+        "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]});
     let root_a = temp();
     let backend_a = JournalBackend::open(&root_a, JournalOptions::default())
         .await
@@ -640,7 +638,7 @@ async fn journal_events_equivalent_between_in_process_and_ipc() {
     backend_b.close().await.unwrap();
 
     // 状态等价：每节点状态/输出/attempt/audit_seq/等待结构一致。
-    for node_id in ["s", "n", "d", "e"] {
+    for node_id in ["s", "n", "e"] {
         let a = &done_a.nodes[node_id];
         let b = &done_b.nodes[node_id];
         assert_eq!(a.status, b.status, "{node_id} status");
@@ -698,7 +696,7 @@ fn tagged_executor_pids(tag: &str) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// I10 性能矩阵：IPC 模式混合业务负载（script/delay/http/cancel 各 1/4），
+/// I10 性能矩阵：IPC 模式混合业务负载（script/input/http/cancel 各 1/4），
 /// 采集：吞吐、per-run 完成延迟分位、主进程 RSS、执行器进程数与峰值 RSS。
 /// 运行：scripts/release.sh cargo test --release -p flow-backend --test journal_ipc -- --ignored --nocapture ipc_mixed
 #[tokio::test]
@@ -756,18 +754,17 @@ async fn ipc_mixed_business_matrix() {
         json!({"nodes":[
             {"id":"s","type":"start"},
             {"id":"n","type":"script","params":{"code":"return {n: input.n + 1};"}},
-            {"id":"d","type":"delay","params":{"ms": 10}},
             {"id":"e","type":"end"}],
-            "edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]}),
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),
     )
     .await;
-    let delay_flow = install(
+    let input_flow = install(
         &backend,
         json!({"nodes":[
             {"id":"s","type":"start"},
-            {"id":"d","type":"delay","params":{"ms": 50}},
+            {"id":"n","type":"input","params":{"fields":[]}},
             {"id":"e","type":"end"}],
-            "edges":[{"from":"s","to":"d"},{"from":"d","to":"e"}]}),
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),
     )
     .await;
     let http_flow = install(
@@ -797,7 +794,7 @@ async fn ipc_mixed_business_matrix() {
     for i in 0..runs {
         let (flow, input, cancel) = match i % 4 {
             0 => (script_flow.clone(), json!({"n": i}), false),
-            1 => (delay_flow.clone(), json!({}), false),
+            1 => (input_flow.clone(), json!({}), false),
             2 => (http_flow.clone(), json!({}), false),
             _ => (cancel_flow.clone(), json!({}), true),
         };

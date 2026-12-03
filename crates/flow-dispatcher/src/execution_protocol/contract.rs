@@ -19,10 +19,12 @@
 //! 而这类故障在窗口/ACK 语义里表现为静默死锁。
 
 /// Explicit execution compatibility version shared by master and Worker.
-pub const RUNTIME_VERSION: &str = "flow-execution-v1";
+/// v2：condition 的选中结果是端口名（多分支），不再是布尔；旧执行器会把
+/// 多分支 condition 当成单条件求值，所以在途 run 不能跨版本恢复。
+pub const RUNTIME_VERSION: &str = "flow-execution-v2";
 
 /// SHA-256 of the semantic version, persisted in execution snapshots.
-pub const RUNTIME_ID: &str = "94fd0243ca0a1d1a3f73d902dcbb24d64d7b38e817e1e39d193ac6b1b6754888";
+pub const RUNTIME_ID: &str = "03df9e8118d6b8b951e10a8b01ca3e1b25bf32b5567a508d35e2fcf3f4545842";
 
 /// IPC/上联协议版本。单流帧 `u32 body_len | postcard(Message)`：旧版 JSON
 /// 信封、三种帧 kind、十进制字符串与 Channel 概念均已删除。版本门集中在
@@ -41,7 +43,9 @@ pub const RUNTIME_ID: &str = "94fd0243ca0a1d1a3f73d902dcbb24d64d7b38e817e1e39d19
 /// Standalone task frames are an additive capability (`job:<handler>`). Only
 /// negotiated standalone sessions send them; v8 workflow sessions keep their
 /// original frame set and postcard indices.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// v9：Result.success 的 branch 从布尔改为端口名字符串（condition 多分支），
+/// 等待请求去掉 Delay 类别与其 wake_at 字段（delay 节点已删除）。
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Local workflow sessions with this capability can start a handler with an
 /// empty `Job.input`, referring to the frozen inputs of the same dispatch.

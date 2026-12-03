@@ -2,7 +2,9 @@
 pub mod model;
 pub mod schema;
 pub use model::{
-    Definition, Edge, ExecutionSlot, Node, NodeType, Position, RetryPolicy, HTTP_METHODS,
+    condition_cases, condition_default_port, condition_ports, ConditionCase, Definition, Edge,
+    ExecutionSlot, Node, NodeType, Position, RetryPolicy, CONDITION_ELSE_PORT,
+    CONDITION_LEGACY_FALSE_PORT, CONDITION_LEGACY_TRUE_PORT, HTTP_METHODS,
 };
 
 pub mod journal_state;

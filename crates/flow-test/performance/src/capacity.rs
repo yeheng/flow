@@ -573,9 +573,12 @@ async fn soak(root: &Path, seconds: u64, executor: PathBuf, include_agents: bool
             json!({"code":"for (let i=0;i<2000;i++) console.info('sample-'+i); return {ok:true};"}),
         ),
         ("http_call", json!({"url":format!("http://{addr}/")})),
-        ("delay", json!({"ms":80})),
+        (
+            "script",
+            json!({"code":"let s=0; for (let i=0;i<200000;i++) s+=i; return {s};"}),
+        ),
         ("human_task", json!({})),
-        ("delay", json!({"ms":1000})),
+        ("input", json!({"fields":[]})),
     ] {
         let r = b.workflow_create("soak", None).await?;
         let id = r.result["workflow_id"]

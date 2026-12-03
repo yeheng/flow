@@ -55,7 +55,7 @@ pub fn condition_def(expr: &str, true_code: &str, false_code: &str) -> Value {
     })
 }
 
-/// start → condition；false 分支是 delay → human_task → end_f 的多层下游，
+/// start → condition；false 分支是 script → human_task → end_f 的多层下游，
 /// true 分支直接 end。用于钉住「跳过必须推进到不动点」。
 pub fn skip_chain_def(expr: &str) -> Value {
     json!({
@@ -64,7 +64,7 @@ pub fn skip_chain_def(expr: &str) -> Value {
             {"id": "start", "type": "start", "name": "开始"},
             {"id": "cond", "type": "condition", "name": "条件", "params": {"expr": expr}},
             {"id": "end_t", "type": "end", "name": "真结束"},
-            {"id": "d", "type": "delay", "name": "等待", "params": {"ms": 30}},
+            {"id": "d", "type": "script", "name": "中间步", "params": {"code": "return 'd';"}},
             {"id": "h", "type": "human_task", "name": "人工"},
             {"id": "end_f", "type": "end", "name": "假结束"}
         ],
@@ -100,18 +100,31 @@ pub fn join_skip_def(expr: &str) -> Value {
     })
 }
 
-/// start → delay → end。
-pub fn delay_def(ms: u64) -> Value {
+/// start → 多分支 condition → 三条分支各接一个 script → end。
+/// 分支按顺序短路：`input.n > 100` 走 big，`input.n > 10` 走 mid，都不命中走 else。
+/// 出口端口名就是分支 id；输出是命中分支表达式的值（else 为 null）。
+pub fn multi_branch_def() -> Value {
     json!({
-        "semantics": 1,
+        "semantics": 2,
         "nodes": [
             {"id": "start", "type": "start", "name": "开始"},
-            {"id": "d", "type": "delay", "name": "等待", "params": {"ms": ms}},
+            {"id": "pick", "type": "condition", "name": "分流", "params": {"cases": [
+                {"id": "big", "label": "大额", "expr": "input.n > 100"},
+                {"id": "mid", "label": "中等", "expr": "input.n > 10"}
+            ]}},
+            {"id": "big_out", "type": "script", "name": "大额", "params": {"code": "return {path: 'big', value: nodes.pick};"}},
+            {"id": "mid_out", "type": "script", "name": "中等", "params": {"code": "return {path: 'mid', value: nodes.pick};"}},
+            {"id": "else_out", "type": "script", "name": "其余", "params": {"code": "return {path: 'else', value: nodes.pick};"}},
             {"id": "end", "type": "end", "name": "结束"}
         ],
         "edges": [
-            {"from": "start", "to": "d"},
-            {"from": "d", "to": "end"}
+            {"from": "start", "to": "pick"},
+            {"from": "pick", "to": "big_out", "port": "big"},
+            {"from": "pick", "to": "mid_out", "port": "mid"},
+            {"from": "pick", "to": "else_out", "port": "else"},
+            {"from": "big_out", "to": "end"},
+            {"from": "mid_out", "to": "end"},
+            {"from": "else_out", "to": "end"}
         ]
     })
 }

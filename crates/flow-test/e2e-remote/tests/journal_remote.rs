@@ -166,13 +166,11 @@ const WORKFLOW: &str = r#"{
     "nodes": [
         {"id":"s","type":"start"},
         {"id":"n","type":"script","params":{"code":"return {n: input.n + 1};"}},
-        {"id":"d","type":"delay","params":{"ms": 20}},
         {"id":"e","type":"end"}
     ],
     "edges": [
         {"from":"s","to":"n"},
-        {"from":"n","to":"d"},
-        {"from":"d","to":"e"}
+        {"from":"n","to":"e"}
     ]
 }"#;
 
@@ -241,7 +239,7 @@ async fn relay_path_produces_identical_authoritative_facts() {
     }
 
     // 同一组事实：逐节点状态/输出/attempt/audit_seq/prepared 一致。
-    for node_id in ["s", "n", "d", "e"] {
+    for node_id in ["s", "n", "e"] {
         let a = &done_direct.nodes[node_id];
         let b = &done_relay.nodes[node_id];
         assert_eq!(a.status, b.status, "{node_id}");
@@ -258,11 +256,11 @@ async fn relay_path_produces_identical_authoritative_facts() {
             "{node_id}"
         );
     }
-    // End 的直接前驱是 delay：单值直通（两种路径输出一致）。
+    // End 的直接前驱是 script：单值直通（两种路径输出一致）。
     let out_direct = materialize(&direct, &done_direct, "e").await;
     let out_relay = materialize(&relay_backend, &done_relay, "e").await;
     assert_eq!(out_direct, out_relay);
-    assert_eq!(out_relay["slept_ms"], 20);
+    assert_eq!(out_relay, json!({"n": 42}));
     relay_backend.close().await.unwrap();
     std::fs::remove_dir_all(root_direct).unwrap();
     std::fs::remove_dir_all(root_relay).unwrap();

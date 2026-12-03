@@ -7,7 +7,7 @@ use flow_domain::{
     journal_state::RunStatus,
     progression::{node_gate, run_settlement, NodeGate, NodeOutcome, RunSettlement},
     schema,
-    script::{truthy, ScriptTask},
+    script::{condition_outcome, ScriptTask},
     Definition, Node, NodeType,
 };
 use flow_facts::{codec::bounded_json, Error, Result, StoredValue, INLINE_BYTES};
@@ -45,7 +45,7 @@ pub struct RunReport {
     pub nodes: BTreeMap<String, NodeOutcome>,
 }
 
-/// Run an inline JSON workflow with Start, Parallel, Script, Condition and End nodes.
+/// Run an inline JSON workflow with Start, Script, Condition and End nodes.
 pub async fn run(
     definition: &Definition,
     input: Value,
@@ -81,12 +81,6 @@ pub async fn run(
                     match kind {
                         NodeType::Start => {
                             memory.complete_node(node, Ok(memory.input.clone()), None)?;
-                        }
-                        NodeType::Parallel => {
-                            let outcome = join(predecessors)
-                                .and_then(StoredValue::inline)
-                                .map_err(|error| error.to_string());
-                            memory.complete_node(node, outcome, None)?;
                         }
                         NodeType::End => {
                             let outcome = join(predecessors)
@@ -149,7 +143,7 @@ fn validate(definition: &Definition, input: &Value) -> Result<()> {
     }
     for node in &definition.nodes {
         match node.kind() {
-            Some(NodeType::Start | NodeType::End | NodeType::Parallel) => {}
+            Some(NodeType::Start | NodeType::End) => {}
             Some(NodeType::Script | NodeType::Condition) => {
                 if node.retry().max_attempts > 1 {
                     return Err(Error::Invalid(format!(
@@ -256,7 +250,13 @@ impl MemoryRun {
     ) -> Result<()> {
         match outcome {
             Ok(value) => {
-                let branch = (kind == NodeType::Condition).then(|| truthy(&value));
+                // condition 的输出是命中分支的值，端口名由同一份规则换算。
+                let (value, branch) = if kind == NodeType::Condition {
+                    condition_outcome(&node.params, value)
+                        .map_err(|error| Error::Invalid(format!("node {}: {error}", node.id)))?
+                } else {
+                    (value, None)
+                };
                 let output = StoredValue::inline(value).map_err(|error| error.to_string());
                 self.complete_node(node, output, branch)
             }
@@ -268,7 +268,7 @@ impl MemoryRun {
         &mut self,
         node: &Node,
         output: std::result::Result<StoredValue, String>,
-        branch: Option<bool>,
+        branch: Option<String>,
     ) -> Result<()> {
         let outcome = match output {
             Ok(output) => NodeOutcome::Succeeded { output, branch },
@@ -328,6 +328,15 @@ mod tests {
                 "return 42;" => json!(42),
                 "return 1;" => json!(1),
                 "return 2;" => json!(2),
+                // 多分支 condition 的生成脚本（真实求值见 flow-builtin-nodes）：
+                // 这里只模拟「input.n > 10 命中第二条，否则全不命中」。
+                code if code.starts_with("var __f = [") => {
+                    if task.input["n"].as_i64().is_some_and(|n| n > 10) {
+                        json!({"__flow_condition": 1, "value": true})
+                    } else {
+                        json!({"__flow_condition": -1, "value": null})
+                    }
+                }
                 _ => panic!("the inactive branch must not reach the executor"),
             };
             accept(Ok(result)).unwrap();
@@ -373,21 +382,20 @@ mod tests {
         assert!(matches!(report.nodes["no"], NodeOutcome::Skipped { .. }));
     }
 
+    /// 扇出不需要显式分叉节点：任何节点的多条出边都会并行触发下游。
     #[tokio::test]
-    async fn parallel_forks_both_branches_and_joins_their_outputs() {
+    async fn multiple_outgoing_edges_fork_and_join_at_the_end() {
         let definition = serde_json::from_value(json!({
             "semantics": 2,
             "nodes": [
                 {"id":"start", "type":"start"},
-                {"id":"fork", "type":"parallel"},
                 {"id":"a", "type":"script", "params":{"code":"return 1;"}},
                 {"id":"b", "type":"script", "params":{"code":"return 2;"}},
                 {"id":"end", "type":"end", "params":{"join":"all"}}
             ],
             "edges": [
-                {"from":"start", "to":"fork"},
-                {"from":"fork", "to":"a"},
-                {"from":"fork", "to":"b"},
+                {"from":"start", "to":"a"},
+                {"from":"start", "to":"b"},
                 {"from":"a", "to":"end"},
                 {"from":"b", "to":"end"}
             ]
@@ -408,6 +416,71 @@ mod tests {
             report.output,
             Some(StoredValue::Inline(json!({"a": 1, "b": 2})))
         );
+    }
+
+    /// 多分支 condition：命中第二条时只有它的下游执行，选中端口是分支 id；
+    /// 全不命中走 else。
+    #[tokio::test]
+    async fn multi_branch_condition_routes_to_the_matching_port() {
+        async fn run_with(n: i64) -> Result<RunReport> {
+            let definition: Definition = serde_json::from_value(json!({
+                "semantics": 2,
+                "nodes": [
+                    {"id":"start", "type":"start"},
+                    {"id":"pick", "type":"condition", "params":{"cases":[
+                        {"id":"big", "expr":"input.n > 100"},
+                        {"id":"mid", "expr":"input.n > 10"}
+                    ]}},
+                    {"id":"big_out", "type":"script", "params":{"code":"return 42;"}},
+                    {"id":"mid_out", "type":"script", "params":{"code":"return 1;"}},
+                    {"id":"else_out", "type":"script", "params":{"code":"return 2;"}},
+                    {"id":"end", "type":"end"}
+                ],
+                "edges": [
+                    {"from":"start", "to":"pick"},
+                    {"from":"pick", "to":"big_out", "port":"big"},
+                    {"from":"pick", "to":"mid_out", "port":"mid"},
+                    {"from":"pick", "to":"else_out", "port":"else"},
+                    {"from":"big_out", "to":"end"},
+                    {"from":"mid_out", "to":"end"},
+                    {"from":"else_out", "to":"end"}
+                ]
+            }))
+            .unwrap();
+            run(
+                &definition,
+                json!({"n": n}),
+                &Executor {
+                    cancel_in_flight: false,
+                },
+                &CancellationToken::new(),
+            )
+            .await
+        }
+        let report = run_with(50).await.unwrap();
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert!(
+            matches!(report.nodes["pick"], NodeOutcome::Succeeded { branch: Some(ref b), .. } if b == "mid")
+        );
+        assert!(matches!(
+            report.nodes["big_out"],
+            NodeOutcome::Skipped { .. }
+        ));
+        // 单 end 单前驱：输出直通命中分支的脚本结果
+        assert_eq!(report.output, Some(StoredValue::Inline(json!(1))));
+        let report = run_with(1).await.unwrap();
+        assert!(
+            matches!(report.nodes["pick"], NodeOutcome::Succeeded { branch: Some(ref b), .. } if b == "else")
+        );
+        assert!(matches!(
+            report.nodes["big_out"],
+            NodeOutcome::Skipped { .. }
+        ));
+        assert!(matches!(
+            report.nodes["mid_out"],
+            NodeOutcome::Skipped { .. }
+        ));
+        assert_eq!(report.output, Some(StoredValue::Inline(json!(2))));
     }
 
     #[tokio::test]

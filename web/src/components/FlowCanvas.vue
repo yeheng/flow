@@ -20,7 +20,7 @@ import {
   nodeTypeGroups,
   onConnect,
   pasteClipboard,
-  sourcePortsOf,
+  nodeSourcePorts,
   type EditorEdge,
   type EditorNode,
 } from "../state/editor";
@@ -123,11 +123,11 @@ function onCanvasMouseDown(e: MouseEvent): void {
     state.kind = "menu";
     const node = editor.nodes.find((n) => n.id === nodeId);
     // 有出端口的节点进入连线模式；end 这类无出端口节点原地松开只弹菜单
-    if (node && sourcePortsOf(node.data.nodeType).length > 0) {
+    if (node && nodeSourcePorts(node.data).length > 0) {
       state.kind = "link";
       state.source = nodeId;
       const picked = nearestSourceHandle(nodeId, e);
-      state.sourceHandle = picked?.id ?? sourcePortsOf(node.data.nodeType)[0].id;
+      state.sourceHandle = picked?.id ?? nodeSourcePorts(node.data)[0].id;
       state.sourceHandleEl = picked?.el ?? null;
     }
   } else {

@@ -43,7 +43,8 @@ impl NodeStatus {
 pub enum NodeOutcome {
     Succeeded {
         output: StoredValue,
-        branch: Option<bool>,
+        /// 选中的出端口名（condition 的分支 id / 兜底端口）；无分支节点为 None。
+        branch: Option<String>,
     },
     Failed {
         error: String,
@@ -57,7 +58,7 @@ pub enum NodeOutcome {
 pub struct NodeView<'a> {
     pub status: NodeStatus,
     pub output: Option<&'a StoredValue>,
-    pub branch: Option<bool>,
+    pub branch: Option<&'a str>,
     pub error: Option<&'a str>,
     pub skip_reason: Option<&'a str>,
 }
@@ -78,7 +79,7 @@ impl WorkflowNodeState for NodeOutcome {
         match self {
             Self::Succeeded { output, branch } => {
                 view.output = Some(output);
-                view.branch = *branch;
+                view.branch = branch.as_deref();
             }
             Self::Failed { error } => {
                 view.status = NodeStatus::Failed;
@@ -155,11 +156,8 @@ pub fn incoming_gate(
                     failed = true
                 }
                 Some(n) if n.status == NodeStatus::Succeeded => {
-                    if edge
-                        .port
-                        .as_deref()
-                        .is_none_or(|p| n.branch == Some(p == "true"))
-                    {
+                    // 带端口的入边只在前驱选中的正是这个端口时才算激活路径。
+                    if edge.port.as_deref().is_none_or(|p| n.branch == Some(p)) {
                         active += 1;
                         if let Some(output) = n.output {
                             predecessors.insert(edge.from.clone(), output.clone());
@@ -204,7 +202,7 @@ pub fn incoming_gate(
                 let accepted = edge
                     .port
                     .as_deref()
-                    .is_none_or(|port| n.branch == Some(port == "true"));
+                    .is_none_or(|port| n.branch == Some(port));
                 if !accepted {
                     skip = true;
                     ready = false;
@@ -311,7 +309,7 @@ mod gate_tests {
     }
 
     /// (id, status, branch, output)——output 为业务值，此处包装成 inline StoredValue。
-    fn view(nodes: &[(&str, &str, Option<bool>, Option<Value>)]) -> BTreeMap<String, NodeState> {
+    fn view(nodes: &[(&str, &str, Option<&str>, Option<Value>)]) -> BTreeMap<String, NodeState> {
         nodes
             .iter()
             .map(|(id, status, branch, output)| {
@@ -325,7 +323,7 @@ mod gate_tests {
                         attempt: 1,
                         dispatch_id: String::new(),
                         status: serde_json::from_value::<NodeStatus>(json!(status)).unwrap(),
-                        branch: *branch,
+                        branch: branch.map(str::to_owned),
                         output,
                         prepared: None,
                         wait: None,
@@ -434,7 +432,7 @@ mod gate_tests {
                 {"from":"a","to":"y","port":"false"}
             ]),
         );
-        let view = view(&[("a", "succeeded", Some(false), Some(json!(1)))]);
+        let view = view(&[("a", "succeeded", Some("false"), Some(json!(1)))]);
         assert!(matches!(
             incoming_gate(&def, &view, node("x", &def)),
             NodeGate::Skip("branch_not_taken")
@@ -448,6 +446,32 @@ mod gate_tests {
         let NodeGate::Ready(_) = incoming_gate(&plain, &view, node("x", &plain)) else {
             panic!("expected ready");
         };
+    }
+
+    /// 闸门：多分支 condition 按选中的端口名（分支 id / else 兜底）判定哪条边被接受。
+    #[test]
+    fn gate_honors_multi_branch_condition_ports() {
+        let def = definition(
+            2,
+            json!([
+                {"from":"a","to":"x","port":"big"},
+                {"from":"a","to":"y","port":"mid"},
+                {"from":"a","to":"e","port":"else"}
+            ]),
+        );
+        let view = view(&[("a", "succeeded", Some("mid"), Some(json!(7)))]);
+        assert!(matches!(
+            incoming_gate(&def, &view, node("x", &def)),
+            NodeGate::Skip("inactive")
+        ));
+        let NodeGate::Ready(inputs) = incoming_gate(&def, &view, node("y", &def)) else {
+            panic!("expected ready");
+        };
+        assert_eq!(inputs["a"], StoredValue::Inline(json!(7)));
+        assert!(matches!(
+            incoming_gate(&def, &view, node("e", &def)),
+            NodeGate::Skip("inactive")
+        ));
     }
 
     /// 闸门：没有入边的节点（如 start）直接就绪。
@@ -472,7 +496,7 @@ mod gate_tests {
         let def = definition(2, edges);
         let mut nodes = view(&[
             ("s", "succeeded", None, None),
-            ("a", "succeeded", Some(true), None),
+            ("a", "succeeded", Some("true"), None),
             ("b", "succeeded", None, None),
             ("x", "succeeded", None, Some(json!(42))),
         ]);

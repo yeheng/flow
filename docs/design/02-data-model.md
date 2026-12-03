@@ -78,7 +78,7 @@ Run {
 
 Node {
     node_execution_id, attempt, dispatch_id, status: NodeStatus,
-    output, branch, prepared: Option<Prepared>, wait: Option<Wait>,
+    output, branch /* condition 选中的出端口名；无分支为 None */, prepared: Option<Prepared>, wait: Option<Wait>,
     operation: Option<Operation>, attempts: BTreeMap<dispatch_id, Attempt>,
     error, skip_reason,
 }

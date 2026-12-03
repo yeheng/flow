@@ -58,8 +58,9 @@ test("导入工作流 JSON：文件选择 → 名字弹窗 → 列表出现且�
   await expect(row).toBeVisible();
   await expect(row.locator(".published")).toHaveText(/v\d+/);
 
-  // 打开编辑器：3 个节点齐
-  await row.getByRole("link", { name: "打开" }).click();
+  // 打开编辑器：3 个节点齐（行操作菜单里）
+  await row.getByRole("button", { name: "打开行操作" }).click();
+  await page.getByRole("menuitem", { name: "打开" }).click();
   await expect(page.locator(".vue-flow__node")).toHaveCount(3);
 
   // 同名再次导入（定义有变化）：追加版本 v2；完全相同的定义会被服务端
@@ -223,7 +224,8 @@ test("执行过的工作流可以删除：列表隐藏且运行历史可读", as
   await waitTerminal(runId);
   await page.goto("/workflows");
   const row = page.locator("tbody tr", { hasText: name });
-  await row.getByRole("button", { name: "删除" }).click();
+  await row.getByRole("button", { name: "打开行操作" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   await expect(page.locator(".modal-message")).toContainText("已有运行记录会保留");
   await page.locator(".modal").getByRole("button", { name: "确定" }).click();
   await expect(row).toHaveCount(0);
@@ -308,8 +310,9 @@ test("运行表单回填、字符串类型保持和跨工作流输入隔离", as
   await page.getByRole("link", { name: "← 工作流列表" }).click();
   await page
     .locator("tbody tr", { hasText: nameB })
-    .getByRole("link", { name: "打开", exact: true })
+    .getByRole("button", { name: "打开行操作" })
     .click();
+  await page.getByRole("menuitem", { name: "打开" }).click();
   await expect(page).toHaveURL(`/workflows/${b.workflow_id}`);
   await expect(page.locator(".editor-title")).toContainText(nameB);
   await expect(panel.getByLabel("id", { exact: true })).toHaveValue("");
@@ -336,8 +339,9 @@ test("浏览器返回离开编辑器时关闭待输入弹窗，不启动运行",
   await page.goto("/workflows");
   await page
     .locator("tbody tr", { hasText: name })
-    .getByRole("link", { name: "打开", exact: true })
+    .getByRole("button", { name: "打开行操作" })
     .click();
+  await page.getByRole("menuitem", { name: "打开" }).click();
   await expect(page).toHaveURL(`/workflows/${workflow.workflow_id}`);
   await page.getByRole("button", { name: "运行", exact: true }).click();
   await expect(page.locator(".modal-message")).toHaveText("填写工作流运行输入");

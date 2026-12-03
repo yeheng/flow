@@ -814,7 +814,7 @@ impl TaskRunner {
                 output: prepared.input.clone(),
                 branch: None,
             }),
-            NodeType::End | NodeType::Parallel => {
+            NodeType::End => {
                 let output = self.join_end_outputs(prepared, audit).await?;
                 Ok(ResultOutcome::Success {
                     output,
@@ -829,47 +829,11 @@ impl TaskRunner {
                 unreachable!("egress slot owns the recorded HTTP path")
             }
             NodeType::Harness => self.command_node(prepared, audit, &logger).await,
-            NodeType::Delay => {
-                let params = materialize_prepared_params(self, prepared).await?;
-                // ms 允许字符串形态：模板展开后常得到字符串，配置期校验
-                // 只覆盖字面量。
-                let ms = params["ms"]
-                    .as_u64()
-                    .or_else(|| params["ms"].as_str().and_then(|s| s.parse().ok()))
-                    .ok_or_else(|| TaskError::Business("delay ms required".into()))?;
-                // 唤醒时刻用绝对毫秒：跨进程/跨重启后仍可比，时区只影响
-                // 展示（本地时区字符串），不影响语义。
-                let wake = chrono::Utc::now()
-                    .timestamp_millis()
-                    .checked_add(
-                        i64::try_from(ms)
-                            .map_err(|_| TaskError::Business("delay overflow".into()))?,
-                    )
-                    .ok_or_else(|| TaskError::Business("delay overflow".into()))?;
-                let wake_at = chrono::DateTime::from_timestamp_millis(wake)
-                    .map(|at| {
-                        at.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| wake.to_string());
-                logger.info(format!("delay {ms}ms，等待至 {wake_at}"));
-                Ok(ResultOutcome::Wait {
-                    wait: WaitRequest {
-                        kind: WaitKind::Delay,
-                        wake_at: Some(wake),
-                        output: Some(StoredValue::Inline(json!({"slept_ms": ms}))),
-                        workflow_id: None,
-                        input_mapping: None,
-                    },
-                })
-            }
             NodeType::HumanTask => {
                 logger.info("等待人工信号（run.signal）");
                 Ok(ResultOutcome::Wait {
                     wait: WaitRequest {
                         kind: WaitKind::Signal,
-                        wake_at: None,
                         output: None,
                         workflow_id: None,
                         input_mapping: None,
@@ -927,7 +891,6 @@ impl TaskRunner {
                 Ok(ResultOutcome::Wait {
                     wait: WaitRequest {
                         kind: WaitKind::Signal,
-                        wake_at: None,
                         output: None,
                         workflow_id: None,
                         input_mapping: None,
@@ -944,7 +907,6 @@ impl TaskRunner {
                 Ok(ResultOutcome::Wait {
                     wait: WaitRequest {
                         kind: WaitKind::Child,
-                        wake_at: None,
                         output: None,
                         workflow_id: Some(workflow_id),
                         // The mapping is already durable in InputPrepared.params.
@@ -1066,9 +1028,15 @@ impl TaskRunner {
         .await
         .map_err(|e| TaskError::Business(e.to_string()))?
         .map_err(|e| TaskError::Business(e.to_string()))?;
-        // 条件节点的分支由宿主的 truthy 判定（与 JS 真值语义对齐），
-        // 脚本节点不带分支。
-        let branch = (kind == NodeType::Condition).then(|| flow_builtin_nodes::truthy(&result));
+        // 条件节点：旧版单条件由宿主 truthy 判定选 true/false 端口，多分支
+        // 按脚本带回的命中下标取分支 id（全不命中走兜底端口），输出是命中
+        // 分支的值；脚本节点不带分支。
+        let (result, branch) = if kind == NodeType::Condition {
+            flow_builtin_nodes::condition_outcome(&params_value, result)
+                .map_err(TaskError::Invalid)?
+        } else {
+            (result, None)
+        };
         let output = store_value(audit, &self.journal_id, &result, 8 * 1024 * 1024).await?;
         Ok(ResultOutcome::Success { output, branch })
     }
@@ -2009,8 +1977,6 @@ fn narrative_kind(node: &Node) -> Option<&'static str> {
         NodeType::Harness if node.is_harness_agent() => Some("Harness 代理"),
         NodeType::Harness => Some("本地命令"),
         NodeType::Llm => Some("模型调用"),
-        NodeType::Parallel => Some("并行"),
-        NodeType::Delay => Some("延时等待"),
         NodeType::HumanTask => Some("人工任务"),
         NodeType::Input => Some("输入收集"),
         NodeType::SubWorkflow => Some("子工作流"),

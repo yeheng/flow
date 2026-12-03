@@ -342,12 +342,12 @@ async fn until(b: &Arc<JournalBackend>, run_id: &str, predicate: impl Fn(&Run) -
 }
 
 #[tokio::test]
-async fn script_actual_values_and_delay_survive_restart() {
+async fn script_actual_values_and_signal_wait_survive_restart() {
     let root = temp();
     let backend = JournalBackend::open(&root, JournalOptions::default())
         .await
         .unwrap();
-    let workflow=install(&backend,json!({"nodes":[{"id":"s","type":"start"},{"id":"n","type":"script","params":{"code":"console.log('hello'); return {my_auth_token: input.my_auth_token, n: nodes.s.n + 1};"}},{"id":"d","type":"delay","params":{"ms":1000}},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]})).await;
+    let workflow=install(&backend,json!({"nodes":[{"id":"s","type":"start"},{"id":"n","type":"script","params":{"code":"console.log('hello'); return {my_auth_token: input.my_auth_token, n: nodes.s.n + 1};"}},{"id":"d","type":"human_task"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]})).await;
     let created = backend
         .run_start(
             &workflow,
@@ -377,27 +377,28 @@ async fn script_actual_values_and_delay_survive_restart() {
         .unwrap()
         .predecessors
         .contains_key("s"));
-    let wake_at = waiting.nodes["d"].wait.as_ref().unwrap().wake_at();
     backend.close().await.unwrap();
     drop(backend);
     let backend = JournalBackend::open(&root, JournalOptions::default())
         .await
         .unwrap();
+    // 信号等待随快照落盘：重启后节点仍在等，且等的是同一个节点
     assert_eq!(
         backend.state().await.unwrap().runs[run_id].nodes["d"]
             .wait
             .as_ref()
             .unwrap()
-            .wake_at(),
-        wake_at
+            .kind(),
+        flow_domain::journal_state::WaitKind::Signal
     );
     start_ipc(&backend, 16).await;
+    backend
+        .run_signal(run_id, "d", json!({"ok": true}), Some("resume-signal"))
+        .await
+        .unwrap();
     let done = until(&backend, run_id, |r| r.terminal()).await;
     assert_eq!(done.status, RunStatus::Succeeded);
-    assert_eq!(
-        done.output,
-        Some(StoredValue::Inline(json!({"slept_ms":1000})))
-    );
+    assert_eq!(done.output, Some(StoredValue::Inline(json!({"ok": true}))));
     assert_eq!(done.nodes["n"].attempt, 1);
     backend.close().await.unwrap();
     drop(backend);
@@ -484,7 +485,7 @@ async fn http_result_is_complete_and_never_resent_after_wait_restart() {
     let backend = JournalBackend::open(&root, JournalOptions::default())
         .await
         .unwrap();
-    let workflow=install(&backend,json!({"nodes":[{"id":"s","type":"start"},{"id":"h","type":"http_call","params":{"url":format!("http://{addr}")}},{"id":"n","type":"script","params":{"code":"return {token: nodes.h.body.my_auth_token, length: nodes.h.body.data.length};"}},{"id":"d","type":"delay","params":{"ms":1000}},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"h"},{"from":"h","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]})).await;
+    let workflow=install(&backend,json!({"nodes":[{"id":"s","type":"start"},{"id":"h","type":"http_call","params":{"url":format!("http://{addr}")}},{"id":"n","type":"script","params":{"code":"return {token: nodes.h.body.my_auth_token, length: nodes.h.body.data.length};"}},{"id":"d","type":"human_task"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"h"},{"from":"h","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]})).await;
     let created = backend
         .run_start(&workflow, None, json!({}), "manual", None, None)
         .await
@@ -519,6 +520,11 @@ async fn http_result_is_complete_and_never_resent_after_wait_restart() {
         .await
         .unwrap();
     start_ipc(&backend, 16).await;
+    // 重启后只需交付信号：已完成的 http_call 不重放（calls 仍为 1）
+    backend
+        .run_signal(run_id, "d", json!({"done": true}), Some("resume-signal"))
+        .await
+        .unwrap();
     let done = until(&backend, run_id, |r| r.terminal()).await;
     assert_eq!(done.status, RunStatus::Succeeded);
     assert_eq!(calls.load(Ordering::Relaxed), 1);

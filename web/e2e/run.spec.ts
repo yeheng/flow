@@ -134,8 +134,9 @@ test("可观察性：运行中收到的 node_completed 也走展示脱敏", asyn
     definition: {
       nodes: [
         { id: "s", type: "start" },
-        // delay 2s 给页面留出「运行中 attach」的窗口
-        { id: "d", type: "delay", params: { ms: 2000 } },
+        // 人工节点把 run 挂在「运行中」，页面 attach 后再交付信号放行：
+        // 窗口是确定性的，不靠计时
+        { id: "h", type: "human_task", params: { prompt: "继续" } },
         {
           id: "n",
           type: "script",
@@ -146,8 +147,8 @@ test("可观察性：运行中收到的 node_completed 也走展示脱敏", asyn
         { id: "e", type: "end" },
       ],
       edges: [
-        { from: "s", to: "d" },
-        { from: "d", to: "n" },
+        { from: "s", to: "h" },
+        { from: "h", to: "n" },
         { from: "n", to: "e" },
       ],
     },
@@ -162,6 +163,8 @@ test("可观察性：运行中收到的 node_completed 也走展示脱敏", asyn
   // 必须是在页面 attach **之后**实时到达的，而不是回放段里被 seqAction 跳过的）
   await page.goto(`/runs/${runId}`);
   await expect(page.locator(".run-header .badge").first()).toContainText("运行中");
+  // attach 之后再放行：n 的 node_completed 必须是实时到达的
+  await rpc("run.signal", { run_id: runId, node_id: "h", payload: { go: true } });
   // 等后端到终态（头部徽章是 run.get 的一次性快照，不随订阅更新；等它没用）
   expect(await waitTerminal(runId)).toBe("succeeded");
 

@@ -37,12 +37,12 @@ const types: NodeTypeDesc[] = [
     type: "condition",
     label: "条件",
     category: "control",
+    // 类型级 ports 只列恒存在的入与兜底；分支端口按节点 params.cases 推导
     ports: [
       { id: "in", label: "入" },
-      { id: "true", label: "真" },
-      { id: "false", label: "假" },
+      { id: "else", label: "否则" },
     ],
-    params_schema: { type: "object" },
+    params_schema: { type: "object", required: ["cases"] },
   },
 ];
 
@@ -124,9 +124,9 @@ describe("validateDefinition", () => {
     expect(errs.some((e) => e.message.includes("不可达"))).toBe(true);
   });
 
-  it("condition 出边必须带 true/false 端口", () => {
+  it("旧版单条件 condition 出边必须带 true/false 端口", () => {
     const { nodes, edges } = validGraph();
-    nodes.push(node("condition_1", "condition"), node("end_2", "end"));
+    nodes.push(node("condition_1", "condition", { expr: "input.ok" }), node("end_2", "end"));
     edges.push(
       edge("script_1", "condition_1"),
       edge("condition_1", "end_1", "true"),
@@ -134,6 +134,45 @@ describe("validateDefinition", () => {
     );
     const errs = validateDefinition(nodes, edges, types);
     expect(errs.some((e) => e.message.includes("true/false"))).toBe(true);
+  });
+
+  it("多分支 condition 的端口来自节点自己的 cases；分支参数按规则预校验", () => {
+    const { nodes, edges } = validGraph();
+    const cases = [
+      { id: "big", label: "大额", expr: "input.n > 100" },
+      { id: "mid", expr: "input.n > 10" },
+    ];
+    nodes.push(node("condition_1", "condition", { cases }), node("end_2", "end"));
+    edges.push(
+      edge("script_1", "condition_1"),
+      edge("condition_1", "end_1", "mid"),
+      edge("condition_1", "end_2", "else"),
+    );
+    expect(validateDefinition(nodes, edges, types)).toEqual([]);
+
+    // 端口不在分支表里 → 报错并列出全部合法端口
+    edges[edges.length - 1] = edge("condition_1", "end_2", "true");
+    const bad = validateDefinition(nodes, edges, types);
+    expect(bad.some((e) => e.message.includes("big/mid/else"))).toBe(true);
+
+    // 分支表本身不合法（重复 id）→ 节点标错
+    const dup = node("condition_2", "condition", {
+      cases: [
+        { id: "a", expr: "1" },
+        { id: "a", expr: "0" },
+      ],
+    });
+    nodes.push(dup);
+    const errs = validateDefinition(nodes, edges.slice(0, -1), types);
+    expect(errs.some((e) => e.nodeId === "condition_2" && e.message.includes("重复"))).toBe(true);
+
+    // 缺 cases（也没旧版 expr）：不走通用 required 文案，按分支规则报缺
+    const bare = node("condition_3", "condition", {});
+    nodes[nodes.length - 1] = bare;
+    const missing = validateDefinition(nodes, edges.slice(0, -1), types);
+    expect(missing.some((e) => e.nodeId === "condition_3" && e.message.includes("分支"))).toBe(
+      true,
+    );
   });
 
   it("多出端口校验完全由 ports 元数据驱动：未硬编码的新类型同样生效", () => {

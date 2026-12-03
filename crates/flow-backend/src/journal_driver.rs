@@ -441,8 +441,14 @@ async fn advance_run(
     if cancel_if_parent_cancelled(backend, &run).await? {
         return Ok(());
     }
-    if run.execution.as_ref().is_some_and(|snapshot| snapshot.agent_selection.is_some())
-        && !backend.workflow_agent.get().is_some_and(|gate| gate.allows(run_id))
+    if run
+        .execution
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.agent_selection.is_some())
+        && !backend
+            .workflow_agent
+            .get()
+            .is_some_and(|gate| gate.allows(run_id))
     {
         return Ok(());
     }
@@ -652,6 +658,7 @@ async fn advance_committed_node(
             }
             return Ok(true);
         }
+        // 旧 delay 节点的定时等待（节点已删除，但删除前落盘的等待仍要唤醒）
         if wait.kind() == WaitKind::Delay && wait.wake_at().is_some_and(|at| at <= now) {
             // 延时已到：唤醒节点。锁内复核终态与等待仍在（闭包外的 wait
             // 是快照读），与 signal/child 分支同纪律。

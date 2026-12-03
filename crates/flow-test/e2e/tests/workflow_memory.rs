@@ -40,7 +40,7 @@ async fn isolated_workflow_runs_a_branch_and_join_with_only_the_script_worker() 
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["status"], "succeeded");
     assert_eq!(report["output"], json!({"type": "inline", "value": 42}));
-    assert_eq!(report["nodes"]["branch"]["branch"], true);
+    assert_eq!(report["nodes"]["branch"]["branch"], "true");
     assert_eq!(report["nodes"]["unused"]["status"], "skipped");
     assert_eq!(report["nodes"]["unused"]["skip_reason"], "inactive");
     assert_eq!(report["nodes"]["double"]["status"], "succeeded");
@@ -70,8 +70,8 @@ async fn isolated_workflow_runs_a_branch_and_join_with_only_the_script_worker() 
 
     // A managed capability is rejected even when placed on an inactive branch.
     let mut managed = definition;
-    managed["nodes"][2]["type"] = json!("delay");
-    managed["nodes"][2]["params"] = json!({"ms": 1});
+    managed["nodes"][2]["type"] = json!("human_task");
+    managed["nodes"][2]["params"] = json!({});
     let result = run(root.path(), &managed, &input).await;
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());

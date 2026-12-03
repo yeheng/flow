@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, markRaw, ref, useId, watch } from "vue";
 import CodeEditor from "./CodeEditor.vue";
+import ConditionCasesField from "./ConditionCasesField.vue";
 import { editor } from "../state/editor";
 import type { PropertySchema } from "../types";
 
@@ -25,7 +26,8 @@ type Widget =
   | "json"
   | "workflow-picker"
   | "key-value"
-  | "object";
+  | "object"
+  | "condition-cases";
 const widget = computed<Widget>(() => {
   if (props.schema.enum) return "enum";
   if (props.schema["x-secret"]) return "secret";
@@ -44,10 +46,12 @@ const widget = computed<Widget>(() => {
   }
 });
 
-// label 与控件的 for/id 关联：key-value 一行多控件、code 是 Monaco 自定义控件，无法单点关联
+// label 与控件的 for/id 关联：key-value / condition-cases 一组多控件、code 是 Monaco 自定义控件，无法单点关联
 const fieldId = useId();
 const labelTarget = computed(() =>
-  widget.value === "key-value" || widget.value === "code" ? undefined : fieldId,
+  widget.value === "key-value" || widget.value === "code" || widget.value === "condition-cases"
+    ? undefined
+    : fieldId,
 );
 
 function onText(ev: Event): void {
@@ -348,6 +352,11 @@ function setChild(key: string, value: unknown): void {
       <button type="button" class="kv-add" @click="addKvRow">＋ 添加</button>
       <div v-if="kvDupKeys.size > 0" class="field-error">存在重复的键，重复行未保存</div>
     </template>
+    <ConditionCasesField
+      v-else-if="widget === 'condition-cases'"
+      :model-value="Array.isArray(modelValue) ? modelValue : []"
+      @update:model-value="emit('update:modelValue', $event)"
+    />
     <template v-else-if="widget === 'workflow-picker'">
       <select
         :id="fieldId"

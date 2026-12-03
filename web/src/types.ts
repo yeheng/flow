@@ -18,7 +18,7 @@ export interface DefinitionNode {
 export interface DefinitionEdge {
   from: string;
   to: string;
-  /** condition 出边为 "true" | "false"，其余节点出边不得带 */
+  /** condition 出边为分支 id 或兜底端口 "else"（旧版单条件定义为 "true" | "false"），其余节点出边不得带 */
   port?: string;
 }
 
@@ -49,7 +49,9 @@ export interface PropertySchema {
   default?: unknown;
   required?: string[];
   properties?: Record<string, PropertySchema>;
-  "x-widget"?: "code" | "json" | "workflow-picker" | "key-value";
+  "x-widget"?: "code" | "json" | "workflow-picker" | "key-value" | "condition-cases";
+  /** true 表示旧版兼容字段：服务端仍接受但表单不展示（如 condition 的单条件 expr） */
+  "x-hidden"?: boolean;
   /** true 表示该字符串字段存的是密钥名称（值在服务端 FLOW_SECRET_*），前端渲染为密钥名称选择器 */
   "x-secret"?: boolean;
   /**

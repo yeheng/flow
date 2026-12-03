@@ -311,8 +311,8 @@ pub fn record_bytes(audit_seq: u64, kind: &str, payload: &Value) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-/// 结果载荷（Result.outcome）。等待请求（delay/signal/child）由主进程在
-/// 同一结果接受事务登记 wake_at/信号等待/父子关系（二期 §3.8）。
+/// 结果载荷（Result.outcome）。等待请求（signal/child）由主进程在
+/// 同一结果接受事务登记信号等待/父子关系（二期 §3.8）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ResultOutcome {
     /// 正常完成：固定结果描述（小结果 inline，大值为已发送 chunk 的 ValueRef）
@@ -321,8 +321,8 @@ pub enum ResultOutcome {
         /// 结果值：小结果 inline，大值以引用形式指向已发出的 chunk。
         #[serde(with = "wire_stored")]
         output: StoredValue,
-        /// condition 分支结果（true/false；无分支为 None）。
-        branch: Option<bool>,
+        /// condition 选中的出端口名（分支 id / 兜底端口）；无分支为 None。
+        branch: Option<String>,
     },
     /// 失败结果（准备失败走同一派发的失败 Result，不发送第二个 Execute）。
     /// `uncertain_operation`：授权后调用未得到可验证 Outcome——主进程按
@@ -340,11 +340,11 @@ pub enum ResultOutcome {
 
 /// 等待请求类别。闭集枚举上 wire（postcard 变体索引），解码层对
 /// 非法变体直接拒绝——拼写错误与越界值不可能变成另一个意思。
+/// 定时等待（旧 delay 节点）已随节点一起删除，不再是可请求的类别；
+/// 旧 journal 里的 delay 等待由主进程按历史事实照常唤醒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
-    /// 定时等待：`wake_at`（epoch 毫秒）到期后唤醒。
-    Delay,
     /// 人工信号等待：run.signal 交付后唤醒。
     Signal,
     /// 子工作流等待（sub_workflow）：子 run 由主进程在结果接受事务
@@ -352,16 +352,13 @@ pub enum WaitKind {
     Child,
 }
 
-/// 等待请求。`wake_at` 为 epoch 毫秒（delay）；child 等待的 child_run_id
-/// 由主进程在结果接受事务创建并登记（执行器不创建子 run）。
+/// 等待请求。child 等待的 child_run_id 由主进程在结果接受事务创建并
+/// 登记（执行器不创建子 run）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaitRequest {
     /// 等待类别（闭集枚举，wire 上是变体索引）。
     #[serde(rename = "type")]
     pub kind: WaitKind,
-    /// 定时唤醒时刻（epoch 毫秒）；仅 Delay 用。
-    #[serde(default)]
-    pub wake_at: Option<i64>,
     /// 等待期产出的值（若有）。
     #[serde(default, with = "wire_stored::option")]
     pub output: Option<StoredValue>,
@@ -1004,10 +1001,10 @@ mod tests {
     #[test]
     fn closed_set_enums_reject_unknown_variants() {
         use super::super::remote::ResumeState;
-        // WaitKind：Delay/Signal/Child 三个变体。
+        // WaitKind：Signal/Child 两个变体。
         assert!(postcard::from_bytes::<WaitKind>(&[0]).is_ok());
-        assert!(postcard::from_bytes::<WaitKind>(&[2]).is_ok());
-        assert!(postcard::from_bytes::<WaitKind>(&[3]).is_err());
+        assert!(postcard::from_bytes::<WaitKind>(&[1]).is_ok());
+        assert!(postcard::from_bytes::<WaitKind>(&[2]).is_err());
         assert!(postcard::from_bytes::<WaitKind>(&[200]).is_err());
         // ResumeState：Executing/Stopped/ResultReady/Exited 四个变体。
         assert!(postcard::from_bytes::<ResumeState>(&[3]).is_ok());

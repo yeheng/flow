@@ -215,7 +215,7 @@ pub fn valid_messages() -> Vec<Message> {
     ]
 }
 
-/// 等待类结果样本（delay / signal / 失败）。
+/// 等待类结果样本（signal / 失败）。
 pub fn wait_result() -> Message {
     Message::Result {
         dispatch_id: "dispatch-10".into(),
@@ -223,9 +223,8 @@ pub fn wait_result() -> Message {
         last_audit_seq: 2,
         outcome: ResultOutcome::Wait {
             wait: WaitRequest {
-                kind: WaitKind::Delay,
-                wake_at: Some(1790000000000),
-                output: Some(StoredValue::Inline(json!({"slept_ms": 100}))),
+                kind: WaitKind::Signal,
+                output: None,
                 workflow_id: None,
                 input_mapping: None,
             },

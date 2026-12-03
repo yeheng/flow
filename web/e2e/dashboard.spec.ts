@@ -47,13 +47,14 @@ test("仪表盘：卡片数字与 run.stats 精确一致，按工作流分组表
     (stats.by_status["running"] ?? 0) + (stats.by_status["awaiting_resume"] ?? 0);
 
   await page.goto("/");
-  const card = (label: string) => page.locator(".card", { hasText: label }).locator(".card-value");
+  const card = (label: string) =>
+    page.locator("[data-slot='card']", { hasText: label }).locator("[data-slot='card-content'] > div").first();
   await expect(card("运行总数")).toHaveText(String(stats.total));
   await expect(card("成功率")).toHaveText(expectRate);
   await expect(card("进行中")).toHaveText(String(active));
 
   // 按工作流成功率表：名称在种子里唯一（uniq），按名称定位行
-  const table = page.locator("section", { hasText: "按工作流成功率" });
+  const table = page.locator("[data-slot='card']", { hasText: "按工作流成功率" });
   const okRow = table.locator("tr", { hasText: okName });
   await expect(okRow).toContainText("2");
   await expect(okRow).toContainText("100%");
@@ -61,6 +62,6 @@ test("仪表盘：卡片数字与 run.stats 精确一致，按工作流分组表
 
   // 最近运行表有内容
   await expect(
-    page.locator("section", { hasText: "最近运行" }).locator("tbody tr").first(),
+    page.locator("[data-slot='card']", { hasText: "最近运行" }).locator("tbody tr").first(),
   ).toBeVisible();
 });

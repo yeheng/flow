@@ -19,8 +19,7 @@ fn decorate(kind: NodeType) -> Value {
         port["label"] = json!(match id {
             "in" => "入",
             "out" => "出",
-            "true" => "真",
-            "false" => "假",
+            "else" => "否则",
             _ => id,
         });
     }
@@ -62,15 +61,8 @@ fn presentation(kind: NodeType) -> (&'static str, &'static str, Value) {
             "条件分支",
             "control",
             json!({
-                "expr": {"x-help": "表达式结果按真值判定（非空字符串、非 0 数为真），可用 input 与 nodes", "x-label": "条件表达式", "x-widget": "code"},
+                "cases": {"x-help": "按顺序逐条求值，首个为真的分支被选中（可用 input 与 nodes）；全部不命中走「否则」出口。每条 {id, label, expr}，id 即出口端口名", "x-label": "分支", "x-widget": "condition-cases"},
                 "timeout_ms": {"x-label": "求值超时（毫秒）"},
-            }),
-        ),
-        NodeType::Delay => (
-            "等待",
-            "control",
-            json!({
-                "ms": {"x-help": "数字，或 ${input.x} / ${nodes.n.y} 模板（展开结果须为整数）", "x-label": "时长（毫秒）"},
             }),
         ),
         NodeType::HttpCall => (
@@ -145,6 +137,5 @@ fn presentation(kind: NodeType) -> (&'static str, &'static str, Value) {
                 "url": {"x-label": "模型 API 地址"},
             }),
         ),
-        NodeType::Parallel => ("并行", "control", json!({})),
     }
 }

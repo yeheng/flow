@@ -10,7 +10,7 @@
 //! 不这样做的代价：片段里的定义能在编辑器里画出来、存得进去，却在运行期
 //! 因「类型不认识」「参数非法」而失败——错误被推迟到执行时，且现场与
 //! 画布对不上，排查成本极高。
-use crate::NodeType;
+use crate::{condition_ports, NodeType};
 use serde_json::{json, Value};
 
 /// 构造一条「输入非法」错误。
@@ -58,7 +58,8 @@ pub fn validate_name(name: &str) -> Result<(), flow_facts::Error> {
 /// - nodes 非空数组；每项 `{id, type, name, position?, params}`——类型已知，
 ///   params 过 [`crate::model::validate_params`]（与整图同源的参数规则）；
 /// - edges 数组（可为空）；端点必须在片段内；带 sourceHandle 的边只允许
-///   condition 节点且端口为 "true"/"false"（与整图规则一致）。
+///   condition 节点且端口是该节点自己的分支端口（分支 id / 兜底端口，
+///   与整图规则一致）。
 ///
 /// 返回**归一化**后的片段：只保留白名单字段，杜绝面板存进任意 JSON。
 pub fn normalize_fragment(
@@ -146,18 +147,19 @@ pub fn normalize_fragment(
         let mut normalized = json!({ "source": source, "target": target });
         if let Some(handle) = raw["sourceHandle"].as_str() {
             if handle != "out" {
-                // 非 "out" 的端口只允许 condition 节点的 true/false：
-                // 与整图规则一致，否则片段插进画布后会带出非法端口。
-                let source_kind = NodeType::parse(
-                    normalized_nodes
-                        .iter()
-                        .find(|n| n["id"] == json!(source))
-                        .and_then(|n| n["type"].as_str())
-                        .unwrap_or_default(),
-                );
-                if source_kind != Some(NodeType::Condition) || !matches!(handle, "true" | "false") {
+                // 非 "out" 的端口只允许 condition 节点自己的分支端口
+                // （分支 id / 兜底端口，按该节点的 params 推导）：与整图规则
+                // 一致，否则片段插进画布后会带出非法端口。
+                let ports = normalized_nodes
+                    .iter()
+                    .find(|n| n["id"] == json!(source))
+                    .and_then(|n| Some((n["type"].as_str()?, n.get("params")?)))
+                    .filter(|(type_str, _)| NodeType::parse(type_str) == Some(NodeType::Condition))
+                    .and_then(|(_, params)| condition_ports(params));
+                let valid = ports.is_some_and(|ports| ports.iter().any(|p| p == handle));
+                if !valid {
                     return Err(invalid(format!(
-                        "片段边 {source}→{target} 的 sourceHandle 非法：{handle}（仅 condition 节点可用 true/false）"
+                        "片段边 {source}→{target} 的 sourceHandle 非法：{handle}（仅 condition 节点可用其分支端口）"
                     )));
                 }
             }

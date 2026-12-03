@@ -2,12 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import AgentsView from "./AgentsView.vue";
 import { client } from "../rpc/client";
+import { formDialog } from "../state/modal";
 
 vi.mock("../rpc/client", () => ({
   client: { call: vi.fn(), subscribe: vi.fn(async () => async () => {}) },
   errText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
-vi.mock("../state/modal", () => ({ confirmDialog: vi.fn(async () => true) }));
+vi.mock("../state/modal", () => ({
+  confirmDialog: vi.fn(async () => true),
+  formDialog: vi.fn(),
+}));
+vi.mock("../state/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const agents = [
   {
@@ -19,6 +24,8 @@ const agents = [
     slot_limit: 4,
     // 上报 6 个槽位，但受槽位上限 4 约束 → 有效 4
     report: { runtime: "0.1.0", slots: 6, tags: ["linux"], custom_nodes: [] },
+    execution_policies: [{ workflow_id: "wf_1", allowed: true }],
+    offline_policies: [{ workflow_id: "wf_1", seconds: 120 }],
   },
   {
     agent_id: "build-b",
@@ -62,18 +69,23 @@ function button(w: ReturnType<typeof mount>, text: string) {
   if (!btn) throw new Error(`找不到按钮：${text}`);
   return btn;
 }
-function input(w: ReturnType<typeof mount>, label: string) {
-  const field = w.findAll("label").find((l) => l.text().includes(label));
-  const el = field?.find("input");
-  if (!el?.exists()) throw new Error(`找不到输入框：${label}`);
-  return el;
-}
 function callsTo(method: string) {
   return vi.mocked(client.call).mock.calls.filter(([m]) => m === method);
 }
 
+/** 行操作菜单：点开某行的「⋯」后从 portal 里取菜单项 */
+async function openRowMenu(w: ReturnType<typeof mount>, agentId: string) {
+  const trigger = w.findAll("button").find((b) => b.attributes("aria-label") === `${agentId} 的操作`);
+  if (!trigger) throw new Error(`找不到行操作按钮：${agentId}`);
+  await trigger.trigger("click");
+  await flushPromises();
+  const items = [...document.body.querySelectorAll<HTMLElement>("[data-slot='dropdown-menu-item']")];
+  return items;
+}
+
 beforeEach(() => {
   vi.mocked(client.call).mockReset();
+  vi.mocked(formDialog).mockReset();
   vi.mocked(client.call).mockImplementation(async (method) => {
     if (method === "agents.list") return { agents } as never;
     if (method === "agents.operations") return { operations } as never;
@@ -88,6 +100,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   wrappers.splice(0).forEach((w) => w.unmount());
+  document.body.innerHTML = "";
 });
 
 describe("Agent 节点管理页", () => {
@@ -108,6 +121,20 @@ describe("Agent 节点管理页", () => {
     expect(w.find("h2").text()).toContain("Agent 节点");
   });
 
+  it("列表带搜索框与分页，搜索按节点 ID / 标签过滤", async () => {
+    const w = create();
+    await flushPromises();
+    const search = w.get("input[type='search']");
+    expect(search.attributes("aria-label")).toBe("搜索 Agent 节点");
+    await search.setValue("pool:trusted");
+    await flushPromises();
+    const rows = w.get('table[aria-label="Agent 节点列表"]').findAll("tbody tr");
+    expect(rows.map((row) => row.get("th").text())).toEqual(["build-a"]);
+    await search.setValue("nothing-here");
+    await flushPromises();
+    expect(w.text()).toContain("没有匹配的 Agent 节点");
+  });
+
   it("页头刷新重新拉取注册表与待审批", async () => {
     const w = create();
     await flushPromises();
@@ -122,19 +149,26 @@ describe("Agent 节点管理页", () => {
     const w = create();
     await flushPromises();
     vi.mocked(client.call).mockClear();
-    await button(w, "排空").trigger("click");
+    const items = await openRowMenu(w, "build-a");
+    const drain = items.find((i) => i.textContent?.trim() === "排空");
+    expect(drain).toBeTruthy();
+    drain!.click();
     await flushPromises();
     expect(client.call).toHaveBeenCalledWith("agents.drain", { agent_id: "build-a" });
     expect(callsTo("agents.list")).toHaveLength(1);
   });
 
-  it("生成注册邀请走 agents.invite 并回显令牌", async () => {
+  it("邀请节点走弹窗表单并回显注册令牌", async () => {
+    vi.mocked(formDialog).mockResolvedValue({
+      agent_id: "build-c",
+      labels: "pool:edge, gpu",
+      slot_limit: 4,
+    } as never);
     const w = create();
     await flushPromises();
-    await input(w, "节点 ID").setValue("build-c");
-    await input(w, "管理标签").setValue("pool:edge, gpu");
-    await w.find("form.row").trigger("submit");
+    await button(w, "邀请节点").trigger("click");
     await flushPromises();
+    expect(vi.mocked(formDialog).mock.calls[0][0]).toBe("邀请 Agent 节点");
     expect(client.call).toHaveBeenCalledWith("agents.invite", {
       agent_id: "build-c",
       labels: ["pool:edge", "gpu"],
@@ -144,6 +178,57 @@ describe("Agent 节点管理页", () => {
     expect(w.text()).toContain("build-c 的注册邀请");
   });
 
+  it("页头只有刷新与邀请，权限与离线许可不再常驻页面", async () => {
+    const w = create();
+    await flushPromises();
+    expect(w.get(".page-header").text().replace(/\s+/g, " ")).toContain("刷新");
+    expect(w.get(".page-header").text().replace(/\s+/g, " ")).toContain("邀请节点");
+    // 旧的常驻表单与「保存执行权限」「保存离线许可」按钮已收进行菜单
+    expect(w.text()).not.toContain("Workflow 执行权限");
+    expect(w.text()).not.toContain("保存离线许可");
+    expect(w.findAll("select")).toHaveLength(0);
+  });
+
+  it("行菜单里的执行权限 / 离线许可按该节点发 RPC，并在表单帮助里回显已配置策略", async () => {
+    const w = create();
+    await flushPromises();
+    vi.mocked(client.call).mockClear();
+
+    let items = await openRowMenu(w, "build-a");
+    (items.find((i) => i.textContent?.trim() === "执行权限"))!.click();
+    await flushPromises();
+    const permissionDialog = vi.mocked(formDialog).mock.calls[0];
+    expect(permissionDialog[0]).toBe("build-a 的执行权限");
+    expect(permissionDialog[1][0].help).toContain("wf_1（允许）");
+    vi.mocked(formDialog).mockResolvedValue({ workflow_id: "wf_2", allow: true } as never);
+    // 真正提交：上一次点击拿到的 values 是 undefined（mock 默认），这里直接重走一遍
+    items = await openRowMenu(w, "build-a");
+    (items.find((i) => i.textContent?.trim() === "执行权限"))!.click();
+    await flushPromises();
+    expect(client.call).toHaveBeenCalledWith("agents.permission", {
+      agent_id: "build-a",
+      workflow_id: "wf_2",
+      allow: true,
+    });
+
+    items = await openRowMenu(w, "build-a");
+    (items.find((i) => i.textContent?.trim() === "离线许可"))!.click();
+    await flushPromises();
+    const calls = vi.mocked(formDialog).mock.calls;
+    const offlineDialog = calls[calls.length - 1];
+    expect(offlineDialog[0]).toBe("build-a 的离线许可");
+    expect(offlineDialog[1][0].help).toContain("wf_1（120s）");
+    vi.mocked(formDialog).mockResolvedValue({ workflow_id: "wf_3", seconds: "600" } as never);
+    items = await openRowMenu(w, "build-a");
+    (items.find((i) => i.textContent?.trim() === "离线许可"))!.click();
+    await flushPromises();
+    expect(client.call).toHaveBeenCalledWith("agents.offline", {
+      agent_id: "build-a",
+      workflow_id: "wf_3",
+      seconds: 600,
+    });
+  });
+
   it("RPC 失败时在页面里报错而不是抛出", async () => {
     vi.mocked(client.call).mockImplementation(async (method) => {
       if (method === "agents.list") throw new Error("method not found");
@@ -151,6 +236,6 @@ describe("Agent 节点管理页", () => {
     });
     const w = create();
     await flushPromises();
-    expect(w.find('[role="alert"]').text()).toBe("method not found");
+    expect(w.find('[role="alert"]').text()).toContain("method not found");
   });
 });

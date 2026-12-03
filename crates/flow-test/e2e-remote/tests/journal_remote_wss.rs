@@ -280,9 +280,8 @@ async fn wss_agent_end_to_end_business() {
         json!({"nodes":[
             {"id":"s","type":"start"},
             {"id":"n","type":"script","params":{"code":"return {n: input.n * 2};"}},
-            {"id":"d","type":"delay","params":{"ms": 10}},
             {"id":"e","type":"end"}],
-            "edges":[{"from":"s","to":"n"},{"from":"n","to":"d"},{"from":"d","to":"e"}]}),
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),
     )
     .await;
     let created = backend

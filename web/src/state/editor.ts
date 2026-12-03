@@ -8,11 +8,10 @@ import type {
   DefinitionEdge,
   NodeTypeDesc,
   NodePermissions,
-  PortDesc,
   Position,
   WorkflowSummary,
 } from "../types";
-import { commit, resetHistory } from "./history";
+import { commit, commitParams, resetHistory } from "./history";
 import { deepCloneJson } from "./clone";
 import { validateCapabilities } from "./capabilities";
 import { layeredPositions } from "./layout";
@@ -21,6 +20,9 @@ import { overlaysOf } from "./overlays";
 import { staleGuard } from "./stale";
 import { toast } from "./toast";
 import { validateDefinition, type ValidationError } from "./validation";
+import { CONDITION_ELSE_PORT, conditionPorts, isLegacyCondition, type ConditionCase } from "./condition";
+import { nodeSourcePorts } from "./ports";
+export { nodeSourcePorts, sourcePortsOf } from "./ports";
 
 export interface FlowNodeData {
   name: string;
@@ -219,17 +221,52 @@ export function unknownTypeDesc(type: string): NodeTypeDesc {
   };
 }
 
-/** 出端口（source）；协议约定 id 为 "in" 的是入端口，其余都是出端口 */
-export function sourcePortsOf(desc: NodeTypeDesc): PortDesc[] {
-  return desc.ports.filter((p) => p.id !== "in");
-}
-
-/** 多出端口节点的出边在边上标端口名（condition 的真/假），单出端口不需要 */
+/** 多出端口节点的出边在边上标端口名（condition 的分支），单出端口不需要 */
 function edgeLabel(source: EditorNode | undefined, sourceHandle: string): string | undefined {
   if (!source) return undefined;
-  const ports = sourcePortsOf(source.data.nodeType);
+  const ports = nodeSourcePorts(source.data);
   if (ports.length <= 1) return undefined;
   return ports.find((p) => p.id === sourceHandle)?.label;
+}
+
+/**
+ * 写入 condition 的分支表。旧版单条件节点（仅 expr）在首次编辑时升级为 cases；
+ * 出边跟着端口走：旧版 false 出边改接 else，按位置对应被改名的分支 id 跟着改，
+ * 指向已删端口的出边一并删除——不让画布留下悬空端口的边。整批改动落在同一条
+ * undo 记录里（commitParams 先压快照）。
+ */
+export function setConditionCases(node: EditorNode, next: ConditionCase[]): void {
+  commitParams(`${node.id}:cases`);
+  const legacy = isLegacyCondition(node.data.params);
+  const before = conditionPorts(node.data.params);
+  delete node.data.params.expr;
+  node.data.params.cases = next;
+  const after = conditionPorts(node.data.params);
+  const labelOf = new Map(after.map((p) => [p.id, p.label]));
+  // 分支数不变才是「改名」：增删分支会移动位置，按位置对应会把边接错
+  const renamedInPlace = before.length === after.length;
+  const remapped: EditorEdge[] = [];
+  for (const e of editor.edges) {
+    if (e.source !== node.id) {
+      remapped.push(e);
+      continue;
+    }
+    const handle = e.sourceHandle ?? "out";
+    let port = labelOf.has(handle) ? handle : undefined;
+    if (!port && legacy && handle === "false") port = CONDITION_ELSE_PORT;
+    if (!port && renamedInPlace) {
+      // 按位置对应：旧分支表第 i 条改名后就是新分支表第 i 条
+      const index = before.findIndex((p) => p.id === handle);
+      const renamed = index >= 0 ? after[index] : undefined;
+      if (renamed) port = renamed.id;
+    }
+    if (!port) continue;
+    const id = `e_${e.source}_${port}_${e.target}`;
+    // 改名后与已有边同 id（同端口同目标）：这是重复边，留一条即可
+    if (remapped.some((other) => other.id === id)) continue;
+    remapped.push({ ...e, id, sourceHandle: port, label: labelOf.get(port) });
+  }
+  editor.edges = remapped;
 }
 
 /** 拉取节点类型清单（幂等）；编辑器与运行详情页共用。
@@ -474,7 +511,7 @@ function nodeDefinition(n: EditorNode): Definition["nodes"][number] {
   if (n.data.permissions) def.permissions = deepCloneJson(n.data.permissions);
   return def;
 }
-const sourcePortCounts = computed(() => new Map(editor.nodes.map((n) => [n.id, sourcePortsOf(n.data.nodeType).length])));
+const sourcePortCounts = computed(() => new Map(editor.nodes.map((n) => [n.id, nodeSourcePorts(n.data).length])));
 function edgeDefinition(e: EditorEdge): DefinitionEdge {
   const edge: DefinitionEdge = { from: e.source, to: e.target };
   if ((sourcePortCounts.value.get(e.source) ?? 0) > 1) edge.port = e.sourceHandle ?? undefined;
@@ -539,7 +576,7 @@ export function isValidConnection(conn: Connection): boolean {
   const source = editor.nodes.find((n) => n.id === conn.source);
   const target = editor.nodes.find((n) => n.id === conn.target);
   if (!source || !target) return false;
-  const outPorts = sourcePortsOf(source.data.nodeType);
+  const outPorts = nodeSourcePorts(source.data);
   // 无出端口（end）/无入端口（start）不允许连线
   if (outPorts.length === 0) return false;
   if (!target.data.nodeType.ports.some((p) => p.id === "in")) return false;

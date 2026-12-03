@@ -17,7 +17,7 @@ Vue 3 + Vite + TypeScript + vue-router + Tauri 2，支持浏览器与桌面应�
 | `/runs/:runId`            | 运行详情：信息头 + 只读 DAG（按 run 钉死的版本渲染、保留运行态着色）+ 实时时间线      |
 | `/journal`                | 事件审计：journal v2 审计记录、原始快照与观测记录检查台（运维/调试面，可直连任意 journal 工作区）   |
 | `/settings`               | 设置与运维，包含自定义节点包安装、卸载、定义重检和常驻服务管理                           |
-| `/agents`                 | Agent 节点（Master–Agent 管理页）：注册邀请、排空 / 恢复 / 轮换 / 移除、执行权限、离线许可与待审批裁决         |
+| `/agents`                 | Agent 节点（Master–Agent 管理页）：CRUD 列表，页头邀请节点，行菜单排空 / 恢复 / 轮换 / 移除 / 执行权限 / 离线许可，待审批裁决         |
 
 服务部署模型为单 master／SQLite，可通过远程 agent 扩展执行容量，agent 注册表在
 「Agent 节点」页管理。前端不包含 cluster 注册页面。
@@ -177,7 +177,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
   悬停的合法目标节点绿色高亮，非法落点静默取消），起点在空白处平移画布。位移小于 4px
   视为点击弹菜单，浏览器原生右键菜单全程抑制。
 - **前端预校验**：画布实时校验（150ms debounce），规则对齐服务端 Definition::validate
-  （单 start/至少一个 end/DAG/可达性/condition 端口/max_instances/required 参数）；
+  （单 start/至少一个 end/DAG/可达性/condition 分支与端口/max_instances/required 参数）；
   出错节点画布标红，顶部条显示错误计数，点击展开列表、点条目定位节点；
   保存/发布先过本地校验，有错不打 RPC（服务端校验仍是最终裁决）。
 - **自动布局**：顶部条按钮，对全部节点做拓扑分层布局，可撤销。
@@ -271,9 +271,10 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
 
 1. `/workflows` 点「新建」，画布自动放入 start → end 最小定义；
 2. 从节点面板拖入节点，或画布空白处右键「添加节点」；手柄拖拽或按住右键从节点拖出连线
-   （condition 有 真/假 两个出口，标签标在边上）；
+   （condition 的每条分支一个出口，外加「否则」兜底出口，分支显示名标在边上）；
+   condition 的参数面板按分支逐条编辑（端口 id / 显示名 / 表达式），增删分支时出边跟着端口走；
 3. 点击节点在右侧编辑参数——表单由 `nodetypes.list` 返回的 JSON Schema
-   （`params_schema`，含 x-widget: code/json/workflow-picker）递归渲染；
+   （`params_schema`，含 x-widget: code/json/workflow-picker/condition-cases）递归渲染；
 4. 「保存」（或 Ctrl/Cmd+S）生成 draft 版本（服务端强制 validate），「发布」后可「运行」；
 5. 运行时画布按节点状态着色（运行中蓝 / 完成绿 / 失败红 / 重试中黄 / 跳过灰），
    运行中节点的下游边流动动画；右侧时间线实时更新，行 hover/click 与画布节点联动；

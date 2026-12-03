@@ -224,7 +224,7 @@ async fn assert_dispatcher_restart(condition: bool) {
     let committed = &before.nodes["n"];
     assert!(committed.output.is_some());
     if condition {
-        assert_eq!(committed.branch, Some(true));
+        assert_eq!(committed.branch.as_deref(), Some("true"));
     }
     backend.close().await.unwrap();
     drop(backend);
@@ -322,8 +322,8 @@ async fn prepared_condition_preserves_truthiness_and_runs_only_the_chosen_branch
         .unwrap();
     start(&backend, None).await;
     for (answer, branch, output, chosen, skipped) in [
-        (101, true, json!({"mark":true}), "e", "x"),
-        (42, false, json!(0), "x", "e"),
+        (101, "true", json!({"mark":true}), "e", "x"),
+        (42, "false", json!(0), "x", "e"),
     ] {
         let holds = fault::register(&[ACCEPTED]);
         let run = launch_condition(&backend, answer).await;
@@ -331,7 +331,7 @@ async fn prepared_condition_preserves_truthiness_and_runs_only_the_chosen_branch
         holds[ACCEPTED].send_replace(false);
         let done = finished(&backend, &run).await;
         assert_eq!(done.status, RunStatus::Succeeded);
-        assert_eq!(done.nodes["n"].branch, Some(branch));
+        assert_eq!(done.nodes["n"].branch.as_deref(), Some(branch));
         assert_eq!(
             done.nodes["n"].output,
             Some(flow_journal::StoredValue::Inline(output))

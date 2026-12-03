@@ -31,10 +31,10 @@ pub enum NodeType {
     End,
     /// QuickJS 沙箱内执行的一段 JS 函数体。
     Script,
-    /// 真值判定节点，产出 true/false 两条分支。
+    /// 真值判定节点：按顺序逐条求值 `cases`，首个为真的分支被选中，
+    /// 全部不命中走 `else` 端口。旧版单条件写法（仅 `expr`）等价于
+    /// 一个 `true` 分支加 `false` 兜底。
     Condition,
-    /// 持久等待指定毫秒数（等待状态落库，不占执行槽）。
-    Delay,
     /// 任意出站 HTTP 调用（需走授权路径）。
     HttpCall,
     /// 人工任务节点：挂起等 `run.signal` 交付。
@@ -50,9 +50,6 @@ pub enum NodeType {
     Email,
     /// One recorded model request. Tool effects remain separate workflow nodes.
     Llm,
-    /// Fork. Passes the joined predecessor value to every outgoing edge.
-    /// Downstream nodes still use their own `join` rule. This node does not wait.
-    Parallel,
 }
 
 /// Where a node runs. Mode is read only here; callers match the slot.
@@ -76,12 +73,11 @@ pub enum ExecutionSlot {
 ///
 /// 表用 `(变体, 字符串)` 而不是靠 `as_str` 反推：字符串是 wire 格式与落库内容，
 /// 让它显式出现在表里，改名时编译器与快照测试一起响。
-const NODE_TYPE_TABLE: [(NodeType, &str); 13] = [
+const NODE_TYPE_TABLE: [(NodeType, &str); 11] = [
     (NodeType::Start, "start"),
     (NodeType::End, "end"),
     (NodeType::Script, "script"),
     (NodeType::Condition, "condition"),
-    (NodeType::Delay, "delay"),
     (NodeType::HttpCall, "http_call"),
     (NodeType::HumanTask, "human_task"),
     (NodeType::Input, "input"),
@@ -89,17 +85,15 @@ const NODE_TYPE_TABLE: [(NodeType, &str); 13] = [
     (NodeType::Harness, "harness"),
     (NodeType::Email, "email"),
     (NodeType::Llm, "llm"),
-    (NodeType::Parallel, "parallel"),
 ];
 
 impl NodeType {
     /// 全部节点类型，顺序 = 表的顺序 = `nodetypes.list` 响应顺序 = 前端面板顺序。
-    pub const ALL: [NodeType; 13] = [
+    pub const ALL: [NodeType; 11] = [
         NodeType::Start,
         NodeType::End,
         NodeType::Script,
         NodeType::Condition,
-        NodeType::Delay,
         NodeType::HttpCall,
         NodeType::HumanTask,
         NodeType::Input,
@@ -107,7 +101,6 @@ impl NodeType {
         NodeType::Harness,
         NodeType::Email,
         NodeType::Llm,
-        NodeType::Parallel,
     ];
 
     /// 节点类型 → wire 字符串名（落库与线协议里的样子）。
@@ -167,23 +160,24 @@ impl NodeType {
                 "supports_retry": true
             }),
             NodeType::Condition => serde_json::json!({
-                "ports": [{"id": "in"}, {"id": "true"}, {"id": "false"}],
+                // 出端口按节点动态：每条 case 一个端口（id 即端口名），加隐式
+                // 兜底端口；这里只列恒存在的两个，前端按 params.cases 推导其余。
+                "ports": [{"id": "in"}, {"id": "else"}],
                 "params_schema": {
                     "type": "object",
-                    "required": ["expr"],
+                    "required": ["cases"],
                     "properties": {
-                        "expr": {"type": "string", "x-opaque": true},
+                        // 新节点默认带一条分支：与旧版 if/else 等价的两个出口
+                        // （case_1 + else），前端创建节点时从 default 落进 params。
+                        "cases": {
+                            "type": "array",
+                            "minItems": 1,
+                            "default": [{"id": "case_1", "label": "条件 1", "expr": "true"}],
+                            "x-opaque": true,
+                            "x-widget": "condition-cases"
+                        },
+                        "expr": {"type": "string", "x-opaque": true, "x-hidden": true},
                         "timeout_ms": {"type": "integer", "default": 2000}
-                    }
-                }
-            }),
-            NodeType::Delay => serde_json::json!({
-                "ports": [{"id": "in"}, {"id": "out"}],
-                "params_schema": {
-                    "type": "object",
-                    "required": ["ms"],
-                    "properties": {
-                        "ms": {"type": "integer"}
                     }
                 }
             }),
@@ -283,10 +277,6 @@ impl NodeType {
                 "supports_retry": true,
                 "side_effect": true
             }),
-            NodeType::Parallel => serde_json::json!({
-                "ports": [{"id": "in"}, {"id": "out"}],
-                "params_schema": {"type": "object", "properties": {}}
-            }),
         }
     }
 
@@ -301,7 +291,7 @@ impl NodeType {
     /// [`NODE_TYPE_TABLE`] 的顺序与 enum 声明共同决定，
     /// `node_type_table_is_exhaustive` 钉住这条。
     pub fn descriptor(self) -> &'static Value {
-        static DESCRIPTORS: LazyLock<[Value; 13]> = LazyLock::new(|| {
+        static DESCRIPTORS: LazyLock<[Value; 11]> = LazyLock::new(|| {
             std::array::from_fn(|i| {
                 let kind = NodeType::ALL[i];
                 let mut body = kind.descriptor_body();
@@ -374,9 +364,12 @@ impl NodeType {
 
     /// 该类型 params 中**不可**被 `${}` 模板展开的「代码承载字段」。
     ///
-    /// `script.code` / `condition.expr` 是用户 JS：其中的 `${}` 是 JS 模板
-    /// 字面量，不是 flow 模板，展开会破坏用户代码。其余参数一律在执行前
-    /// 统一展开（与 http_call 同一份 `expr::expand_templates`，DESIGN.md §10）。
+    /// `script.code` / `condition.cases`（及其旧版 `expr`）是用户 JS：其中的
+    /// `${}` 是 JS 模板字面量，不是 flow 模板，展开会破坏用户代码。其余参数
+    /// 一律在执行前统一展开（与 http_call 同一份 `expr::expand_templates`，
+    /// DESIGN.md §10）。`cases` 整体声明 opaque：展开器只按顶层键摘除，
+    /// 数组内嵌套的 `expr` 字符串无法单独豁免——分支的 `label` 只是展示名，
+    /// 不需要模板，整体不展开没有损失。
     ///
     /// **从 descriptor 的 `x-opaque: true` 派生**，不另写一张表。不能用
     /// `x-widget: "code"` 代替——那只是「前端用代码编辑器渲染」的 UI 提示，
@@ -403,6 +396,67 @@ impl NodeType {
 /// http_call 允许的方法。validate 与前端能力清单（nodetypes.list）共用这一份，
 /// 校验按大小写不敏感处理（与执行层 to_uppercase 后解析一致）。
 pub const HTTP_METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+/// condition 多分支写法的隐式兜底端口：所有分支都不命中时走的出边。
+pub const CONDITION_ELSE_PORT: &str = "else";
+/// condition 旧版单条件写法（仅 `expr`）的两个端口：`expr` 为真走 `true`，
+/// 否则走 `false`。历史定义的出边按这两个名字落库，必须原样可执行。
+pub const CONDITION_LEGACY_TRUE_PORT: &str = "true";
+/// 旧版写法的兜底端口名。
+pub const CONDITION_LEGACY_FALSE_PORT: &str = "false";
+/// 分支 id（即出端口名）的 UTF-8 长度上限：端口名会进边、画布 handle
+/// 选择器与 journal，不该是无界文本。
+const CONDITION_PORT_MAX_BYTES: usize = 64;
+
+/// condition 节点的一条分支：`id` 即出端口名，`expr` 是判定表达式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionCase {
+    pub id: String,
+    pub expr: String,
+}
+
+/// 按定义顺序解析 condition 的分支；旧版单条件写法（仅 `expr`）等价于
+/// 唯一一条 `true` 分支。参数形态不合法时返回 `None`：建图期校验已经拒掉
+/// 这种定义，这里兜底只为让执行层把「不合法」与「无分支」区分开，
+/// 不去猜一个默认值。
+pub fn condition_cases(params: &Value) -> Option<Vec<ConditionCase>> {
+    if let Some(cases) = params.get("cases") {
+        return cases
+            .as_array()?
+            .iter()
+            .map(|case| {
+                Some(ConditionCase {
+                    id: case.get("id")?.as_str()?.to_owned(),
+                    expr: case.get("expr")?.as_str()?.to_owned(),
+                })
+            })
+            .collect();
+    }
+    let expr = params.get("expr")?.as_str()?;
+    Some(vec![ConditionCase {
+        id: CONDITION_LEGACY_TRUE_PORT.to_owned(),
+        expr: expr.to_owned(),
+    }])
+}
+
+/// condition 的兜底端口名：旧版单条件写法为 `false`，多分支写法为 `else`。
+pub fn condition_default_port(params: &Value) -> &'static str {
+    if params.get("cases").is_some() {
+        CONDITION_ELSE_PORT
+    } else {
+        CONDITION_LEGACY_FALSE_PORT
+    }
+}
+
+/// condition 的全部出端口（分支 id + 兜底端口），即其出边 `port` 的合法取值。
+pub fn condition_ports(params: &Value) -> Option<Vec<String>> {
+    let mut ports: Vec<String> = condition_cases(params)?
+        .into_iter()
+        .map(|case| case.id)
+        .collect();
+    ports.push(condition_default_port(params).to_owned());
+    Some(ports)
+}
 
 /// 画布坐标。纯展示用，不参与任何执行语义。
 ///
@@ -553,7 +607,8 @@ pub struct Edge {
     pub from: String,
     /// 终点节点 id。
     pub to: String,
-    /// condition 节点的出口端口："true" / "false"
+    /// condition 节点的出口端口：分支 id 或兜底端口 `else`（旧版写法为
+    /// "true" / "false"）；其余节点的出边不得带端口
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
 }
@@ -838,15 +893,22 @@ impl Definition {
                 return Err("runs_on requires workflow semantics 2".into());
             }
             let mut unique = std::collections::BTreeSet::new();
-            if selection.tags.len() > 128 || selection.tags.iter().any(|tag| {
-                tag.len() > 256 || !tag.split_once(':').is_some_and(|(key, value)| {
-                    [key, value].iter().all(|part| {
-                        !part.is_empty() && part.len() <= 128
-                            && part.as_bytes()[0].is_ascii_alphanumeric()
-                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-                    })
-                }) || !unique.insert(tag)
-            }) {
+            if selection.tags.len() > 128
+                || selection.tags.iter().any(|tag| {
+                    tag.len() > 256
+                        || !tag.split_once(':').is_some_and(|(key, value)| {
+                            [key, value].iter().all(|part| {
+                                !part.is_empty()
+                                    && part.len() <= 128
+                                    && part.as_bytes()[0].is_ascii_alphanumeric()
+                                    && part.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+                                    })
+                            })
+                        })
+                        || !unique.insert(tag)
+                })
+            {
                 return Err("runs_on.tags must contain unique capability tags".into());
             }
         }
@@ -964,12 +1026,22 @@ impl Definition {
             };
             match from_type {
                 NodeType::Condition => {
+                    // 合法端口 = 该节点自己的分支 id + 兜底端口（按节点参数
+                    // 推导，不是类型级常量）。
+                    let ports = self
+                        .node(&edge.from)
+                        .and_then(|node| condition_ports(&node.params))
+                        .ok_or_else(|| {
+                            format!("节点 {}（condition）的分支参数不合法", edge.from)
+                        })?;
                     match edge.port.as_deref() {
-                        Some("true") | Some("false") => {}
+                        Some(port) if ports.iter().any(|p| p == port) => {}
                         other => {
                             return Err(format!(
-                                "condition 节点 {} 的出边端口必须是 true/false，当前为 {:?}",
-                                edge.from, other
+                                "condition 节点 {} 的出边端口必须是 {}，当前为 {:?}",
+                                edge.from,
+                                ports.join("/"),
+                                other
                             ))
                         }
                     }
@@ -1129,16 +1201,21 @@ pub fn validate_params(node: &Node, kind: NodeType) -> Result<(), String> {
             return Err("effect_policy must be manual | repeatable on an external node".into());
         }
     }
+    // condition 的必填有两种写法（多分支 `cases` / 旧版单条件 `expr`），
+    // 通用的「required 清单」表达不了「二选一」，整份规则由它自己说了算。
+    if kind == NodeType::Condition {
+        return validate_condition(node);
+    }
     for key in kind.required_params() {
         // `${}` 模板放行到执行期判定（DESIGN.md §10.2）：展开后才知道是不是
         // 整数/非空串，建图期一律认它「填了」。先判模板再判类型，顺序反了会把
-        // `ms: "${input.tick}"` 这类合法定义误拒。
+        // `qty: "${input.count}"` 这类整数值模板误拒。
         if node.param_str(key).is_some_and(|v| v.contains("${")) {
             continue;
         }
-        // 按 schema 声明的类型判「必填」，不能一律当字符串查：`delay.ms` 声明为
-        // integer，值是数字，`param_str` 恒为 None——用字符串判会让所有 delay
-        // 节点在建图期被误拒。
+        // 按 schema 声明的类型判「必填」，不能一律当字符串查：integer /
+        // number 声明的值是数字，`param_str` 恒为 None——用字符串判会让所有
+        // 数值必填参数在建图期被误拒。
         let schema_type = kind
             .descriptor()
             .pointer(&format!("/params_schema/properties/{key}/type"))
@@ -1179,16 +1256,6 @@ pub fn validate_params(node: &Node, kind: NodeType) -> Result<(), String> {
                 ))
             }
             _ => Ok(()),
-        },
-        NodeType::Delay => match node.param_u64("ms") {
-            Some(_) => Ok(()),
-            // ${} 模板要在执行期展开后才可判定：放行，运行期 parse
-            // （裸数字字符串仍拒绝——一种参数一种形态，不留灰色地带）
-            None if node.param_str("ms").is_some_and(|s| s.contains("${")) => Ok(()),
-            None => Err(format!(
-                "节点 {}（delay）的 ms 必须是整数或 ${{}} 模板",
-                node.id
-            )),
         },
         NodeType::SubWorkflow => {
             // input_mapping 省略 = 沿用旧语义（父 run 输入快照，DESIGN.md §8.1）
@@ -1302,6 +1369,83 @@ pub fn validate_params(node: &Node, kind: NodeType) -> Result<(), String> {
     }
 }
 
+/// condition 的参数规则：多分支 `cases` 与旧版单条件 `expr` 二选一。
+///
+/// `cases` 每项 `{id, expr, label?}`：`id` 是出端口名——非空、无空白、
+/// 不超过 [`CONDITION_PORT_MAX_BYTES`]、节点内唯一，且不得占用入端口 `in`
+/// 与兜底端口 `else`（撞上会让「哪个端口出边」产生歧义）；`expr` 是非空
+/// 表达式。旧版写法只认一个非空 `expr`；两种写法同时出现即拒，不猜哪个算数。
+fn validate_condition(node: &Node) -> Result<(), String> {
+    let id = &node.id;
+    match (node.params.get("cases"), node.params.get("expr")) {
+        (Some(_), Some(expr)) if !expr.is_null() => Err(format!(
+            "节点 {id}（condition）的 cases 与旧版 expr 不能同时出现"
+        )),
+        (None, Some(expr)) => match expr.as_str() {
+            Some(expr) if !expr.trim().is_empty() => Ok(()),
+            _ => Err(format!("节点 {id}（condition）缺少参数 expr")),
+        },
+        (Some(Value::Array(cases)), _) => {
+            if cases.is_empty() {
+                return Err(format!(
+                    "节点 {id}（condition）至少需要一条分支（cases 不能为空）"
+                ));
+            }
+            let mut seen = HashSet::new();
+            for (index, case) in cases.iter().enumerate() {
+                let Some(case) = case.as_object() else {
+                    return Err(format!(
+                        "节点 {id}（condition）的第 {} 条分支必须是对象",
+                        index + 1
+                    ));
+                };
+                let port = case.get("id").and_then(Value::as_str);
+                let valid_port = port.is_some_and(|port| {
+                    !port.is_empty()
+                        && port.len() <= CONDITION_PORT_MAX_BYTES
+                        && !port.chars().any(char::is_whitespace)
+                });
+                let Some(port) = port.filter(|_| valid_port) else {
+                    return Err(format!(
+                        "节点 {id}（condition）的第 {} 条分支缺少合法的 id（非空、无空白、≤ {CONDITION_PORT_MAX_BYTES} 字节）",
+                        index + 1
+                    ));
+                };
+                if port == "in" || port == CONDITION_ELSE_PORT {
+                    return Err(format!(
+                        "节点 {id}（condition）的分支 id 不能用保留名 {port:?}（in 是入端口，else 是兜底端口）"
+                    ));
+                }
+                if !seen.insert(port) {
+                    return Err(format!("节点 {id}（condition）的分支 id 重复：{port}"));
+                }
+                if case
+                    .get("expr")
+                    .and_then(Value::as_str)
+                    .is_none_or(|e| e.trim().is_empty())
+                {
+                    return Err(format!(
+                        "节点 {id}（condition）的分支 {port} 缺少表达式 expr"
+                    ));
+                }
+                if case
+                    .get("label")
+                    .is_some_and(|label| !label.is_null() && !label.is_string())
+                {
+                    return Err(format!(
+                        "节点 {id}（condition）的分支 {port} 的 label 必须是字符串"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        (Some(_), _) => Err(format!(
+            "节点 {id}（condition）的 cases 必须是数组（每项 {{id, expr, label?}}）"
+        )),
+        (None, None) => Err(format!("节点 {id}（condition）缺少参数 cases")),
+    }
+}
+
 /// 图校验 / 重试策略 / 词汇表的表驱动单测。
 ///
 /// `validate` 是「建图即校验」的判官（DESIGN.md §4）。黑盒覆盖要起进程才知道
@@ -1366,8 +1510,7 @@ mod tests {
     fn node(id: &str, kind: &str) -> Value {
         let params = match kind {
             "script" => json!({"code": "return 1;"}),
-            "condition" => json!({"expr": "true"}),
-            "delay" => json!({"ms": 5}),
+            "condition" => json!({"cases": [{"id": "yes", "expr": "true"}]}),
             "sub_workflow" => json!({"workflow_id": "child"}),
             "http_call" => json!({"url": "http://127.0.0.1:1"}),
             _ => json!({}),
@@ -1436,7 +1579,11 @@ mod tests {
     #[test]
     fn duplicate_ids_blank_ids_and_unknown_types_are_rejected() {
         let dup = def(
-            vec![node("s", "start"), node("n", "script"), node("n", "delay")],
+            vec![
+                node("s", "start"),
+                node("n", "script"),
+                node("n", "human_task"),
+            ],
             vec![],
         );
         assert!(
@@ -1486,17 +1633,25 @@ mod tests {
         assert!(dupe.validate().unwrap_err().contains("重复的边"));
     }
 
-    /// 端口只允许出现在 condition 节点上，且取值必须是 true/false。
+    /// 端口只允许出现在 condition 节点上，且取值必须是该节点自己的分支 id
+    /// 或兜底端口（旧版写法 true/false，多分支写法 cases[].id + else）。
     #[test]
     fn condition_ports_only_on_condition_nodes() {
-        let ok = def(
-            vec![node("s", "start"), node("c", "condition")],
-            vec![json!({"from":"c","to":"s","port":"true"})],
+        // 旧版单条件写法：expr 为真走 true，否则 false——历史定义原样可过。
+        let legacy = def(
+            vec![
+                node("s", "start"),
+                json!({"id": "c", "type": "condition", "params": {"expr": "input.ok"}}),
+                node("t", "script"),
+                node("e", "end"),
+            ],
+            vec![
+                json!({"from":"s","to":"c"}),
+                json!({"from":"c","to":"t","port":"true"}),
+                json!({"from":"t","to":"e"}),
+            ],
         );
-        assert!(
-            ok.validate().is_err(),
-            "没有 end 会先失败；换 end 再看端口规则"
-        );
+        assert!(legacy.validate().is_ok(), "{:?}", legacy.validate());
 
         let with_ends = def(
             vec![
@@ -1507,7 +1662,7 @@ mod tests {
             ],
             vec![
                 json!({"from":"s","to":"c"}),
-                json!({"from":"c","to":"t","port":"true"}),
+                json!({"from":"c","to":"t","port":"yes"}),
                 json!({"from":"t","to":"e"}),
             ],
         );
@@ -1526,10 +1681,11 @@ mod tests {
                 json!({"from":"t","to":"e"}),
             ],
         );
-        assert!(bad_port
-            .validate()
-            .unwrap_err()
-            .contains("端口必须是 true/false"));
+        let err = bad_port.validate().unwrap_err();
+        assert!(
+            err.contains("端口必须是 yes/else"),
+            "报错应列出该节点全部合法端口：{err}"
+        );
 
         let stray_port = def(
             vec![node("s", "start"), node("n", "script"), node("e", "end")],
@@ -1640,8 +1796,7 @@ mod tests {
     fn node_params_are_validated_per_kind() {
         for (kind, params, needle) in [
             ("script", json!({}), "code"),
-            ("condition", json!({}), "expr"),
-            ("delay", json!({}), "ms"),
+            ("condition", json!({}), "cases"),
             ("sub_workflow", json!({}), "workflow_id"),
         ] {
             let d = def(
@@ -1686,7 +1841,7 @@ mod tests {
     }
 
     /// `${}` 模板参数在建图期放行、执行期判定（DESIGN.md §10.2、§10）：
-    /// 模板 ms / 模板 method 通过；裸数字串、标量 mapping 仍被拒绝。
+    /// 模板 method 通过；标量 mapping 仍被拒绝。
     #[test]
     fn template_params_pass_validation_while_ambiguous_forms_are_rejected() {
         /// 校验一个指定类型与参数的节点定义，返回校验结果。
@@ -1702,12 +1857,6 @@ mod tests {
             d.validate()
         }
 
-        assert!(check("delay", json!({"ms": "${input.tick}"})).is_ok());
-        assert!(
-            check("delay", json!({"ms": "5000"})).is_err(),
-            "裸数字串不留灰色地带"
-        );
-        assert!(check("delay", json!({"ms": "soon"})).is_err());
         assert!(check(
             "http_call",
             json!({"url": "http://x", "method": "${input.m}"})
@@ -1750,8 +1899,8 @@ mod tests {
             vec![node("s", "start"), node("c", "condition"), node("e", "end")],
             vec![
                 json!({"from":"s","to":"c"}),
-                json!({"from":"c","to":"e","port":"true"}),
-                json!({"from":"c","to":"e","port":"false"}),
+                json!({"from":"c","to":"e","port":"yes"}),
+                json!({"from":"c","to":"e","port":"else"}),
             ],
         );
         let err = dup.validate().unwrap_err();
@@ -1771,20 +1920,37 @@ mod tests {
             ],
             vec![
                 json!({"from":"s","to":"c"}),
-                json!({"from":"c","to":"t","port":"true"}),
-                json!({"from":"c","to":"f","port":"false"}),
+                json!({"from":"c","to":"t","port":"yes"}),
+                json!({"from":"c","to":"f","port":"else"}),
                 json!({"from":"t","to":"e"}),
             ],
         );
         assert!(distinct.validate().is_ok(), "{:?}", distinct.validate());
+        // 旧版写法的两个端口同样不得指向同一节点
+        let legacy_dup = def(
+            vec![
+                node("s", "start"),
+                json!({"id": "c", "type": "condition", "params": {"expr": "true"}}),
+                node("e", "end"),
+            ],
+            vec![
+                json!({"from":"s","to":"c"}),
+                json!({"from":"c","to":"e","port":"true"}),
+                json!({"from":"c","to":"e","port":"false"}),
+            ],
+        );
+        assert!(legacy_dup
+            .validate()
+            .unwrap_err()
+            .contains("多个端口不能指向同一节点"));
 
         // 同一对 (from,to) 重复边仍由「重复的边」规则先拦下（port 不同故不算重复）
         let same_target_same_port = def(
             vec![node("s", "start"), node("c", "condition"), node("e", "end")],
             vec![
                 json!({"from":"s","to":"c"}),
-                json!({"from":"c","to":"e","port":"true"}),
-                json!({"from":"c","to":"e","port":"true"}),
+                json!({"from":"c","to":"e","port":"yes"}),
+                json!({"from":"c","to":"e","port":"yes"}),
             ],
         );
         assert!(
@@ -1794,6 +1960,111 @@ mod tests {
                 .contains("重复的边"),
             "同端口重复边仍归「重复的边」规则"
         );
+    }
+
+    /// 多分支 condition 的参数规则：cases 非空、id 合法且唯一、不占保留名、
+    /// expr 非空；旧版 expr 写法与 cases 互斥。
+    #[test]
+    fn condition_cases_are_validated() {
+        let check = |params: Value| -> Result<(), String> {
+            validate_params(
+                &serde_json::from_value(json!({"id": "c", "type": "condition", "params": params}))
+                    .unwrap(),
+                NodeType::Condition,
+            )
+        };
+        // 合法：多分支 + 可选 label
+        assert!(check(json!({"cases": [
+            {"id": "big", "label": "大额", "expr": "input.amount > 1000"},
+            {"id": "mid", "expr": "input.amount > 100"}
+        ]}))
+        .is_ok());
+        // 合法：旧版单条件写法
+        assert!(check(json!({"expr": "input.ok"})).is_ok());
+        // 缺失 / 空数组 / 非数组 / 两种写法并存
+        assert!(check(json!({})).unwrap_err().contains("缺少参数 cases"));
+        assert!(check(json!({"cases": []}))
+            .unwrap_err()
+            .contains("至少需要一条分支"));
+        assert!(check(json!({"cases": "big"}))
+            .unwrap_err()
+            .contains("必须是数组"));
+        assert!(
+            check(json!({"cases": [{"id": "a", "expr": "true"}], "expr": "true"}))
+                .unwrap_err()
+                .contains("不能同时出现")
+        );
+        assert!(check(json!({"expr": "  "}))
+            .unwrap_err()
+            .contains("缺少参数 expr"));
+        // 分支项形态：非对象 / 缺 id / id 非法 / 保留名 / 重复 / 缺 expr / label 类型
+        assert!(check(json!({"cases": ["big"]}))
+            .unwrap_err()
+            .contains("必须是对象"));
+        assert!(check(json!({"cases": [{"expr": "true"}]}))
+            .unwrap_err()
+            .contains("缺少合法的 id"));
+        assert!(check(json!({"cases": [{"id": "  ", "expr": "true"}]}))
+            .unwrap_err()
+            .contains("缺少合法的 id"));
+        assert!(check(json!({"cases": [{"id": "a b", "expr": "true"}]}))
+            .unwrap_err()
+            .contains("缺少合法的 id"));
+        assert!(
+            check(json!({"cases": [{"id": "x".repeat(65), "expr": "true"}]}))
+                .unwrap_err()
+                .contains("缺少合法的 id")
+        );
+        assert!(check(json!({"cases": [{"id": "in", "expr": "true"}]}))
+            .unwrap_err()
+            .contains("保留名"));
+        assert!(check(json!({"cases": [{"id": "else", "expr": "true"}]}))
+            .unwrap_err()
+            .contains("保留名"));
+        assert!(check(
+            json!({"cases": [{"id": "a", "expr": "true"}, {"id": "a", "expr": "false"}]})
+        )
+        .unwrap_err()
+        .contains("id 重复"));
+        assert!(check(json!({"cases": [{"id": "a"}]}))
+            .unwrap_err()
+            .contains("缺少表达式"));
+        assert!(
+            check(json!({"cases": [{"id": "a", "expr": "true", "label": 7}]}))
+                .unwrap_err()
+                .contains("label 必须是字符串")
+        );
+    }
+
+    /// 端口推导与参数形态一致：多分支 = 分支 id + else；旧版 = true/false。
+    #[test]
+    fn condition_ports_follow_the_declared_cases() {
+        let multi = json!({"cases": [{"id": "big", "expr": "1"}, {"id": "mid", "expr": "0"}]});
+        assert_eq!(
+            condition_cases(&multi),
+            Some(vec![
+                ConditionCase {
+                    id: "big".into(),
+                    expr: "1".into()
+                },
+                ConditionCase {
+                    id: "mid".into(),
+                    expr: "0".into()
+                },
+            ])
+        );
+        assert_eq!(
+            condition_ports(&multi),
+            Some(vec!["big".into(), "mid".into(), "else".into()])
+        );
+        let legacy = json!({"expr": "input.ok"});
+        assert_eq!(
+            condition_ports(&legacy),
+            Some(vec!["true".into(), "false".into()])
+        );
+        // 不合法的形态不猜端口：留给建图期校验报错
+        assert_eq!(condition_ports(&json!({"cases": "big"})), None);
+        assert_eq!(condition_ports(&json!({})), None);
     }
 
     /// 重试策略的缺省值与夹取：至少一次、超大值夹到 u32::MAX。
@@ -1845,19 +2116,18 @@ mod tests {
             "end",
             "script",
             "condition",
-            "delay",
             "http_call",
             "human_task",
             "input",
             "sub_workflow",
             "harness",
             "email",
-            "parallel",
+            "llm",
         ] {
             let parsed = NodeType::parse(kind).unwrap_or_else(|| panic!("{kind} 应可解析"));
             assert_eq!(parsed.as_str(), kind, "{kind} 应原样往返");
         }
-        assert_eq!(NodeType::ALL.len(), 13, "新类型必须登记进 ALL");
+        assert_eq!(NodeType::ALL.len(), 11, "新类型必须登记进 ALL");
         for kind in NodeType::ALL {
             assert_eq!(
                 kind.descriptor()["type"],
@@ -1867,6 +2137,9 @@ mod tests {
         }
         assert!(NodeType::parse("nope").is_none());
         assert!(NodeType::parse("").is_none());
+        // 已删除的内置类型不再是词汇表成员：存量定义按「类型未知」诊断。
+        assert!(NodeType::parse("delay").is_none());
+        assert!(NodeType::parse("parallel").is_none());
 
         // http_call / harness / email 有外部副作用（崩溃后不可安全重放）
         for kind in [
@@ -1881,15 +2154,17 @@ mod tests {
             NodeType::Start,
             NodeType::End,
             NodeType::Script,
-            NodeType::Delay,
-            NodeType::Parallel,
+            NodeType::Condition,
+            NodeType::HumanTask,
+            NodeType::Input,
+            NodeType::SubWorkflow,
         ] {
             assert!(!kind.has_side_effect(), "{kind:?} 不该有副作用");
         }
     }
 
     #[test]
-    fn execution_slot_routes_egress_agent_and_parallel_without_a_second_table() {
+    fn execution_slot_routes_egress_agent_and_plugins_without_a_second_table() {
         let node = |kind: &str, params: serde_json::Value| -> Node {
             serde_json::from_value(json!({"id":"n","type":kind,"params":params})).unwrap()
         };
@@ -1912,10 +2187,10 @@ mod tests {
         assert_eq!(agent.execution_slot(), ExecutionSlot::Agent);
         assert_eq!(agent.plugin_type(), Some("harness"));
         assert!(agent.is_harness_agent());
-        let parallel = node("parallel", json!({}));
-        assert_eq!(parallel.execution_slot(), ExecutionSlot::Inline);
-        assert_eq!(parallel.plugin_type(), None);
-        assert!(!parallel.kind().unwrap().has_side_effect());
+        let condition = node("condition", json!({"cases": [{"id": "a", "expr": "true"}]}));
+        assert_eq!(condition.execution_slot(), ExecutionSlot::Inline);
+        assert_eq!(condition.plugin_type(), None);
+        assert!(!condition.kind().unwrap().has_side_effect());
         let dynamic = node("playwright", json!({}));
         assert_eq!(dynamic.execution_slot(), ExecutionSlot::Plugin);
         assert_eq!(dynamic.plugin_type(), Some("playwright"));
@@ -1978,12 +2253,14 @@ mod tests {
     }
 
     /// `opaque_params`（不参与 `${}` 展开的代码字段）只有 script.code 与
-    /// condition.expr 两个——harness.prompt / email.body 虽是 `x-widget: code`，
-    /// 但**要**被展开，所以不能带 `x-opaque`。
+    /// condition 的 cases / 旧版 expr——harness.prompt / email.body 虽是
+    /// `x-widget: code`，但**要**被展开，所以不能带 `x-opaque`。
     #[test]
     fn opaque_params_are_exactly_the_js_bearing_fields() {
         assert_eq!(NodeType::Script.opaque_params(), vec!["code"]);
-        assert_eq!(NodeType::Condition.opaque_params(), vec!["expr"]);
+        let mut condition = NodeType::Condition.opaque_params();
+        condition.sort_unstable();
+        assert_eq!(condition, vec!["cases", "expr"]);
         for kind in NodeType::ALL {
             let is_js_host = matches!(kind, NodeType::Script | NodeType::Condition);
             assert_eq!(

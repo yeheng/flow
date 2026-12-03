@@ -55,7 +55,7 @@ async fn sustained_mixed_business() {
     for (kind, params) in [
         ("http_call", json!({"url":format!("http://{addr}")})),
         ("script", json!({"code":"return {ok:true};"})),
-        ("delay", json!({"ms":100})),
+        ("input", json!({"fields":[]})),
         ("human_task", json!({})),
         ("human_task", json!({})),
     ] {
