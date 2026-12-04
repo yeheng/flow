@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-flow-facts = { path = "../flow-facts" }
+flow-facts = { path = "../core/flow-facts" }
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 serde.workspace = true

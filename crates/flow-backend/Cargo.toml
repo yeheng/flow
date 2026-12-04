@@ -10,13 +10,13 @@ default = []
 fault-injection = []
 
 [dependencies]
-flow-facts = { path = "../flow-facts" }
+flow-facts = { path = "../core/flow-facts" }
 aes-gcm = "0.10"
-flow-domain = { path = "../flow-domain" }
+flow-domain = { path = "../core/flow-domain" }
 flow-application = { path = "../flow-application" }
 flow-custom-node-catalog = { path = "../flow-custom-node-catalog" }
 flow-dispatcher = { path = "../flow-dispatcher" }
-flow-policy = { path = "../flow-policy" }
+flow-policy = { path = "../core/flow-policy" }
 flow-custom-node-sdk = { path = "../flow-custom-node-sdk" }
 flow-journal = { path = "../flow-journal", default-features = false, features = ["storage", "query"] }
 reqwest.workspace = true
@@ -49,7 +49,7 @@ fs2 = { workspace = true }
 futures = { workspace = true }
 flow-engine = { path = "../flow-engine" }
 tokio-tungstenite = { workspace = true }
-flow-dto = { path = "../flow-dto" }
+flow-dto = { path = "../contracts/flow-dto" }
 flow-config = { path = "../flow-config" }
 url = { workspace = true }
 

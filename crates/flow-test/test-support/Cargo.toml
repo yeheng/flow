@@ -12,7 +12,7 @@ publish = false
 # 它不依赖任何被测 crate。
 
 [dependencies]
-flow-rpc-contract = { path = "../../flow-rpc/contract" }
+flow-rpc-contract = { path = "../../contracts/flow-rpc-contract" }
 uuid = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }

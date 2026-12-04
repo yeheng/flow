@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-flow-rpc-contract = { path = "contract" }
-flow-domain = { path = "../flow-domain" }
-flow-dto = { path = "../flow-dto" }
+flow-rpc-contract = { path = "../contracts/flow-rpc-contract" }
+flow-domain = { path = "../core/flow-domain" }
+flow-dto = { path = "../contracts/flow-dto" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -21,7 +21,7 @@ axum = { workspace = true, features = ["ws"] }
 rustls = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
 flow-backend = { path = "../flow-backend" }
-flow-facts = { path = "../flow-facts" }
+flow-facts = { path = "../core/flow-facts" }
 flow-dispatcher = { path = "../flow-dispatcher" }
 flow-config = { path = "../flow-config" }
 sha2.workspace = true

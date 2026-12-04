@@ -20,7 +20,7 @@ publish = false
 
 [dependencies]
 flow-dispatcher = { path = "../../flow-dispatcher" }
-flow-domain = { path = "../../flow-domain" }
+flow-domain = { path = "../../core/flow-domain" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }
@@ -64,4 +64,4 @@ axum = { workspace = true }
 cron-parser = { workspace = true }
 sqlx = { workspace = true }
 libc = { workspace = true }
-flow-dto = { path = "../../flow-dto" }
+flow-dto = { path = "../../contracts/flow-dto" }

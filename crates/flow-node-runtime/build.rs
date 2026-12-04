@@ -25,9 +25,9 @@ fn main() {
     for dir in [
         "crates/flow-engine/src",
         "crates/flow-dispatcher/src",
-        "crates/flow-domain/src",
-        "crates/flow-dto/src",
-        "crates/flow-facts/src",
+        "crates/core/flow-domain/src",
+        "crates/contracts/flow-dto/src",
+        "crates/core/flow-facts/src",
         "crates/flow-node-runtime/src",
         "crates/flow-custom-node-catalog/src",
         "crates/flow-builtin-nodes/src",

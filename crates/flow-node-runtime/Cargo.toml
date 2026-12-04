@@ -17,14 +17,14 @@ custom-nodes = [
 ]
 
 [dependencies]
-flow-dto = { path = "../flow-dto" }
+flow-dto = { path = "../contracts/flow-dto" }
 flow-dispatcher = { path = "../flow-dispatcher" }
-flow-domain = { path = "../flow-domain" }
+flow-domain = { path = "../core/flow-domain" }
 flow-custom-node-catalog = { path = "../flow-custom-node-catalog", optional = true }
 postcard = { workspace = true, optional = true }
 flow-custom-node-sdk = { path = "../flow-custom-node-sdk", optional = true }
 flow-engine = { path = "../flow-engine" }
-flow-facts = { path = "../flow-facts" }
+flow-facts = { path = "../core/flow-facts" }
 flow-config = { path = "../flow-config", optional = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

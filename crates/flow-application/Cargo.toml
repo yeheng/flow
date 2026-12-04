@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-flow-domain = { path = "../flow-domain" }
-flow-facts = { path = "../flow-facts" }
+flow-domain = { path = "../core/flow-domain" }
+flow-facts = { path = "../core/flow-facts" }
 tokio.workspace = true
 tokio-util.workspace = true
 thiserror.workspace = true

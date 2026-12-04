@@ -18,7 +18,7 @@ publish = false
 
 [dependencies]
 flow-dispatcher = { path = "../../flow-dispatcher" }
-flow-domain = { path = "../../flow-domain" }
+flow-domain = { path = "../../core/flow-domain" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
@@ -40,7 +40,7 @@ flow-backend = { path = "../../flow-backend", features = ["fault-injection"] }
 flow-agent = { path = "../../flow-agent" }
 flow-journal = { path = "../../flow-journal", default-features = false, features = ["storage"] }
 flow-config = { path = "../../flow-config" }
-flow-dto = { path = "../../flow-dto" }
+flow-dto = { path = "../../contracts/flow-dto" }
 flow-rpc = { path = "../../flow-rpc" }
 # wire 级客户端/进程 harness 与 backend-e2e 共用一份（DESIGN.md §14）。
 flow-test-support = { path = "../test-support" }

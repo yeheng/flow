@@ -21,9 +21,9 @@ name = "flow-perf"
 path = "src/main.rs"
 
 [dependencies]
-flow-dto = { path = "../../flow-dto" }
+flow-dto = { path = "../../contracts/flow-dto" }
 flow-dispatcher = { path = "../../flow-dispatcher" }
-flow-domain = { path = "../../flow-domain" }
+flow-domain = { path = "../../core/flow-domain" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }

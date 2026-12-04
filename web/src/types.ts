@@ -144,7 +144,7 @@ export interface VersionMeta {
   created_at: string;
 }
 
-/** schedule.create / schedule.list 返回的 cron 调度（crates/flow-dto/src/lib.rs Schedule） */
+/** schedule.create / schedule.list 返回的 cron 调度（crates/contracts/flow-dto/src/lib.rs Schedule） */
 export interface Schedule {
   environment_id?: string | null;
   id: string;
@@ -170,7 +170,7 @@ export interface Webhook {
   invoke_key_hash?: string | null;
 }
 
-/** run.list / run.get 返回的运行记录（crates/flow-dto/src/lib.rs RunRecord） */
+/** run.list / run.get 返回的运行记录（crates/contracts/flow-dto/src/lib.rs RunRecord） */
 export interface RunRecord {
   id: string;
   workflow_id: string;
@@ -291,7 +291,7 @@ export interface FragmentEdge {
   targetHandle?: string | null;
 }
 
-/** 可复用节点模板（crates/flow-dto/src/lib.rs NodeTemplate） */
+/** 可复用节点模板（crates/contracts/flow-dto/src/lib.rs NodeTemplate） */
 export interface NodeTemplate {
   id: string;
   name: string;

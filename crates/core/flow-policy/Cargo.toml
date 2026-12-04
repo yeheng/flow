@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
-flow-dto = { path = "../flow-dto" }
+flow-dto = { path = "../../contracts/flow-dto" }
 
 [dev-dependencies]
 serde_json.workspace = true
