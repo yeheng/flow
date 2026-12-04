@@ -1,4 +1,4 @@
-use flow_dispatcher::workflow_agent::CONTROL_PATH;
+use flow_backend::workflow_agent_control::CONTROL_PATH;
 use flow_test_support::{
     call_json, io, publish_workflow, run_case_with_env, start_run, try_call_json,
     wait_run_terminal, Conn,

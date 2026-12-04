@@ -3,16 +3,16 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use flow_backend::workflow_agent_control::{
+    valid_digest, valid_name, AgentReport, ControlCall, ControlClient, ControlReply,
+    CustomNodeOffer, CONTROL_PATH, MAX_CONTROL_BYTES, REPORT_INTERVAL_SECS,
+};
 use flow_backend::{
     execution::{ExecutionMode, IpcOptions},
     journal::JournalBackend,
     workflow_run::{AgentFactCursor, QueuedRunCommand, RunBundle, MAX_BUNDLE_BYTES, ONLINE_LEASE},
 };
 use flow_dispatcher::execution_protocol::contract::{ExecutorInvocation, RUNTIME_ID};
-use flow_dispatcher::workflow_agent::{
-    valid_digest, valid_name, AgentReport, ControlCall, ControlClient, ControlReply,
-    CustomNodeOffer, CONTROL_PATH, MAX_CONTROL_BYTES, REPORT_INTERVAL_SECS,
-};
 use futures::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{

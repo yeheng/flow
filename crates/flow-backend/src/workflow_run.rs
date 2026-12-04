@@ -103,7 +103,7 @@ impl TriggerAuthorization {
             return self.run_id == root.run_id;
         }
         if self.run_id == root.run_id
-            || !flow_dispatcher::workflow_agent::valid_name(&self.run_id)
+            || !crate::workflow_agent_control::valid_name(&self.run_id)
             || self.path.len() > flow_domain::MAX_SUB_WORKFLOW_DEPTH as usize
         {
             return false;
@@ -181,7 +181,7 @@ pub struct AgentOutput {
 
 pub(crate) struct AgentRunGate {
     leases: RwLock<BTreeMap<String, Instant>>,
-    control: tokio::sync::watch::Receiver<Option<flow_dispatcher::workflow_agent::ControlClient>>,
+    control: tokio::sync::watch::Receiver<Option<crate::workflow_agent_control::ControlClient>>,
 }
 
 impl AgentRunGate {
@@ -427,9 +427,7 @@ impl JournalBackend {
     /// Enable the external execution gate before starting the local coordinator.
     pub fn enable_workflow_agent(
         &self,
-        control: tokio::sync::watch::Receiver<
-            Option<flow_dispatcher::workflow_agent::ControlClient>,
-        >,
+        control: tokio::sync::watch::Receiver<Option<crate::workflow_agent_control::ControlClient>>,
     ) -> Result<(), JournalError> {
         self.workflow_agent
             .set(AgentRunGate {

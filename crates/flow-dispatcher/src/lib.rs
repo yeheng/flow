@@ -91,4 +91,3 @@ pub async fn send_committed(
         .await
         .map_err(|_| JobError::Lost("executor session closed before commit confirmation".into()))
 }
-pub mod workflow_agent;

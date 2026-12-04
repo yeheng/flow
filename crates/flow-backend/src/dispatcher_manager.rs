@@ -2,13 +2,13 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
+use crate::workflow_agent_control::{
+    valid_digest, valid_name, valid_tag, AgentInvitation, AgentReport, AgentState, AgentView,
+    Enrollment, ExecutionPolicyView, OfflinePolicyView, AGENT_ONLINE_SECS,
+};
 use crate::{
     journal::JournalBackend,
     workflow_run::{RunBundle, MAX_BUNDLE_BYTES},
-};
-use flow_dispatcher::workflow_agent::{
-    valid_digest, valid_name, valid_tag, AgentInvitation, AgentReport, AgentState, AgentView,
-    Enrollment, ExecutionPolicyView, OfflinePolicyView, AGENT_ONLINE_SECS,
 };
 use flow_domain::journal_state::Run;
 use ring::signature::{Ed25519KeyPair, KeyPair};

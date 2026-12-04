@@ -14,13 +14,13 @@ use axum::{
     routing::get,
     Router,
 };
+use flow_backend::workflow_agent_control::{
+    valid_digest, valid_name, AgentReport, AgentState, ControlReply, ControlRequest, Enrollment,
+    CONTROL_PATH, MAX_CONTROL_BYTES,
+};
 use flow_backend::{
     dispatcher_manager::{DispatchError, DispatcherManager},
     journal::JournalBackend,
-};
-use flow_dispatcher::workflow_agent::{
-    valid_digest, valid_name, AgentReport, AgentState, ControlReply, ControlRequest, Enrollment,
-    CONTROL_PATH, MAX_CONTROL_BYTES,
 };
 use flow_rpc_contract::Method;
 use jsonrpsee::types::ErrorObjectOwned;

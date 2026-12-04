@@ -19,6 +19,7 @@ mod journal_commands;
 pub mod observation;
 pub mod secrets;
 pub mod secrets_store;
+pub mod workflow_agent_control;
 pub mod workflow_run;
 pub use journal_commands::{ProductCommand, WriteActor};
 pub mod bundle;
