@@ -1,7 +1,7 @@
 # playwright 插件 manifest（打包源头；部署时随 bin/ 一起拷入
 # <flow_home>/custom-nodes/playwright/）。
 #
-# 声明纪律见 docs/protocol/wire.md 与 crates/flow-config/src/plugin_manifest.rs：
+# 声明纪律见 docs/protocol/wire.md 与 crates/product/flow-config/src/custom_node_manifest.rs：
 # - runtime 用 node_types 路由派发，用 methods.invoke 调用；
 # - master/web 消费 ui 段（调色板 / 参数表单 / 运行视图）；
 # - 协议快筛用 protocol（握手仍是权威裁决）。

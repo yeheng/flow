@@ -22,7 +22,7 @@ name = "flow-harness-node"
 path = "src/main.rs"
 
 [dependencies]
-flow-custom-node-sdk = { path = "../../../crates/flow-custom-node-sdk" }
+flow-custom-node-sdk = { path = "../../../crates/custom-nodes/flow-custom-node-sdk" }
 agent-core = { path = "../agent-core" }
 agent-host = { path = "../agent-host" }
 # 方法层 wire 契约（DTO/错误码单一来源；投影与摘要在本包）

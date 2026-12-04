@@ -23,8 +23,8 @@ name = "flow_cli"
 path = "src/lib.rs"
 
 [dependencies]
-flow-rpc-contract = { path = "../contracts/flow-rpc-contract" }
-flow-dto = { path = "../contracts/flow-dto" }
+flow-rpc-contract = { path = "../../contracts/flow-rpc-contract" }
+flow-dto = { path = "../../contracts/flow-dto" }
 uuid = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

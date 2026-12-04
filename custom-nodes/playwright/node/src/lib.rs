@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn output_budget_matches_runtime_store_value_budget() {
         let runtime_src =
-            include_str!("../../../../crates/flow-node-runtime/src/task/custom_nodes.rs");
+            include_str!("../../../../crates/execution/flow-node-runtime/src/task/custom_nodes.rs");
         // plugin_node 的输出落账行：`store_value(audit, &self.journal_id, &output_value, <budget>)`
         // runtime 侧预算是裸字面量 `8 * 1024 * 1024`（无具名常量可引）。
         // 这里把它按字面写死并断言两处同值：任一侧改了，这个测试就红，

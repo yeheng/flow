@@ -12,7 +12,7 @@ export interface ValidationError {
 }
 
 /**
- * 保存前的前端预校验，规则对齐 crates/flow-engine/src/model.rs Definition::validate；
+ * 保存前的前端预校验，规则对齐 crates/core/flow-domain/src/model.rs Definition::validate；
  * 另加两项前端元数据可做的检查：max_instances 上限与 params_schema required 非空。
  * 服务端 validate 仍是最终裁决。
  */

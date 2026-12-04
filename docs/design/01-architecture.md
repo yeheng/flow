@@ -25,31 +25,37 @@ flow 是一个**工作流执行引擎**：发布不可变的流程定义（DAG�
 
 ```text
 crates/
-├── flow-dto                  领域 DTO、状态词汇和权限请求形状
-├── flow-facts                事实、事务、值描述符及有界编码
-├── flow-domain               工作流定义、图校验和确定性状态折叠
-├── flow-policy               依据冻结策略和显式时间裁决权限
-├── flow-application          托管提交端口、状态发布、待调度集合
-├── flow-journal              SQLite 单写者、同库只读查询、离线维护
-├── flow-backend              托管 Run、冻结快照、权限与执行装配
-│   └── src/                  custom_node_* 管理发布，resident_service 管理常驻进程
-├── flow-config               配置、custom-node.toml 解析、安装根及发布锁
-├── flow-custom-node-catalog  清单发现、类型归属、冲突诊断、内容身份
-├── flow-custom-node-sdk      protocol/ 为线协议，ipc/ 为进程通道
-├── flow-engine               执行共享错误、日志和超时
-├── flow-dispatcher           Worker IPC 协议、进程池和任务派发
-├── flow-builtin-nodes        编译进 Worker 的内置执行实现
-├── flow-node-runtime         flow-executor、节点执行与自定义节点会话
-├── flow-agent                远程 Worker 中继与整次工作流 Agent
-├── flow-workflow             独立内存工作流，默认可装配 IPC Worker
-├── flow-rpc                  产品 RPC、cron、webhook 与下载
-│   └── contract/             flow-rpc-contract，方法目录与回执查询键
-├── flow-cli                  RPC 命令行客户端
+├── core/
+│   ├── flow-domain               工作流定义、图校验和状态折叠
+│   ├── flow-facts                事实、事务、值描述符及有界编码
+│   └── flow-policy               冻结策略与权限裁决
+├── contracts/
+│   ├── flow-dto                  共享状态词汇、权限与产品数据形状
+│   └── flow-rpc-contract         RPC 方法目录与回执查询键
+├── workflow/
+│   ├── flow-application          托管提交端口、状态发布、待调度集合
+│   ├── flow-workflow             独立内存工作流，默认可装配 IPC Worker
+│   └── flow-backend              托管 Run、整工作流 Runner 控制、权限与执行装配
+├── storage/
+│   └── flow-journal              SQLite 单写者、同库只读查询、离线维护
+├── execution/
+│   ├── flow-dispatcher           Worker IPC 协议、进程池和任务派发
+│   ├── flow-node-runtime         flow-executor、节点执行与自定义节点会话
+│   ├── flow-builtin-nodes        编译进 Worker 的内置执行实现
+│   └── flow-engine               执行共享错误、日志和超时
+├── custom-nodes/
+│   ├── flow-custom-node-sdk      protocol/ 为线协议，ipc/ 为进程通道
+│   └── flow-custom-node-catalog  清单发现、类型归属、冲突诊断、内容身份
+├── product/
+│   ├── flow-config               配置、custom-node.toml 解析、安装根及发布锁
+│   ├── flow-rpc                  产品 RPC、cron、webhook 与下载
+│   ├── flow-cli                  RPC 命令行客户端
+│   └── flow-agent                远程 Worker 中继与整工作流 Runner
 └── flow-test/
-    ├── test-support          共享测试设施
-    ├── e2e                   单机端到端
-    ├── e2e-remote            远程端到端
-    └── performance           性能压测
+    ├── test-support              共享测试设施
+    ├── e2e                       单机端到端
+    ├── e2e-remote                远程端到端
+    └── performance               性能压测
 
 custom-nodes/
 ├── harness/                 node/、protocol/、agent-core/、agent-host/
@@ -78,7 +84,7 @@ custom-nodes/
 | `flow-script-worker` | flow-builtin-nodes | 独立 `script.v1` Worker |
 | `flow-workflow` | flow-workflow | 内存 FSM 运行器，经 IPC 派发计算节点 |
 | `flow-executor` | flow-node-runtime | 受管理执行子进程（通道 FD 经 argv `--channel-fd` 传递） |
-| `flow-agent` | flow-agent | 受信任远程执行中继 |
+| `flow-agent` | flow-agent | 远程 Worker 中继与整工作流 Runner |
 | `flow-journal-tool` | flow-journal | journal 离线维护（verify/rebuild-index/backup） |
 | `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy），含 `check-projection` 事实重放校验 |
 | `flow-journal-bench` | flow-journal | journal 写入基准 |
@@ -118,7 +124,8 @@ flow-remote-e2e ──> flow-agent 等各集成测试目标
 SQLite 和磁盘读写由 `flow-journal` 提供。工作流
 仍由 `flow-backend` 解释节点和持久化结果。`execution::workflow_task` 将已提交的
 节点尝试和执行快照装配为工作流载荷，再走共用的进程池、发送及完成确认入口。
-工作流现有 `Execute` 与 v8 帧索引保留，旧执行器和远程中继沿用这条路径。
+工作流节点沿此链路使用 v9 帧。整工作流 Runner 使用后端的
+`workflow_agent_control` 契约，经 RPC 层提供的 `/workflow-agents/v1` 建立控制会话。
 
 `flow-backend` 为 `flow-application` 装配 Journal 写入，本地和远程派发由后端协调器装配。
 提交端口保证事实、投影和暂存正文原子写入，应用层在落盘后发布状态。
@@ -149,8 +156,8 @@ SQLite 和磁盘读写由 `flow-journal` 提供。工作流
 通用 `ExecuteJob`。该命令用节点执行 ID 引用同一会话里已经装配的冻结值，不重复传输。
 Worker 构造同一个 `ScriptTask`。完成后，沿用工作流审计流和 `ResultCommitted` 屏障。
 本地 Condition 通过独立的 `prepared-condition-job-v1` 能力走同一握手。工作流节点适配
-仍把表达式值转换成真假分支标记，协调器在结果提交后推进对应的后继。只支持 Script
-扩展的执行器仍用原 v8 `Execute` 执行 Condition。
+返回选中的分支端口名，协调器在结果提交后推进对应的后继。未协商此能力的 v9
+执行器通过 `Execute` 执行 Condition。
 
 `flow-custom-node-catalog` 向后端的发布校验和 Worker 的启动路由提供同一套发现规则。
 目录扫描统一决定节点归属和冲突，默认注册复用同一份兼容表。内容授予与进程启动
@@ -217,7 +224,7 @@ Harness 的本地命令模式仍走内置执行路径。需要自定义节点的
 `AgentHello` 通告。主进程按 Run 冻结的节点类型、包 ID 和内容哈希预留兼容槽位。
 兼容槽位忙时，节点留在队列中。内置任务优先使用基础 Worker，空闲自定义节点包 Worker
 也可执行内置任务。Agent 每次绑定核对实际构建类型，Worker 在申请许可和启动自定义节点包前
-分别复核冻结身份以及文件内容。仅有旧 v8 Agent 的部署沿用原有构建类型路由。
+分别复核冻结身份以及文件内容。Agent 与主进程握手时必须使用同一协议版本。
 共享节点包目录的受管发布写入代际编号。本地池在下一次派发时换代，旧租约完成后回收。
 远程 Agent 探测新代际，通过现有容量报告刷新清单，活动派发保留原有连接和进程。
 
@@ -264,7 +271,7 @@ graph TB
         DISK[("data_dir/flow.sqlite<br/>事实 + 当前状态 + 回执 + BLOB")]
     end
 
-    subgraph L3["链路 3：执行面（v8 postcard 单流 IPC）"]
+    subgraph L3["链路 3：执行面（v9 postcard 单流 IPC）"]
         POOL["ExecutorPool<br/>x_max 个子进程"]
         EX["flow-executor<br/>节点语义唯一居所"]
         AM["AgentManager<br/>mTLS / WSS（地址由配置指定）"]
@@ -295,7 +302,7 @@ graph TB
 
 1. master↔executor 是同一种 IPC 协议；master = backend（单机）或 agent（远程中继）。
 2. `flow-executor` 执行内置节点并调用自定义节点进程。Master 冻结执行条件、裁决权限并调度。
-3. 协议 v8 postcard 单流：控制与数据复用**同一条双向流、同一个 `Message` 枚举**，
+3. 协议 v9 postcard 单流：控制与数据复用**同一条双向流、同一个 `Message` 枚举**，
    帧格式唯一——`u32 body_len(大端) | postcard(Message)`。没有独立的 data 通道、
    没有帧内 1 字节 `kind`：**postcard 的变体索引即帧类型**，`TransferChunk` 的
    二进制体由 postcard 原生承载（len varint + 原始字节，无 base64、无 JSON meta
@@ -317,7 +324,7 @@ graph TB
 | 模式 | 平台 | 节点执行位置 | 备注 |
 | --- | --- | --- | --- |
 | `ipc` | 全平台（缺省） | `flow-executor` 子进程 | 执行器缺失/协议版本不符直接失败，不静默回退 |
-| `remote` | 全平台 | 经 `flow-agent` 中继的远端执行器 | 单条 mTLS 或 WSS（v8 postcard 单流）；`mode=remote` 时 `[execution.remote]` 必填 |
+| `remote` | 全平台 | 经 `flow-agent` 中继的远端执行器 | 单条 mTLS 或 WSS（v9 postcard 单流）；`mode=remote` 时 `[execution.remote]` 必填 |
 | `in_process` | **已删除** | — | 全平台配置即报错；`ExecutionMode` enum 只剩 `Ipc` |
 
 执行模式在**配置期与装配期双重把关**：`flow-config` 的 validate 在任何平台拒绝

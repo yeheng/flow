@@ -22,7 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 flow-dto = { path = "../../contracts/flow-dto" }
-flow-dispatcher = { path = "../../flow-dispatcher" }
+flow-dispatcher = { path = "../../execution/flow-dispatcher" }
 flow-domain = { path = "../../core/flow-domain" }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -31,9 +31,9 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 jsonrpsee = { version = "0.26", features = ["client", "ws-client"] }
-flow-rpc = { path = "../../flow-rpc" }
+flow-rpc = { path = "../../product/flow-rpc" }
 
-flow-config = { path = "../../flow-config" }
+flow-config = { path = "../../product/flow-config" }
 flow-test-support = { path = "../test-support" }
 rustls = { workspace = true }
 

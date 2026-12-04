@@ -953,7 +953,7 @@ mod plugin_invoke_error_tests {
     /// `ENVIRONMENT_ERROR` 同值（自定义节点包 lib.rs 是另一侧的唯一来源）。
     #[test]
     fn definite_plugin_error_codes_are_pinned() {
-        let plugin_lib = include_str!("../../../../custom-nodes/playwright/node/src/lib.rs");
+        let plugin_lib = include_str!("../../../../../custom-nodes/playwright/node/src/lib.rs");
         let declared = plugin_lib
             .lines()
             .find(|line| line.starts_with("pub const ENVIRONMENT_ERROR: i64 ="))

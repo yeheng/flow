@@ -20,7 +20,7 @@ name = "flow-playwright-node"
 path = "src/main.rs"
 
 [dependencies]
-flow-custom-node-sdk = { path = "../../../crates/flow-custom-node-sdk" }
+flow-custom-node-sdk = { path = "../../../crates/custom-nodes/flow-custom-node-sdk" }
 libc = { workspace = true }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
@@ -31,4 +31,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
 
 [dev-dependencies]
-flow-config = { path = "../../../crates/flow-config" }
+flow-config = { path = "../../../crates/product/flow-config" }

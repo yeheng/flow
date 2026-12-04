@@ -19,7 +19,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-flow-dispatcher = { path = "../../flow-dispatcher" }
+flow-dispatcher = { path = "../../execution/flow-dispatcher" }
 flow-domain = { path = "../../core/flow-domain" }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -30,8 +30,8 @@ chrono = { workspace = true, features = ["clock"] }
 jsonrpsee = { version = "0.26", features = ["client", "ws-client", "server"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 flow-backend = { path = "../../workflow/flow-backend" }
-flow-rpc = { path = "../../flow-rpc" }
-flow-config = { path = "../../flow-config" }
+flow-rpc = { path = "../../product/flow-rpc" }
+flow-config = { path = "../../product/flow-config" }
 flow-test-support = { path = "../test-support" }
 rustls = { workspace = true }
 

@@ -15,8 +15,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 flow-backend = { path = "../../crates/workflow/flow-backend" }
-flow-config = { path = "../../crates/flow-config" }
-flow-rpc = { path = "../../crates/flow-rpc" }
+flow-config = { path = "../../crates/product/flow-config" }
+flow-rpc = { path = "../../crates/product/flow-rpc" }
 jsonrpsee = { version = "0.26", features = ["server"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

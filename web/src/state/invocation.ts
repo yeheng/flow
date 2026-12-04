@@ -1,6 +1,6 @@
 /**
  * webhook 调用合同的前端逻辑：版本固定 + 调用密钥（服务端只存 SHA-256 哈希）
- * + 调用/查询示例。路由见 crates/flow-rpc/src/journal_triggers.rs：
+ * + 调用/查询示例。路由见 crates/product/flow-rpc/src/journal_triggers.rs：
  * POST /invoke/{token}（Bearer 调用密钥 + Idempotency-Key）→ 202 受理回执；
  * GET /invocations/{run_id}（Bearer run_token）→ 结果/订阅/交付/取消。
  */

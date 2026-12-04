@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-flow-config = { path = "../flow-config" }
-flow-domain = { path = "../core/flow-domain" }
+flow-config = { path = "../../product/flow-config" }
+flow-domain = { path = "../../core/flow-domain" }
 flow-custom-node-sdk = { path = "../flow-custom-node-sdk" }
 serde_json.workspace = true
 sha2.workspace = true

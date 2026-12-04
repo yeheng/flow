@@ -14,7 +14,7 @@ path = "src/main.rs"
 required-features = ["ipc"]
 
 [dependencies]
-flow-dispatcher = { path = "../../flow-dispatcher", optional = true }
+flow-dispatcher = { path = "../../execution/flow-dispatcher", optional = true }
 flow-domain = { path = "../../core/flow-domain" }
 flow-facts = { path = "../../core/flow-facts" }
 chrono = { workspace = true, features = ["clock"] }

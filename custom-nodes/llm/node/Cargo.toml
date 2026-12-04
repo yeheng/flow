@@ -19,7 +19,7 @@ name = "flow-llm-node"
 path = "src/main.rs"
 
 [dependencies]
-flow-custom-node-sdk = { path = "../../../crates/flow-custom-node-sdk" }
+flow-custom-node-sdk = { path = "../../../crates/custom-nodes/flow-custom-node-sdk" }
 
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }

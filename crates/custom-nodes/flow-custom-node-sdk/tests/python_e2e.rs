@@ -49,7 +49,7 @@ fn python3() -> Option<PathBuf> {
 
 fn plugin_py_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/custom-node-py")
+        .join("../../../examples/custom-node-py")
         .canonicalize()
         .expect("examples/custom-node-py exists")
 }

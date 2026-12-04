@@ -1,4 +1,4 @@
-// 与 crates/flow-engine/src/model.rs、crates/flow-rpc/src/lib.rs 的 JSON 结构逐字段对齐
+// 与 crates/core/flow-domain/src/model.rs、crates/product/flow-rpc/src/lib.rs 的 JSON 结构逐字段对齐
 
 export interface Position {
   x: number;
@@ -318,7 +318,7 @@ export interface SecretInfo {
   source: "stored" | "env" | "environment";
 }
 
-// ---- 统一配置（crates/flow-config/src/lib.rs Config；分区形状对齐） ----
+// ---- 统一配置（crates/product/flow-config/src/lib.rs Config；分区形状对齐） ----
 
 export interface ServerConfig {
   scheduler_enabled: boolean;
@@ -424,7 +424,7 @@ export interface NodeApprovalSummary {
   decision: ApprovalDecision | null;
 }
 
-/** run.timeline 节点条目（crates/flow-rpc/src/lib.rs timeline_value） */
+/** run.timeline 节点条目（crates/product/flow-rpc/src/lib.rs timeline_value） */
 export interface TimelineNode {
   wait?: { kind: string; child_run_id?: string | null } | null;
   operation_id?: string | null;
@@ -451,7 +451,7 @@ export interface TimelineNode {
 /** run.adjudicate 的人工决定：接受产出 / 人工授权重发 / 判定失败（服务端词汇表） */
 export type AdjudicateDecision = "accept_output" | "retry" | "failed";
 
-/** 节点日志级别/来源（与 crates/flow-engine/src/event.rs 的词汇表对齐） */
+/** 节点日志级别/来源（与 crates/execution/flow-engine/src/log_types.rs 的词汇表对齐） */
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export type LogStream = "engine" | "stdout" | "stderr";
 

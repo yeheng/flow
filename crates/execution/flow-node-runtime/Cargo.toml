@@ -17,15 +17,15 @@ custom-nodes = [
 ]
 
 [dependencies]
-flow-dto = { path = "../contracts/flow-dto" }
+flow-dto = { path = "../../contracts/flow-dto" }
 flow-dispatcher = { path = "../flow-dispatcher" }
-flow-domain = { path = "../core/flow-domain" }
-flow-custom-node-catalog = { path = "../flow-custom-node-catalog", optional = true }
+flow-domain = { path = "../../core/flow-domain" }
+flow-custom-node-catalog = { path = "../../custom-nodes/flow-custom-node-catalog", optional = true }
 postcard = { workspace = true, optional = true }
-flow-custom-node-sdk = { path = "../flow-custom-node-sdk", optional = true }
+flow-custom-node-sdk = { path = "../../custom-nodes/flow-custom-node-sdk", optional = true }
 flow-engine = { path = "../flow-engine" }
-flow-facts = { path = "../core/flow-facts" }
-flow-config = { path = "../flow-config", optional = true }
+flow-facts = { path = "../../core/flow-facts" }
+flow-config = { path = "../../product/flow-config", optional = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 serde = { workspace = true }
@@ -43,7 +43,7 @@ futures = { workspace = true, optional = true }
 # harness agent 运行时整体住在独立节点进程里；
 # 这里只链接其 lib 的 wire 类型（方法层契约的唯一来源），运行时不进进程。
 # harness 方法层 wire 契约（DTO/错误码）：只依赖协议，不依赖 agent 实现
-flow-harness-protocol = { path = "../../custom-nodes/harness/protocol", optional = true }
+flow-harness-protocol = { path = "../../../custom-nodes/harness/protocol", optional = true }
 # 内置节点实现（T4）：Script/Condition 求值
 flow-builtin-nodes = { path = "../flow-builtin-nodes" }
 

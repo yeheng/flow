@@ -98,7 +98,7 @@ flow-cli journal agents permission build-a WORKFLOW_ID --allow true
 flow-agent --master-url wss://flow.example.com/workflow-agents/v1 --agent-id build-a
 ```
 
-Runner 的入口是 `crates/flow-agent/src/main.rs`。从 CI 下载目标平台对应的
+Runner 的入口是 `crates/product/flow-agent/src/main.rs`。从 CI 下载目标平台对应的
 `flow-<target>` artifact，解开其中的 zip 后，将 `flow-agent` 与 `flow-executor`
 放在 Runner 主机的同一目录。Windows 上两者均带 `.exe` 后缀。
 也可从仓库根目录运行 `cargo build --locked --release -p flow-agent -p flow-node-runtime --bins`。
@@ -591,10 +591,10 @@ flow-journal-bench
 
 ### 分发
 
-harness agent 模式**内联在 flow-executor 内执行**（conga-host 无头装配，
-无独立 runner 二进制）：分发面与 command 模式完全一致，无需额外二进制。
-executor 依赖 conga 固定 rev（见 `crates/flow-node-runtime/Cargo.toml`），rev
-变更需全量回归 agent e2e；master/executor 仍按 `RUNTIME_ID` 锁步升级。
+Harness 的 agent 模式由自定义节点包 `harness-agent` 提供。部署时将清单与
+`flow-harness-node` 一起安装到目标 Worker 的自定义节点目录。
+执行器通过 `flow-harness-protocol` 与节点进程通信，master 和执行器
+仍按执行协议版本与 `RUNTIME_ID` 校验兼容性。
 
 ### 配置与密钥
 
@@ -640,7 +640,7 @@ executor 依赖 conga 固定 rev（见 `crates/flow-node-runtime/Cargo.toml`）�
 ### 可重复的 agent 混合负载验收
 
 ```sh
-cargo build --locked --offline --release -p flow-executor -p backend-perf --bin flow-executor --bin flow-capacity
+cargo build --locked --offline --release -p flow-node-runtime -p flow-perf --bin flow-executor --bin flow-capacity
 ./target/release/flow-capacity agent-soak /tmp/flow-agent-soak /tmp/flow-agent-soak.json 180 ./target/release/flow-executor
 ```
 
