@@ -10,7 +10,7 @@ case "$TARGET" in
 esac
 cd "$ROOT"
 cargo build --locked --release -p flow-node-runtime --bin flow-executor --target "$TARGET"
-BIN="target/$TARGET/release/flow-executor$EXT"
+BIN="${CARGO_TARGET_DIR:-target}/$TARGET/release/flow-executor$EXT"
 if [ "$EXT" = .exe ] && [ "$(head -c 2 "$BIN")" != MZ ]; then
     echo "Windows executor is not a PE executable: $BIN" >&2
     exit 1

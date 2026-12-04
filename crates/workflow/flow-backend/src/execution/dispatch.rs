@@ -214,8 +214,8 @@ impl IpcDispatcher {
 /// [`fault::checkpoint`] 立即返回。用于在持久化前后、Permit 发送前后、
 /// ResultCommitted 前后确定性断线/取消——代替依赖 sleep 的竞态复现。
 /// 注册表全局唯一：使用注入的测试必须串行场景。
-/// 仅测试构建与 `fault-injection` feature 编译进二进制（集成测试经
-/// flow-backend 的 dev 自依赖启用该 feature）；生产构建用下方空壳，
+/// 单元测试与 `fault-injection` feature 启用检查点；远程集成测试套件
+/// 通过 dev-dependency 启用该 feature。生产构建用下方空壳，
 /// 注册表与同步原语不进产物。
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault {

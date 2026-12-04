@@ -5,8 +5,7 @@ edition.workspace = true
 
 [features]
 default = []
-# 确定性故障注入（dispatch::fault）：生产构建为空壳；集成测试经下方
-# dev 自依赖启用（tokio 同款模式），`cargo test` 无需手工 --features。
+# 确定性故障注入（dispatch::fault）：远程测试套件通过 dev-dependency 启用。
 fault-injection = []
 
 [dependencies]

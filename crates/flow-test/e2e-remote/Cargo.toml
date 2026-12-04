@@ -6,8 +6,7 @@
 # - journal_fault_matrix：授权/结果提交四时点故障注入（确定性检查点）；
 # - journal_raw_transfer：本地 IPC 与远程 agent 两条接入的大载荷等价性；
 #
-# fault-injection 经本 crate 的依赖常开（对 flow-backend 的 dev 自依赖已随
-# 迁移移除）；产品构建不受影响（publish = false，不进产品二进制）。
+# 故障检查点只在本套件的测试依赖中启用。
 #
 # 运行：cargo test -p remote-e2e
 [package]
@@ -34,9 +33,6 @@ tempfile = "3"
 parking_lot = { workspace = true }
 tracing-subscriber = { workspace = true }
 tokio-util = { workspace = true }
-# fault-injection：journal_fault_matrix 的确定性检查点注入（产品构建空壳，
-# 只有测试依赖链上启用）。
-flow-backend = { path = "../../workflow/flow-backend", features = ["fault-injection"] }
 flow-agent = { path = "../../product/flow-agent" }
 flow-journal = { path = "../../storage/flow-journal", default-features = false, features = ["storage"] }
 flow-config = { path = "../../product/flow-config" }
@@ -44,3 +40,6 @@ flow-dto = { path = "../../contracts/flow-dto" }
 flow-rpc = { path = "../../product/flow-rpc" }
 # wire 级客户端/进程 harness 与 backend-e2e 共用一份（DESIGN.md §14）。
 flow-test-support = { path = "../test-support" }
+
+[dev-dependencies]
+flow-backend = { path = "../../workflow/flow-backend", features = ["fault-injection"] }
