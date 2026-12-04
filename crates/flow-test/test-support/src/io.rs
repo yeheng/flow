@@ -384,19 +384,21 @@ pub struct LocalDeployment {
 impl LocalDeployment {
     pub fn copy_to(root: &Path) -> std::io::Result<Self> {
         std::fs::create_dir(root)?;
-        for (source, name) in [
-            (journal_dev_bin(), "flow-journal-dev"),
-            (executor_bin(), "flow-executor"),
-        ] {
-            std::fs::copy(source, root.join(name))?;
-        }
-        Ok(Self {
+        let deployment = Self {
             root: root.to_owned(),
-        })
+        };
+        std::fs::copy(journal_dev_bin(), deployment.bin("flow-journal-dev"))?;
+        std::fs::copy(executor_bin(), deployment.executor())?;
+        Ok(deployment)
+    }
+
+    fn bin(&self, name: &str) -> PathBuf {
+        self.root
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     }
 
     pub fn executor(&self) -> PathBuf {
-        self.root.join("flow-executor")
+        self.bin("flow-executor")
     }
 
     pub fn command(&self, program: &Path) -> tokio::process::Command {
@@ -414,7 +416,7 @@ impl LocalDeployment {
     }
 
     pub fn journal(&self, data: &Path) -> tokio::process::Command {
-        let mut cmd = self.command(&self.root.join("flow-journal-dev"));
+        let mut cmd = self.command(&self.bin("flow-journal-dev"));
         cmd.arg("--data-dir").arg(data);
         cmd
     }
