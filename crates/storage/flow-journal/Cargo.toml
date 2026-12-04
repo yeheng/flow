@@ -12,7 +12,7 @@ query = ["storage", "dep:sqlx"]
 cli = ["storage", "dep:clap"]
 
 [dependencies]
-flow-facts = { path = "../core/flow-facts" }
+flow-facts = { path = "../../core/flow-facts" }
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true
@@ -39,4 +39,4 @@ name = "flow-journal-bench"
 required-features = ["cli"]
 
 [dev-dependencies]
-flow-test-support = { path = '../flow-test/test-support' }
+flow-test-support = { path = "../../flow-test/test-support" }

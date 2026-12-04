@@ -188,7 +188,7 @@ export interface RunRecord {
   ended_at: string | null;
 }
 
-/** run.compare 的一处差异（crates/flow-backend/src/regression.rs compare_runs） */
+/** run.compare 的一处差异（crates/workflow/flow-backend/src/regression.rs compare_runs） */
 export interface RunComparisonDifference {
   /**
    * 差异路径，句点分段：

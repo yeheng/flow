@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 /// 随包内置的 harness-agent manifest 副本（编译期嵌入；显式部署可覆盖）。
 const EMBEDDED_HARNESS_MANIFEST: &str =
-    include_str!("../../../custom-nodes/harness/node/custom-node.toml");
+    include_str!("../../../../custom-nodes/harness/node/custom-node.toml");
 
 /// 已安装自定义节点包的运行时形态：resolved 配置 + 快照冻结用的声明元数据。
 #[derive(Debug, Clone, PartialEq)]

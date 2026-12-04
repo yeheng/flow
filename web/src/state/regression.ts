@@ -1,7 +1,7 @@
 /**
  * 回归运行的前端纯逻辑：基线关系解析、run.compare 差异的可读化、
  * fixture 覆盖的 wire 归一化。
- * 服务端来源标记见 crates/flow-backend/src/regression.rs（source_detail = regression:<baseline>），
+ * 服务端来源标记见 crates/workflow/flow-backend/src/regression.rs（source_detail = regression:<baseline>），
  * 差异形状见 compare_runs 的返回（含子 run 递归与 request 指纹）。
  */
 import { runStatusLabel } from "./labels";

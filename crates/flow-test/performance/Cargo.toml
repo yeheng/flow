@@ -45,9 +45,9 @@ path = "src/capacity.rs"
 legacy-baseline = []
 
 [dependencies.flow-backend]
-path = "../../flow-backend"
+path = "../../workflow/flow-backend"
 [dependencies.flow-journal]
-path = "../../flow-journal"
+path = "../../storage/flow-journal"
 default-features = false
 features = ["storage"]
 [dependencies.sqlx]

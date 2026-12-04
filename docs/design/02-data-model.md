@@ -151,7 +151,7 @@ Wait       { kind: WaitKind, wake_at, child_run_id, output }
 
 ### 3.6 表与索引
 
-权威 DDL：[`flow-journal/src/schema.sql`](../../crates/flow-journal/src/schema.sql)。
+权威 DDL：[`flow-journal/src/schema.sql`](../../crates/storage/flow-journal/src/schema.sql)。
 
 | 表 | 职责 |
 | --- | --- |

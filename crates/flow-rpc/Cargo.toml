@@ -20,7 +20,7 @@ cron-parser = { workspace = true }
 axum = { workspace = true, features = ["ws"] }
 rustls = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
-flow-backend = { path = "../flow-backend" }
+flow-backend = { path = "../workflow/flow-backend" }
 flow-facts = { path = "../core/flow-facts" }
 flow-dispatcher = { path = "../flow-dispatcher" }
 flow-config = { path = "../flow-config" }

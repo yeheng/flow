@@ -29,7 +29,7 @@ uuid = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 jsonrpsee = { version = "0.26", features = ["client", "ws-client", "server"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-flow-backend = { path = "../../flow-backend" }
+flow-backend = { path = "../../workflow/flow-backend" }
 flow-rpc = { path = "../../flow-rpc" }
 flow-config = { path = "../../flow-config" }
 flow-test-support = { path = "../test-support" }
@@ -51,7 +51,7 @@ name = "flow-journal-server-e2e"
 path = "src/bin/flow-journal-server-e2e.rs"
 
 [dev-dependencies]
-flow-journal = { path = "../../flow-journal", default-features = false, features = ["storage", "query"] }
+flow-journal = { path = "../../storage/flow-journal", default-features = false, features = ["storage", "query"] }
 rusqlite = { workspace = true }
 tokio-tungstenite = { workspace = true }
 sha2 = { workspace = true }
