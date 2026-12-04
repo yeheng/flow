@@ -107,20 +107,22 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+
       - name: Rust 缓存
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: web/src-tauri
+          workspaces: |
+            .
+            web/src-tauri
           key: ${{ matrix.target }}
 
       - name: 安装前端依赖
         working-directory: web
         run: npm ci
 
-      # T6：桌面默认执行模式已切 ipc（unix）。flow-executor 作为 externalBin
-      # 随包分发（macOS 进 Contents/MacOS/、Linux 进 bin/，与主程序同目录，
-      # 满足 locate() 兄弟目录契约）。Windows 走 in_process 过渡态（B 方案），
-      # 脚本写占位文件跳过真实构建。
+      # 安装包将执行器作为同目录 sidecar 分发。
       - name: 构建执行器（externalBin）
         shell: bash
         run: sh scripts/build-desktop-executor.sh ${{ matrix.target }}
@@ -155,7 +157,7 @@ jobs:
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 
-      # 绿色版：免安装，zip 里只有一个改名后的主程序，解压即运行
+      # 绿色版：免安装，主程序和执行器一同解压。
       # （仍依赖系统 WebView2 运行时，Win11 与多数 Win10 已预装）。
       - name: 打包 zip（Windows 绿色版）
         if: runner.os == 'Windows'
@@ -166,7 +168,8 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          Compress-Archive -Path "portable/Flow.exe" -DestinationPath "staging/$name"
+          Copy-Item -ErrorAction Stop "web/src-tauri/bin/flow-executor-${{ matrix.target }}.exe" "portable/flow-executor.exe"
+          Compress-Archive -Path "portable/Flow.exe", "portable/flow-executor.exe" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 

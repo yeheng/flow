@@ -215,13 +215,20 @@ jobs:
         with:
           key: ${{ matrix.use-cross && 'cross-' || '' }}${{ matrix.target }}-build
       # shell: bash：Windows runner 走 git bash，三平台共用同一段脚本
-      - name: build workspace binaries (release)
+      - name: build distribution binaries (release)
         shell: bash
         run: |
+          set -euo pipefail
+          packages=(-p flow-cli -p flow-perf -p flow-rpc -p flow-e2e -p flow-agent -p flow-node-runtime)
+          bins=(--bin flow-cli --bin flow-perf --bin flow-journal-server --bin flow-journal-server-e2e --bin flow-agent --bin flow-executor)
+          deps=$(cargo tree "${packages[@]}" --locked --target ${{ matrix.target }} --edges normal,build,features --invert flow-backend)
+          if grep -F 'flow-backend feature "fault-injection"' <<< "$deps"; then
+            exit 1
+          fi
           if [ "${{ matrix.use-cross }}" = "true" ]; then
-            cross build --workspace --bins --release --locked --target ${{ matrix.target }}
+            cross build "${packages[@]}" "${bins[@]}" --release --locked --target ${{ matrix.target }}
           else
-            cargo build --workspace --bins --release --locked --target ${{ matrix.target }}
+            cargo build "${packages[@]}" "${bins[@]}" --release --locked --target ${{ matrix.target }}
           fi
       # flow-agent 启动时从同一目录查找 flow-executor。
       - name: 收集服务端、CLI 和 Runner 二进制
@@ -313,6 +320,10 @@ jobs:
         run: cargo check --workspace --locked --target x86_64-pc-windows-msvc
       - name: Executor environment policy tests
         run: cargo test -p flow-dispatcher --lib execution_protocol::environment --locked --target x86_64-pc-windows-msvc
+      - name: Run a workflow with the packaged sibling executor
+        run: |
+          cargo build -p flow-backend -p flow-node-runtime --bin flow-journal-dev --bin flow-executor --locked --target x86_64-pc-windows-msvc
+          cargo test -p flow-e2e --test journal_ipc_packaging --locked --target x86_64-pc-windows-msvc deployed_sibling_executor_runs_in_spaced_directory -- --exact
 
   # ---- 桌面端（Tauri）三平台构建：发版前的编译门禁 + 可下载 zip ----
   # 步骤与 release.yml 的 build job 保持同一套（那边额外校验 tag 版本并上传
@@ -379,10 +390,7 @@ jobs:
         working-directory: web
         run: npm ci
 
-      # T6：桌面默认执行模式已切 ipc（unix）。flow-executor 作为 externalBin
-      # 随包分发（macOS 进 Contents/MacOS/、Linux 进 bin/，与主程序同目录，
-      # 满足 locate() 兄弟目录契约）。Windows 走 in_process 过渡态（B 方案），
-      # 脚本写占位文件跳过真实构建。
+      # 安装包将执行器作为同目录 sidecar 分发。
       - name: 构建执行器（externalBin）
         shell: bash
         run: sh scripts/build-desktop-executor.sh ${{ matrix.target }}
@@ -417,7 +425,7 @@ jobs:
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 
-      # 绿色版：免安装，zip 里只有一个改名后的主程序，解压即运行
+      # 绿色版：免安装，主程序和执行器一同解压。
       # （仍依赖系统 WebView2 运行时，Win11 与多数 Win10 已预装）。
       - name: 打包 zip（Windows 绿色版）
         if: runner.os == 'Windows'
@@ -428,7 +436,8 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          Compress-Archive -Path "portable/Flow.exe" -DestinationPath "staging/$name"
+          Copy-Item -ErrorAction Stop "web/src-tauri/bin/flow-executor-${{ matrix.target }}.exe" "portable/flow-executor.exe"
+          Compress-Archive -Path "portable/Flow.exe", "portable/flow-executor.exe" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 

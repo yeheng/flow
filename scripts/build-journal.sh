@@ -6,7 +6,12 @@ DIST="$ROOT/dist/journal"
 cd "$ROOT"
 BINS="flow-journal-server flow-executor flow-harness-node flow-llm-node flow-agent flow-cli flow-journal-tool flow-journal-bench flow-journal-dev"
 mkdir -p "$DIST/bin"
-"$ROOT/scripts/release.sh" cargo build --release --workspace --locked "$@"
+for bin in $BINS; do
+  set -- "$@" --bin "$bin"
+done
+"$ROOT/scripts/release.sh" cargo build --release --locked \
+  -p flow-rpc -p flow-node-runtime -p flow-harness-node -p flow-llm-node \
+  -p flow-agent -p flow-cli -p flow-journal -p flow-backend "$@"
 for bin in $BINS; do
   cp "$ROOT/target/release/$bin" "$DIST/bin/$bin"
 done
