@@ -97,7 +97,7 @@ impl TaskRunner {
         url: &str,
         timeout_ms: u64,
         credential: Option<String>,
-    ) -> Result<(u16, Value, Vec<u8>), TaskError> {
+    ) -> Result<EgressResponse, TaskError> {
         let plugin =
             match self.plugins.resolve("llm") {
                 Some(plugin) => plugin.clone(),
@@ -167,7 +167,11 @@ impl TaskRunner {
                 "llm plugin body digest mismatch".into(),
             ));
         }
-        Ok((status, result["headers"].clone(), outcome.binary))
+        Ok(EgressResponse {
+            status,
+            headers: result["headers"].clone(),
+            raw: outcome.binary,
+        })
     }
 
     /// 动态节点类型的通用自定义节点包派发：materialize 参数 → invoke（manifest 声明

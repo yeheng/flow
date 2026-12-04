@@ -139,7 +139,7 @@ async fn serve(
             break;
         };
         let result = match serde_json::from_str(&text) {
-            Ok(request) => dispatch(&backend, &manager, &credential, request).await,
+            Ok(request) => dispatch(&backend, manager, &credential, request).await,
             Err(_) => Err(StatusCode::BAD_REQUEST),
         };
         let reply = result.unwrap_or_else(|status| ControlReply {

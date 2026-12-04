@@ -1808,13 +1808,22 @@ mod tests {
         assert_eq!(
             a.execution_policies,
             vec![
-                ExecutionPolicyView { workflow_id: "wf-alpha".into(), allowed: false },
-                ExecutionPolicyView { workflow_id: "wf-zeta".into(), allowed: true },
+                ExecutionPolicyView {
+                    workflow_id: "wf-alpha".into(),
+                    allowed: false
+                },
+                ExecutionPolicyView {
+                    workflow_id: "wf-zeta".into(),
+                    allowed: true
+                },
             ]
         );
         assert_eq!(
             a.offline_policies,
-            vec![OfflinePolicyView { workflow_id: "wf-zeta".into(), seconds: 90 }]
+            vec![OfflinePolicyView {
+                workflow_id: "wf-zeta".into(),
+                seconds: 90
+            }]
         );
         let b = list.iter().find(|a| a.agent_id == "agent-b").unwrap();
         assert!(b.execution_policies.is_empty());

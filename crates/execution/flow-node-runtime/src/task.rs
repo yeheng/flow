@@ -122,6 +122,12 @@ fn http_error_message(error: reqwest::Error) -> String {
     flow_engine::nodelog::redact_text(&message)
 }
 
+struct EgressResponse {
+    status: u16,
+    headers: Value,
+    raw: Vec<u8>,
+}
+
 /// 任务结束方式（运行时据此决定是否释放/回收进程）。
 #[derive(Debug)]
 pub enum TaskEnd {
@@ -1295,11 +1301,11 @@ impl TaskRunner {
                     .as_u64()
                     .unwrap_or(flow_engine::exec::DEFAULT_HTTP_TIMEOUT_MS)
                     .clamp(1, flow_engine::exec::HTTP_TIMEOUT_MAX_MS);
-                let (status, headers, raw) = self
+                let response = self
                     .llm_plugin_exchange(&params, &method, &url, timeout_ms, credential)
                     .await?;
                 return self
-                    .finish_egress(kind, audit, logger, started, status, headers, raw)
+                    .finish_egress(kind, audit, logger, started, response)
                     .await;
             }
             #[cfg(not(feature = "custom-nodes"))]
@@ -1362,16 +1368,13 @@ impl TaskRunner {
             }
             raw.extend_from_slice(&bytes);
         }
-        self.finish_egress(
-            kind,
-            audit,
-            logger,
-            started,
+        let response = EgressResponse {
             status,
-            Value::Object(headers),
+            headers: Value::Object(headers),
             raw,
-        )
-        .await
+        };
+        self.finish_egress(kind, audit, logger, started, response)
+            .await
     }
 
     /// Record one egress outcome and derive the node output. http, email, and llm share this tail.
@@ -1381,10 +1384,13 @@ impl TaskRunner {
         audit: &mut AuditStream,
         logger: &flow_engine::NodeLogger,
         started: std::time::Instant,
-        status: u16,
-        headers: Value,
-        raw: Vec<u8>,
+        response: EgressResponse,
     ) -> Result<ResultOutcome, TaskError> {
+        let EgressResponse {
+            status,
+            headers,
+            raw,
+        } = response;
         let response_line = format!(
             "← HTTP {status}（{}ms，body {}B）",
             started.elapsed().as_millis(),
