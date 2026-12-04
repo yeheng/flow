@@ -11,6 +11,8 @@
 //! - 冒烟层（真浏览器）：需要 node + runtime 里装好 playwright + 浏览器
 //!   二进制；用仓库 `custom-nodes/playwright/runtime` 真.wrapper。
 
+#![allow(clippy::await_holding_lock)]
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -182,7 +184,7 @@ async fn invoke(
     node_params: serde_json::Value,
 ) -> Message {
     let request = Message::Request(Request {
-        jsonrpc: "2.0".into(),
+        jsonrpc: "2.0",
         id: Id::Number(2),
         method: "playwright/invoke".into(),
         params: Some(json!({"params": node_params})),
@@ -209,7 +211,7 @@ fn error_code_and_message(message: &Message) -> (i64, String) {
 async fn unknown_method_is_rejected_not_swallowed() {
     let mut session = open_plugin().await;
     let request = Message::Request(Request {
-        jsonrpc: "2.0".into(),
+        jsonrpc: "2.0",
         id: Id::Number(9),
         method: "no/such-method".into(),
         params: None,

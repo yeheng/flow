@@ -88,3 +88,10 @@ rusqlite = { version = "0.38", features = ["backup", "bundled"] }
 
 [profile.dev]
 debug = 1
+
+# sha2 是内容哈希的热点：dev 档未优化的 SHA-256 只有 ~30MB/s，执行器
+# 启动时要对内置节点二进制（合计 ~170MB）算内容哈希，单次启动被拖慢
+# 数秒（远程 Worker 探针/握手超时、e2e 超时的根源）。只给 sha2 开优化，
+# 哈希值不变，dev 构建的哈希速度回到正常量级。
+[profile.dev.package.sha2]
+opt-level = 3
