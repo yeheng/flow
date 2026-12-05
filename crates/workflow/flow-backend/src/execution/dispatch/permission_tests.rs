@@ -153,7 +153,7 @@ impl Fixture {
     async fn approve_tool(&mut self, call: &str, scope: ApprovalScope) {
         let message = self.tool_request(call);
         self.runner
-            .handle_tool_permission(message, &mut self.link, false)
+            .handle_tool_permission(message, &mut self.link)
             .await
             .unwrap();
         let run = self.runner.snapshot().await.unwrap();
@@ -196,7 +196,7 @@ async fn auto_tool_allow_is_suppressed_when_turn_outcome_commits_first() {
     let (handled, ()) = tokio::join!(
         fixture
             .runner
-            .handle_tool_permission(message, &mut fixture.link, false),
+            .handle_tool_permission(message, &mut fixture.link),
         async {
             reached("tool_allow_send:before").await;
             fixture
@@ -270,7 +270,7 @@ async fn tool_request_asks_again_when_run_revoke_commits_first() {
     let (handled, ()) = tokio::join!(
         fixture
             .runner
-            .handle_tool_permission(message, &mut fixture.link, false),
+            .handle_tool_permission(message, &mut fixture.link),
         async {
             reached("tool_auth_persist:before").await;
             fixture
@@ -474,7 +474,7 @@ async fn approved_tool_replay_requires_the_original_parameters() {
     let replay = fixture.tool_request("approved");
     fixture
         .runner
-        .handle_tool_permission(replay, &mut fixture.link, false)
+        .handle_tool_permission(replay, &mut fixture.link)
         .await
         .unwrap();
     assert!(
@@ -488,7 +488,7 @@ async fn approved_tool_replay_requires_the_original_parameters() {
     params["content"] = json!("different");
     assert!(fixture
         .runner
-        .handle_tool_permission(changed, &mut fixture.link, false)
+        .handle_tool_permission(changed, &mut fixture.link)
         .await
         .is_err());
     assert!(fixture.commands.try_recv().is_err());

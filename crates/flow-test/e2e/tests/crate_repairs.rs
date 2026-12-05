@@ -8,7 +8,13 @@ async fn install(b: &JournalBackend, definition: Value) -> String {
         .as_str()
         .unwrap()
         .to_owned();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }

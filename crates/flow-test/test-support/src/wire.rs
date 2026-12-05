@@ -10,10 +10,7 @@
 //! 约定，供迁移过来的 wire 契约测试（journal_v2 / ws_journal / sigkill /
 //! cluster）继续讲同一套协议。
 //!
-//! 被测二进制定位**不在这里**：`env!("CARGO_BIN_EXE_*")` 只在测试 target
-//! 编译期注入，lib 里取不到。各测试自己解析：
-//! - backend-e2e 内：`env!("CARGO_BIN_EXE_flow-journal-server-e2e")`
-//! - 其他 crate（remote-e2e）：`flow_test_support::io::server_bin()`
+//! 单机与远程测试通过 `flow_test_support::io::server_bin()` 定位产品服务。
 
 pub use crate::io::spawn_reporting_ports;
 

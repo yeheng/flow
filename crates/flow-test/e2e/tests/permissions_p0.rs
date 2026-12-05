@@ -197,12 +197,12 @@ e2e_test!(
     })
 );
 
-/// legacy 门用例显式关闭自动治理（其余 e2e 靠它跑存量语义）。
+/// 升级后即使继承旧测试环境变量，含副作用的 legacy 工作流也必须被拒绝。
 #[tokio::test]
 async fn legacy_definition_with_side_effect_nodes_cannot_start() {
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_TEST_AUTO_GOVERN", "0")],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_TEST_AUTO_GOVERN", "1")],
         |ctx| {
             Box::pin(async move {
                 let stub = StubHttp::fixed(200, json!({"ok": true})).await;
@@ -314,7 +314,7 @@ e2e_test!(
 async fn approval_ttl_expires_into_system_deny() {
     // 服务器以 1s TTL 启动：到期 = System Deny + 节点业务失败（I34）。
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
+        ::flow_test_support::io::server_bin(),
         &[("FLOW_APPROVAL_TTL_MS", "1000")],
         |ctx| {
             Box::pin(async move {

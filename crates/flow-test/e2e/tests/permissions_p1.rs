@@ -79,8 +79,8 @@ async fn tool_allowed_by_capability_still_records_a_decision() {
     .await;
     let (_dir, config) = harness_config(&provider.base_url(), "mock-model");
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_CONFIG", &config), ("FLOW_TEST_AUTO_GOVERN", "0")],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_CONFIG", &config)],
         |ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -148,8 +148,8 @@ async fn tool_ask_suspends_turn_until_approved_then_runs() {
     .await;
     let (_dir, config) = harness_config(&provider.base_url(), "mock-model");
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_CONFIG", &config), ("FLOW_TEST_AUTO_GOVERN", "0")],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_CONFIG", &config)],
         |ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -216,8 +216,8 @@ async fn tool_denied_fails_the_tool_but_not_the_turn() {
     .await;
     let (_dir, config) = harness_config(&provider.base_url(), "mock-model");
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_CONFIG", &config), ("FLOW_TEST_AUTO_GOVERN", "0")],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_CONFIG", &config)],
         |ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -276,8 +276,8 @@ async fn ungranted_script_is_denied_without_asking() {
     .await;
     let (_dir, config) = harness_config(&provider.base_url(), "mock-model");
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_CONFIG", &config), ("FLOW_TEST_AUTO_GOVERN", "0")],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_CONFIG", &config)],
         |ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;

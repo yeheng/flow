@@ -70,7 +70,7 @@ expires_at = "2000-01-01T00:00:00Z"
     )
     .unwrap();
     flow_test_support::run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
+        ::flow_test_support::io::server_bin(),
         &[("FLOW_CONFIG", &config_path.display().to_string())],
         |ctx| {
             Box::pin(async move {
@@ -301,11 +301,10 @@ async fn updating_approval_ttl_only_affects_new_approvals() {
     let config_path = config_dir.path().join("flow.toml");
     std::fs::write(&config_path, "[permissions]\napproval_ttl_ms = 60000\n").unwrap();
     flow_test_support::run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
+        ::flow_test_support::io::server_bin(),
         &[
             ("FLOW_CONFIG", config_path.to_str().unwrap()),
             ("FLOW_APPROVAL_TTL_MS", ""),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
         ],
         |ctx| {
             Box::pin(async move {
@@ -369,113 +368,107 @@ async fn updating_approval_ttl_only_affects_new_approvals() {
 /// record.by / matched_capabilities 可查，decision 过滤生效。
 #[tokio::test]
 async fn permissions_audit_page_answers_who_approved_what() {
-    flow_test_support::run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[("FLOW_TEST_AUTO_GOVERN", "0")],
-        |ctx| {
-            Box::pin(async move {
-                let client = ctx.client().await;
-                let stub = StubHttp::fixed(200, json!({"ok": true})).await;
-                let url = stub.url("/x");
-                let definition = governed_ask(&url);
-                let (workflow_id, _) =
-                    publish_legacy_workflow(&client, "P2 审计", definition).await;
-                let mut finished_runs = Vec::new();
-                for scope in ["run", "once"] {
-                    let run_id = start_run(&client, &workflow_id, json!({})).await;
-                    let pending = wait_pending_approval(&client, &run_id, "call", TIMEOUT).await;
-                    approve(
-                        &client,
-                        &run_id,
-                        "call",
-                        pending["operation_id"].as_str().unwrap(),
-                        pending["request_hash"].as_str().unwrap(),
-                        scope,
-                    )
-                    .await;
-                    let _ = flow_test_support::wait_run_terminal(&client, &run_id, TIMEOUT).await;
-                    finished_runs.push(run_id);
-                }
-                let run_id = &finished_runs[0];
-                let all: Value = call_json(&client, "permissions.audit.page", json!({})).await;
-                let events = all["events"].as_array().unwrap();
-                assert_eq!(all["complete"], true);
-                for run_id in &finished_runs {
-                    assert!(events.iter().any(|entry| {
-                        entry["event"]["run_id"] == *run_id
-                            && entry["event"]["kind"] == "policy_frozen"
-                    }));
-                }
-                assert!(events
-                    .iter()
-                    .any(|entry| { entry["event"]["kind"] == "workflow_permissions_changed" }));
-                assert!(events.windows(2).any(|items| {
-                    items[0]["lsn"] == items[1]["lsn"]
-                        && items[1]["event"]["kind"] == "run_approval_upserted"
+    flow_test_support::run_case_with_env(::flow_test_support::io::server_bin(), &[], |ctx| {
+        Box::pin(async move {
+            let client = ctx.client().await;
+            let stub = StubHttp::fixed(200, json!({"ok": true})).await;
+            let url = stub.url("/x");
+            let definition = governed_ask(&url);
+            let (workflow_id, _) = publish_legacy_workflow(&client, "P2 审计", definition).await;
+            let mut finished_runs = Vec::new();
+            for scope in ["run", "once"] {
+                let run_id = start_run(&client, &workflow_id, json!({})).await;
+                let pending = wait_pending_approval(&client, &run_id, "call", TIMEOUT).await;
+                approve(
+                    &client,
+                    &run_id,
+                    "call",
+                    pending["operation_id"].as_str().unwrap(),
+                    pending["request_hash"].as_str().unwrap(),
+                    scope,
+                )
+                .await;
+                let _ = flow_test_support::wait_run_terminal(&client, &run_id, TIMEOUT).await;
+                finished_runs.push(run_id);
+            }
+            let run_id = &finished_runs[0];
+            let all: Value = call_json(&client, "permissions.audit.page", json!({})).await;
+            let events = all["events"].as_array().unwrap();
+            assert_eq!(all["complete"], true);
+            for run_id in &finished_runs {
+                assert!(events.iter().any(|entry| {
+                    entry["event"]["run_id"] == *run_id && entry["event"]["kind"] == "policy_frozen"
                 }));
+            }
+            assert!(events
+                .iter()
+                .any(|entry| { entry["event"]["kind"] == "workflow_permissions_changed" }));
+            assert!(events.windows(2).any(|items| {
+                items[0]["lsn"] == items[1]["lsn"]
+                    && items[1]["event"]["kind"] == "run_approval_upserted"
+            }));
 
-                let mut cursor = Value::Null;
-                for (index, event) in events.iter().enumerate() {
-                    let page: Value = call_json(
-                        &client,
-                        "permissions.audit.page",
-                        json!({"limit": 1, "cursor": cursor}),
-                    )
-                    .await;
-                    assert_eq!(page["events"], json!([event]));
-                    assert_eq!(page["complete"], index + 1 == events.len());
-                    cursor = page["next_cursor"].clone();
-                }
-                assert!(cursor.is_null());
-                // Even a one-event page starting at the first transaction sees dataset facts.
-                let dataset: Value = call_json(
+            let mut cursor = Value::Null;
+            for (index, event) in events.iter().enumerate() {
+                let page: Value = call_json(
                     &client,
                     "permissions.audit.page",
-                    json!({"limit": 1, "cursor": {"run_id": null, "lsn": 1}}),
+                    json!({"limit": 1, "cursor": cursor}),
                 )
                 .await;
-                let first_dataset_fact = events
-                    .iter()
-                    .find(|entry| entry["event"]["run_id"].is_null())
-                    .unwrap();
-                assert_eq!(dataset["events"], json!([first_dataset_fact]));
+                assert_eq!(page["events"], json!([event]));
+                assert_eq!(page["complete"], index + 1 == events.len());
+                cursor = page["next_cursor"].clone();
+            }
+            assert!(cursor.is_null());
+            // Even a one-event page starting at the first transaction sees dataset facts.
+            let dataset: Value = call_json(
+                &client,
+                "permissions.audit.page",
+                json!({"limit": 1, "cursor": {"run_id": null, "lsn": 1}}),
+            )
+            .await;
+            let first_dataset_fact = events
+                .iter()
+                .find(|entry| entry["event"]["run_id"].is_null())
+                .unwrap();
+            assert_eq!(dataset["events"], json!([first_dataset_fact]));
 
-                let page: Value = flow_test_support::call_json(
-                    &client,
-                    "permissions.audit.page",
-                    json!({"run_id": run_id, "decision": "allow"}),
-                )
-                .await;
-                let text = serde_json::to_string(&page).unwrap();
-                assert!(
-                    text.contains("\"kind\":\"local_admin\""),
-                    "决策记录应含 by=local_admin：{text}"
-                );
-                assert!(text.contains("w-net"), "应含命中的能力项：{text}");
-                // deny 过滤：无 deny 记录 → 空。
-                let deny_page: Value = flow_test_support::call_json(
-                    &client,
-                    "permissions.audit.page",
-                    json!({"run_id": run_id, "decision": "deny"}),
-                )
-                .await;
-                assert_eq!(
-                    deny_page["events"].as_array().map(Vec::len),
-                    Some(0),
-                    "{deny_page}"
-                );
-                // run.audit.page 的 filter=permission 模式同样可用。
-                let audit: Value = flow_test_support::call_json(
-                    &client,
-                    "run.audit.page",
-                    json!({"run_id": run_id, "filter": "permission", "limit": 50}),
-                )
-                .await;
-                let audit_text = serde_json::to_string(&audit).unwrap();
-                assert!(audit_text.contains("permission_decided"), "{audit_text}");
-            })
-        },
-    )
+            let page: Value = flow_test_support::call_json(
+                &client,
+                "permissions.audit.page",
+                json!({"run_id": run_id, "decision": "allow"}),
+            )
+            .await;
+            let text = serde_json::to_string(&page).unwrap();
+            assert!(
+                text.contains("\"kind\":\"local_admin\""),
+                "决策记录应含 by=local_admin：{text}"
+            );
+            assert!(text.contains("w-net"), "应含命中的能力项：{text}");
+            // deny 过滤：无 deny 记录 → 空。
+            let deny_page: Value = flow_test_support::call_json(
+                &client,
+                "permissions.audit.page",
+                json!({"run_id": run_id, "decision": "deny"}),
+            )
+            .await;
+            assert_eq!(
+                deny_page["events"].as_array().map(Vec::len),
+                Some(0),
+                "{deny_page}"
+            );
+            // run.audit.page 的 filter=permission 模式同样可用。
+            let audit: Value = flow_test_support::call_json(
+                &client,
+                "run.audit.page",
+                json!({"run_id": run_id, "filter": "permission", "limit": 50}),
+            )
+            .await;
+            let audit_text = serde_json::to_string(&audit).unwrap();
+            assert!(audit_text.contains("permission_decided"), "{audit_text}");
+        })
+    })
     .await;
 }
 
@@ -504,7 +497,7 @@ async fn permission_block_change_requires_admin_and_records_actor() {
     )
     .unwrap();
     flow_test_support::run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
+        ::flow_test_support::io::server_bin(),
         &[("FLOW_CONFIG", &config_path.display().to_string())],
         |ctx: &mut flow_test_support::Ctx| {
             Box::pin(async move {

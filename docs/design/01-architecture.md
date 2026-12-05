@@ -152,8 +152,8 @@ SQLite 和磁盘读写由 `flow-journal` 提供。工作流
 输出，每一侧最多 8 MiB，并完整校验顺序、长度和摘要后才确认结果。
 
 本地工作流 Script 可协商 `prepared-job-v1`。先通过 `PrepareJob` 装配输入，并提交或
-复用 `InputPrepared`。Worker 报告 `JobPrepared` 后，Dispatcher 收到权威状态确认才发
-通用 `ExecuteJob`。该命令用节点执行 ID 引用同一会话里已经装配的冻结值，不重复传输。
+复用 `InputPrepared`。Worker 报告 `JobPrepared` 后，Dispatcher 检查输入已经提交且 Run 仍非终态，才发
+通用 `ExecuteJob`。这一检查挡住已经提交的取消。该命令用节点执行 ID 引用同一会话里已经装配的冻结值，不重复传输。
 Worker 构造同一个 `ScriptTask`。完成后，沿用工作流审计流和 `ResultCommitted` 屏障。
 本地 Condition 通过独立的 `prepared-condition-job-v1` 能力走同一握手。工作流节点适配
 返回选中的分支端口名，协调器在结果提交后推进对应的后继。未协商此能力的 v9

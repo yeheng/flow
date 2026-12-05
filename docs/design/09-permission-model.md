@@ -814,9 +814,7 @@ crate 变更清单：
   `WorkflowPermissionsChanged.by`、`PluginGrant.by` 落盘；给全部 Event 加 actor
   需要动所有写入路径，收益低破坏面大，记为后续项。
 
-### 13.5 测试钩子（生产恒关闭）
-- `FLOW_TEST_AUTO_GOVERN`（或 cargo 测试二进制环境自动开启，`=0` 显式关闭）：
-  master 对 legacy 定义按运行期已知事实合成精确权限（含冻结 agent 配置派生
-  LlmCall/Secret），存量 e2e 由此跑受管语义；harness 工具调用在该模式下按
-  `test-hook` 能力记 Allow（by=System）。P0/P1/P2 权限语义用例全部
-  `FLOW_TEST_AUTO_GOVERN=0` 走真实裁决。
+### 13.5 权限测试
+
+含副作用的测试定义通过夹具声明权限。自定义节点包使用正式授予入口，
+验证旧定义门禁的用例直接发布原始定义。测试和产品服务走同一套裁决。

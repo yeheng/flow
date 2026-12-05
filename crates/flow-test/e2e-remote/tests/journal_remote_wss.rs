@@ -6,6 +6,9 @@
 //!   断言（错/缺 token、持 A 凭证声明 B 身份、伪造 header 冒充都拒绝）。
 //! - Text 消息拒绝：认证通过后发 Text，会话必须拒绝关闭。
 
+#[path = "common/agent_ready.rs"]
+mod agent_ready;
+
 use flow_backend::journal::JournalBackend;
 use flow_dispatcher::execution_protocol::transport::FrameTransport;
 use flow_domain::journal_state::{Run, RunStatus};
@@ -90,6 +93,7 @@ fn spawn_agent_wss_with_plugin(
     executor: Option<&std::path::Path>,
     model_plugin: Option<&std::path::Path>,
 ) -> AgentProcess {
+    agent_ready::init();
     let mut command = std::process::Command::new(flow_test_support::io::agent_bin());
     command
         .args([
@@ -161,7 +165,7 @@ async fn wss_routes_the_exact_frozen_plugin_content() {
         None,
         Some(&wrong_plugin),
     );
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    agent_ready::wait("a-wrong").await;
 
     let model = StubHttp::fixed(200, json!({"choices":[{"message":{"content":"exact"}}]})).await;
     let workflow = install(
@@ -203,7 +207,7 @@ async fn wss_routes_the_exact_frozen_plugin_content() {
     assert!(model.requests().is_empty());
 
     let _exact = spawn_agent_wss(port, "z-exact", 1, "exact-content");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    agent_ready::wait("z-exact").await;
     let done = run_model().await;
     assert_eq!(
         done.status,
@@ -220,7 +224,13 @@ async fn wss_routes_the_exact_frozen_plugin_content() {
 async fn install(b: &JournalBackend, definition: Value) -> String {
     let created = b.workflow_create("test", None).await.unwrap();
     let id = created.result["workflow_id"].as_str().unwrap().to_string();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }
@@ -241,11 +251,7 @@ async fn until(b: &Arc<JournalBackend>, run_id: &str, predicate: impl Fn(&Run) -
 
 #[tokio::test]
 async fn wss_agent_end_to_end_business() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "off".into()),
-        )
-        .try_init();
+    agent_ready::init();
     let root = temp();
     std::fs::create_dir_all(&root).unwrap();
     let ports = free_ports(1);
@@ -273,7 +279,7 @@ async fn wss_agent_end_to_end_business() {
         .unwrap();
     let mut agent = spawn_agent_wss(ports[0], "agent-wss-1", 2, "wss-secret");
     // 等会话注册（真实进程 TLS/WS 握手）。
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    agent_ready::wait("agent-wss-1").await;
 
     let workflow = install(
         &backend,
@@ -506,7 +512,7 @@ async fn mixed_worker_builds_route_plugins_without_consuming_builtin_capacity() 
         "builtin-fixture",
         Some(&installed_builtin),
     );
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    agent_ready::wait("a-builtin").await;
     let model = StubHttp::fixed(200, json!({"choices":[{"message":{"content":"fixture"}}]})).await;
     let model_definition = |url| {
         json!({
@@ -548,7 +554,7 @@ async fn mixed_worker_builds_route_plugins_without_consuming_builtin_capacity() 
 
     let _plugins =
         spawn_agent_wss_with_executor(port, "b-plugins", 1, "plugins-fixture", Some(&plugin));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    agent_ready::wait("b-plugins").await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let held_url = format!("http://{}/model", listener.local_addr().unwrap());

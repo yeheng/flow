@@ -6,7 +6,7 @@
 //!   「重启」。
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use futures::FutureExt;
@@ -15,9 +15,6 @@ use crate::client;
 use crate::io::spawn_reporting_ports;
 
 /// 一个用例的上下文：v2 服务进程 + journal 目录 + 部署 token。
-///
-/// `bin` 是 `env!("CARGO_BIN_EXE_flow-journal-server-e2e")`（测试 crate 编译期
-/// 常量，只能从测试代码传进来——lib 编译时没有这个环境变量）。
 pub struct Ctx {
     bin: PathBuf,
     server: ServerProc,
@@ -29,20 +26,17 @@ pub struct Ctx {
 
 impl Ctx {
     /// 拉起被测服务进程，返回测试上下文。
-    pub async fn start(bin: &str) -> Ctx {
+    pub async fn start(bin: impl AsRef<Path>) -> Ctx {
         Self::start_with(bin, &[]).await
     }
 
     /// extra_env 透传给被测进程（如 FLOW_EXECUTION_MODE / FLOW_X_MAX）。
-    pub async fn start_with(bin: &str, extra_env: &[(&str, &str)]) -> Ctx {
-        // 09 权限模型的存量迁移钩子：所有经 Ctx 的用例默认按运行期事实
-        // 自动治理 legacy 定义（个别权限语义用例自行 publish legacy）。
-        crate::permissions::enable_auto_govern();
+    pub async fn start_with(bin: impl AsRef<Path>, extra_env: &[(&str, &str)]) -> Ctx {
         // v2 部署 token 随机（≥32 字节）
         let dir = std::env::temp_dir().join(format!("flow-e2e-j-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("创建 journal 临时目录失败");
         let token = uuid::Uuid::now_v7().simple().to_string();
-        let bin_path = PathBuf::from(bin);
+        let bin_path = bin.as_ref().to_path_buf();
         let server = ServerProc::spawn(&bin_path, &dir, &token, extra_env);
         Ctx {
             bin: bin_path,
@@ -103,7 +97,7 @@ impl Ctx {
 }
 
 /// 同 [`run_case`]，但可向被测进程注入额外环境变量。
-pub async fn run_case_with_env<F>(bin: &str, extra_env: &[(&str, &str)], body: F)
+pub async fn run_case_with_env<F>(bin: impl AsRef<Path>, extra_env: &[(&str, &str)], body: F)
 where
     F: FnOnce(&mut Ctx) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>,
 {
@@ -126,7 +120,7 @@ where
 ///
 /// 用例体签名：`|ctx: &Ctx| Box::pin(async move { ... })`——box 之后的 future
 /// 生命周期与 `&Ctx` 借用绑定。
-pub async fn run_case<F>(bin: &str, body: F)
+pub async fn run_case<F>(bin: impl AsRef<Path>, body: F)
 where
     F: FnOnce(&mut Ctx) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>,
 {

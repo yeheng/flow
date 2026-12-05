@@ -49,9 +49,9 @@ fn python3() -> Option<PathBuf> {
 
 fn plugin_py_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../examples/custom-node-py")
+        .join("tests/fixtures/python")
         .canonicalize()
-        .expect("examples/custom-node-py exists")
+        .expect("Python plugin fixtures exist")
 }
 
 /// 发一条消息并读回一条（握手后的同步往返）。

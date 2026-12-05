@@ -14,7 +14,7 @@ async fn termination_signals_commit_and_exit_cleanly() {
     for signal in [libc::SIGTERM, libc::SIGINT] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("journal");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flow-journal-server-e2e"));
+        let mut cmd = Command::new(::flow_test_support::io::server_bin());
         cmd.env("FLOW_DATA_DIR", dir.path().join("secrets"))
             .env("FLOW_JOURNAL_DATA_DIR", &root)
             .env("FLOW_JOURNAL_TOKEN", common::TOKEN)

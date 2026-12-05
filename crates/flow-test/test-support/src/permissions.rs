@@ -18,15 +18,6 @@
 use serde_json::{json, Value};
 use sha2::Digest as _;
 
-/// 打开服务端测试钩子（FLOW_TEST_AUTO_GOVERN）：legacy 定义按运行期已知
-/// 事实自动合成精确权限。进程内一次即够；由 Ctx::start_with 与各 in-process
-/// 测试 setup 调用。
-pub fn enable_auto_govern() {
-    // set_var 在多线程测试进程里有竞态（Rust 2024 起不安全）——测试进程
-    // 通常单线程启动期调用；这里用 once 语义降低风险。
-    std::env::set_var("FLOW_TEST_AUTO_GOVERN", "1");
-}
-
 const ALL_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 /// 定义里是否含会被 legacy 门拦下的内置副作用节点。

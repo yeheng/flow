@@ -24,7 +24,13 @@ fn executor_bin() -> std::path::PathBuf {
 async fn install(b: &JournalBackend, definition: serde_json::Value) -> String {
     let created = b.workflow_create("test", None).await.unwrap();
     let id = created.result["workflow_id"].as_str().unwrap().to_string();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }

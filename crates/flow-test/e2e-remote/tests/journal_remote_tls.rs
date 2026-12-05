@@ -3,6 +3,9 @@
 //! 真实 flow-agent 二进制进程 + 真实 TLS 监听 + 真实执行器子进程：
 //! 端到端业务（script/HTTP）、过时 v2 帧拒绝、单任务取消不关上联。
 
+#[path = "common/agent_ready.rs"]
+mod agent_ready;
+
 use flow_backend::journal::JournalBackend;
 use flow_domain::journal_state::Run;
 use flow_domain::journal_state::RunStatus;
@@ -149,6 +152,7 @@ fn spawn_agent_with_sni(
     slots: u32,
     sni: Option<&str>,
 ) -> AgentProcess {
+    agent_ready::init();
     let mut cmd = std::process::Command::new(agent_bin());
     cmd.args([
         "--control-addr",
@@ -176,7 +180,13 @@ fn spawn_agent_with_sni(
 async fn install(b: &JournalBackend, definition: Value) -> String {
     let created = b.workflow_create("test", None).await.unwrap();
     let id = created.result["workflow_id"].as_str().unwrap().to_string();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }
@@ -196,11 +206,7 @@ async fn until(b: &Arc<JournalBackend>, run_id: &str, predicate: impl Fn(&Run) -
 }
 
 fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "off".into()),
-        )
-        .try_init();
+    agent_ready::init();
 }
 
 #[tokio::test]
@@ -225,7 +231,7 @@ async fn tls_agent_end_to_end_business() {
     }
     let mut _agent = spawn_agent(&dir, ports[0], "agent-tls-1", 4);
     // 等会话注册。
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    agent_ready::wait("agent-tls-1").await;
     let workflow = install(
         &backend,
         json!({"nodes":[
@@ -378,7 +384,7 @@ async fn single_task_cancel_keeps_agent_uplink_alive() {
         .await
         .unwrap();
     let agent = spawn_agent(&dir, ports[0], "agent-cancel", 4);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    agent_ready::wait("agent-cancel").await;
     // 挂起 HTTP：取消第一个 run 的单个任务。
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hang_addr = listener.local_addr().unwrap();
@@ -637,8 +643,8 @@ async fn tls_sni_is_configurable_and_verified() {
 
     // 端到端：真实 agent 二进制 --sni flow.internal 注册并完成执行。
     let mut agent = spawn_agent_with_sni(&dir, ports[0], "agent-sni", 4, Some("flow.internal"));
-    // 等会话注册（与本套件其他用例同一节奏）。
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 等主进程注册完成。
+    agent_ready::wait("agent-sni").await;
     let workflow = install(
         &backend,
         json!({"nodes":[

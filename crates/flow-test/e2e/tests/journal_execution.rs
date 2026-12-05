@@ -228,7 +228,13 @@ async fn manual_resolution_binds_operation_and_never_fabricates_outcome() {
 async fn install(b: &JournalBackend, definition: Value) -> String {
     let created = b.workflow_create("test", None).await.unwrap();
     let id = created.result["workflow_id"].as_str().unwrap().to_string();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }

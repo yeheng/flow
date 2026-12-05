@@ -354,8 +354,8 @@ async fn import(
 }
 
 /// 导出：`{name, definition}` 信封（外加 version/status 元数据，import 时忽略）。
-/// 信封格式与 `examples/*.workflow.json`、`examples/run-workflow.mjs` 一致，
-/// 导出的文件可以直接喂给 run-workflow.mjs 或再次 import。
+/// 信封格式与 `examples/*.workflow.json` 一致，
+/// 导出的文件可以再次 import。
 async fn export(
     client: &WsClient,
     json: bool,
@@ -472,7 +472,7 @@ fn split_document(
     Ok((name, definition))
 }
 
-/// `github-trending.workflow.json` → `github-trending`（与 examples/run-workflow.mjs 同规则）。
+/// `github-trending.workflow.json` → `github-trending`。
 fn file_stem(file: &str) -> Option<String> {
     if file == "-" {
         return None;

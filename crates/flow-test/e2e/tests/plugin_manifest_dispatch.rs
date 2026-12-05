@@ -95,8 +95,17 @@ async fn manifest_discovered_plugin_routes_harness_dispatch() {
         .await
         .unwrap();
 
+    backend
+        .plugin_grant("harness-agent", None, true, "manifest-fixture-grant")
+        .await
+        .unwrap();
     let definition = json!({
         "semantics": 2,
+        "permissions": {"version": 1, "mode": "execute", "allow": [
+            {"id": "provider", "action": "llm_call", "providers": [provider.base_url()],
+             "models": ["mock-model"], "approval": "auto"},
+            {"id": "secret", "action": "secret", "names": ["E2EMANIFEST"], "approval": "auto"}
+        ]},
         "nodes": [
             {"id": "s", "type": "start"},
             {"id": "a", "type": "harness", "params": {

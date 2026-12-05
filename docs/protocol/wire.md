@@ -320,13 +320,13 @@ binary 向量额外携带 `payload_hex`（body 的 hex）。其他语言的用�
 | --- | --- | --- |
 | Rust（宿主 + 自定义节点包两侧） | `crates/custom-nodes/flow-custom-node-sdk/src/protocol` | 帧编解码、JSON-RPC 子集、initialize；对向量逐字节断言 |
 | Rust 传输层 | `crates/custom-nodes/flow-custom-node-sdk/src/ipc` | spawn + 通道交接 + fd 收敛 + 进程回收（§0 的配套约定） |
-| Python（自定义节点包侧） | `examples/custom-node-py/node_rpc.py` | 纯标准库；「第二种语言能独立复现向量字节」是规范成立的证据 |
+| Python（自定义节点包侧） | `crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/node_rpc.py` | 纯标准库；「第二种语言能独立复现向量字节」是规范成立的证据 |
 
 Python 侧自检与用法：
 
 ```sh
-python3 examples/custom-node-py/test_vectors.py   # 向量逐字节校验
-python3 examples/custom-node-py/node_rpc.py     # 作为自定义节点包被宿主拉起
+python3 crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/test_vectors.py   # 向量逐字节校验
+python3 crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/node_rpc.py     # 作为自定义节点包被宿主拉起
 ```
 
 `crates/custom-nodes/flow-custom-node-sdk/tests/python_e2e.rs` 是跨语言端到端测试：Rust 宿主

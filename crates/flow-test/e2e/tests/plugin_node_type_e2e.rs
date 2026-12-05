@@ -64,7 +64,8 @@ async fn plugin_declared_node_type_end_to_end() {
         .output()
         .expect("probe python3");
     let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
-    let script = flow_test_support::io::repo_root().join("examples/custom-node-py/echo_node.py");
+    let script = flow_test_support::io::repo_root()
+        .join("crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/echo_node.py");
     assert!(
         script.is_file(),
         "echo plugin missing: {}",
@@ -119,7 +120,7 @@ async fn plugin_declared_node_type_end_to_end() {
     // ---- listing：echo 类型出现，且携带 manifest 表单转换的 schema ----
     let plugins_dir = plugins.display().to_string();
     flow_test_support::server::run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
+        ::flow_test_support::io::server_bin(),
         &[("FLOW_CUSTOM_NODES_DIR", plugins_dir.as_str())],
         |ctx| Box::pin(async move {
             let client = connect(ctx.addr(), ctx.token()).await;
@@ -172,10 +173,14 @@ async fn plugin_declared_node_type_end_to_end() {
             .await;
             assert!(bad.message().contains("上限"), "times=99 超上限必须被拒：{bad}");
 
+            let _: Value = call_json(&client, "permissions.grant", json!({
+                "plugin_id": "echo-plugin", "legacy_confirm": true,
+            })).await;
             let good = call_json(&client, "workflow.update", json!({
                 "workflow_id": workflow_id,
                 "definition": {
                     "semantics": 2,
+                    "permissions": {"version": 1, "mode": "execute", "allow": []},
                     "nodes": [
                         {"id": "s", "type": "start"},
                         {"id": "n", "type": "echo", "params": {"text": "flow", "times": 3, "mode": "upper"}},
@@ -194,14 +199,20 @@ async fn plugin_declared_node_type_end_to_end() {
             })).await;
             let run_id = run["run_id"].as_str().unwrap().to_owned();
 
-            let terminal = loop {
-                let detail = call_json(&client, "run.get.view", json!({"run_id": run_id})).await;
-                let status = detail["run"]["status"].as_str().unwrap_or_default().to_owned();
-                if matches!(status.as_str(), "succeeded" | "failed") {
-                    break detail;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            };
+            let pending = flow_test_support::wait_pending_approval(
+                &client, &run_id, "n", flow_test_support::TIMEOUT,
+            ).await;
+            flow_test_support::approve(
+                &client,
+                &run_id,
+                "n",
+                pending["operation_id"].as_str().unwrap(),
+                pending["request_hash"].as_str().unwrap(),
+                "once",
+            ).await;
+            let terminal = flow_test_support::wait_run_terminal(
+                &client, &run_id, flow_test_support::TIMEOUT,
+            ).await;
             assert_eq!(
                 terminal["run"]["status"], "succeeded",
                 "echo 自定义节点应成功：{terminal}"
@@ -238,9 +249,6 @@ async fn plugin_declared_node_type_end_to_end() {
             // Invocation authorization applies to the signal target, even if a different
             // branch or later node in the frozen workflow is a dynamic plugin.
             const BUSINESS_KEY: &str = "dynamic-node-invocation-fixture-key";
-            let _: Value = call_json(&client, "permissions.grant", json!({
-                "plugin_id": "echo-plugin", "legacy_confirm": true,
-            })).await;
             let signal_workflow = call_json(&client, "workflow.create", json!({
                 "name": "dynamic with signal",
             })).await;

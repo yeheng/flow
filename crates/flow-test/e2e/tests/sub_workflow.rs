@@ -193,7 +193,7 @@ e2e_test!(parent_cancel_cascades_to_child, |ctx: &mut Ctx| Box::pin(
 #[tokio::test]
 async fn nested_depth_limit_is_fatal() {
     const DEPTH: usize = 18;
-    flow_test_support::run_case(env!("CARGO_BIN_EXE_flow-journal-server-e2e"), |ctx| {
+    flow_test_support::run_case(::flow_test_support::io::server_bin(), |ctx| {
         Box::pin(depth_chain_body(ctx, DEPTH))
     })
     .await;

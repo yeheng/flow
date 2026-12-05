@@ -963,12 +963,7 @@ impl DispatchRunner {
                 Ok(None)
             }
             Message::ToolPermissionRequest { .. } => {
-                self.handle_tool_permission(
-                    message,
-                    link,
-                    crate::journal_commands::tests_auto_govern(),
-                )
-                .await?;
+                self.handle_tool_permission(message, link).await?;
                 Ok(None)
             }
             Message::TransferChunk {
@@ -1934,7 +1929,6 @@ impl DispatchRunner {
         &mut self,
         message: Message,
         link: &mut DispatchLink,
-        test_bypass: bool,
     ) -> Result<()> {
         let Message::ToolPermissionRequest {
             dispatch_id,
@@ -1951,14 +1945,11 @@ impl DispatchRunner {
         }
         let run = self.snapshot().await?;
         let fingerprint = flow_dto::permission::canonical_digest(&params);
-        let (specs, derive_error) = if test_bypass {
-            (Vec::new(), None)
-        } else {
+        let (specs, derive_error) =
             match crate::policy::derive::tool_specs(&tool, &params, cwd.as_deref()) {
                 Ok(specs) => (specs, None),
                 Err(reason) => (Vec::new(), Some(reason)),
-            }
-        };
+            };
         if let Some(reply) = self
             .last_tool_reply
             .as_ref()
@@ -2048,32 +2039,26 @@ impl DispatchRunner {
                     .get(&self.attempt.run_id)
                     .ok_or_else(|| fj("run missing"))?;
                 let evaluated_at = Utc::now();
-                let evaluation = if test_bypass {
-                    Evaluation::Allow {
-                        matched: vec!["test-hook".into()],
-                    }
-                } else {
-                    let Some(policy) = &run.policy else {
-                        return Ok((vec![], ToolAuthorization::Denied("run 缺少冻结策略".into())));
-                    };
-                    if let Some(reason) = derive_error {
-                        if policy.mode != flow_dto::permission::ExecutionMode::Bypass {
-                            return Ok((vec![], ToolAuthorization::Denied(reason)));
-                        }
-                    }
-                    crate::policy::check(
-                        &CheckInput {
-                            specs: &request.specs,
-                            actor: &request.actor,
-                            node_id: &self.attempt.node_id,
-                            request_fingerprint: &request.context.request_fingerprint,
-                            plugin_id: plugin_id.as_deref(),
-                        },
-                        policy,
-                        &run.approvals,
-                        evaluated_at,
-                    )
+                let Some(policy) = &run.policy else {
+                    return Ok((vec![], ToolAuthorization::Denied("run 缺少冻结策略".into())));
                 };
+                if let Some(reason) = derive_error {
+                    if policy.mode != flow_dto::permission::ExecutionMode::Bypass {
+                        return Ok((vec![], ToolAuthorization::Denied(reason)));
+                    }
+                }
+                let evaluation = crate::policy::check(
+                    &CheckInput {
+                        specs: &request.specs,
+                        actor: &request.actor,
+                        node_id: &self.attempt.node_id,
+                        request_fingerprint: &request.context.request_fingerprint,
+                        plugin_id: plugin_id.as_deref(),
+                    },
+                    policy,
+                    &run.approvals,
+                    evaluated_at,
+                );
                 match evaluation {
                     Evaluation::Deny { reason, .. } => {
                         Ok((vec![], ToolAuthorization::Denied(reason)))
@@ -2088,7 +2073,7 @@ impl DispatchRunner {
                             Decision::Allow,
                             Principal::System,
                             matched,
-                            test_bypass.then(|| "FLOW_TEST_AUTO_GOVERN tool bypass".into()),
+                            None,
                         );
                         let event = crate::journal_commands::node_event(
                             run,
@@ -2507,7 +2492,6 @@ enum NodePermissionNeeds {
         id: String,
         capabilities: Vec<flow_dto::permission::Capability>,
         unrestricted: bool,
-        test_bypass: bool,
     },
     Invalid(String),
 }
@@ -2550,7 +2534,6 @@ fn prepare_node_permission(
                         id,
                         capabilities,
                         unrestricted,
-                        test_bypass: crate::journal_commands::tests_auto_govern(),
                     },
                     Err(reason) => NodePermissionNeeds::Invalid(reason),
                 }
@@ -2729,11 +2712,6 @@ fn evaluate_node_permission(
     let node_id = &request.context.node_id;
     let request_fingerprint = &request.context.request_fingerprint;
     let evaluation = match needs {
-        NodePermissionNeeds::Plugin {
-            test_bypass: true, ..
-        } => Evaluation::Allow {
-            matched: vec!["test-hook".into()],
-        },
         NodePermissionNeeds::Plugin {
             id,
             capabilities,

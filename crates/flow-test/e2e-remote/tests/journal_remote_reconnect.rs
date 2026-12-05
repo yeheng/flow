@@ -160,7 +160,13 @@ async fn disconnect(
 async fn install(b: &JournalBackend, definition: Value) -> String {
     let created = b.workflow_create("test", None).await.unwrap();
     let id = created.result["workflow_id"].as_str().unwrap().to_string();
-    b.workflow_update(&id, definition, None).await.unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(definition),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }
@@ -182,7 +188,6 @@ async fn until(b: &Arc<JournalBackend>, run_id: &str, predicate: impl Fn(&Run) -
 fn init_tracing() {
     static TEST_ENVIRONMENT: std::sync::Once = std::sync::Once::new();
     TEST_ENVIRONMENT.call_once(|| {
-        std::env::set_var("FLOW_TEST_AUTO_GOVERN", "0");
         std::env::set_var("FLOW_PLUGINS_DIR", temp().join("plugins"));
         std::env::set_var("FLOW_SECRET_REMOTE_TOOL", "fixture-key");
     });

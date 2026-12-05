@@ -16,7 +16,7 @@ async fn spawn_journal(dir: &std::path::Path) -> common::ServerProc {
     use common::spawn_reporting_ports;
     use std::process::{Command, Stdio};
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_flow-journal-server-e2e"));
+    let mut cmd = Command::new(::flow_test_support::io::server_bin());
     cmd.env("FLOW_BACKEND", "journal")
         .env("FLOW_DATA_DIR", dir.join("secrets"))
         .env("FLOW_JOURNAL_DATA_DIR", dir.join("journal"))
@@ -66,7 +66,7 @@ async fn sigkill_preauth_window_recovers_via_safe_redispatch() {
     let updated: Value = call(
         &client,
         "workflow.update",
-        json!({"workflow_id": workflow_id, "definition": def}),
+        json!({"workflow_id": workflow_id, "definition": flow_test_support::permissions::with_static_permissions(def)}),
     )
     .await;
     call::<Value>(

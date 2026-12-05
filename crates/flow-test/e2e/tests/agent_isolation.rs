@@ -40,7 +40,8 @@ async fn workflow(backend: &JournalBackend, name: &str, params: Value, kind: &st
     backend
         .workflow_import(
             name,
-            json!({"semantics":2,"nodes":[
+            json!({"semantics":2,"permissions": {"version": 1, "mode": "bypass", "allow": []},
+        "nodes":[
         {"id":"s","type":"start"},{"id":"n","type":kind,"params":params},{"id":"e","type":"end"}
     ],"edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),
             true,

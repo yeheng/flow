@@ -23,13 +23,13 @@ web_ui = "web-ui/index.html"
 
 仅提供常驻服务的包可不声明节点类型和 methods.invoke；同时提供节点能力时，按常规声明节点类型和调用方法。服务是单独进程角色，不占节点执行槽。`methods` 为对外调用白名单，`peers` 为可访问其他服务的包 ID 白名单。启动服务当前要求管理员身份，未开放普通用户的细粒度服务授予。
 
-默认安装目录为 `<FLOW_HOME>/custom-nodes/<包 ID>/`。可运行样例在 `examples/resident-echo/`，执行文件由以下命令生成：
+默认安装目录为 `<FLOW_HOME>/custom-nodes/<包 ID>/`。SDK 的 `resident_echo` 示例执行文件由以下命令生成：
 
 ```sh
 cargo build --offline -p flow-custom-node-sdk --example resident_echo
 ```
 
-将样例的 custom-node.toml、web-ui/ 和构建产物（放到 bin/resident_echo）放入节点包目录。示例通过真实 IPC 处理多个请求并产生 echo.received 事件。
+按上面的清单格式创建 custom-node.toml，将构建产物放到节点包的 bin/resident_echo，并将 entry 指向该文件。若声明 web_ui，再提供对应页面。示例通过真实 IPC 处理多个请求并产生 echo.received 事件。
 
 ## 安装、加载与卸载
 

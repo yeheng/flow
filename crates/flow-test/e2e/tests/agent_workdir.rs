@@ -21,6 +21,7 @@ fn definition(with_workdir: Option<&str>) -> Value {
     }
     json!({
         "semantics": 2,
+        "permissions": {"version": 1, "mode": "bypass", "allow": []},
         "nodes": [
             {"id": "s", "type": "start"},
             {"id": "a", "type": "harness", "params": params},

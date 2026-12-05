@@ -9,9 +9,15 @@ use std::{
 async fn install(b: &JournalBackend, nodes: Value, edges: Value) -> String {
     let r = b.workflow_create("acceptance", None).await.unwrap();
     let id = r.result["workflow_id"].as_str().unwrap().to_owned();
-    b.workflow_update(&id, json!({"nodes":nodes,"edges":edges}), None)
-        .await
-        .unwrap();
+    b.workflow_update(
+        &id,
+        flow_test_support::permissions::with_static_permissions(
+            json!({"nodes":nodes,"edges":edges}),
+        ),
+        None,
+    )
+    .await
+    .unwrap();
     b.workflow_publish(&id, 1, None).await.unwrap();
     id
 }

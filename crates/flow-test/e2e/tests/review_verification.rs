@@ -5,10 +5,15 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 async fn install(b: &JournalBackend, definition: Value) -> String {
-    b.workflow_import("review-check", definition, true, None)
-        .await
-        .unwrap()
-        .result["workflow_id"]
+    b.workflow_import(
+        "review-check",
+        flow_test_support::permissions::with_static_permissions(definition),
+        true,
+        None,
+    )
+    .await
+    .unwrap()
+    .result["workflow_id"]
         .as_str()
         .unwrap()
         .to_owned()

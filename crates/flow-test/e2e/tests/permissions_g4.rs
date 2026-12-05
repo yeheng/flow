@@ -25,7 +25,8 @@ fn deploy_echo_plugin(declared: bool) -> (tempfile::TempDir, String) {
         .output()
         .expect("probe python3");
     let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
-    let script = flow_test_support::io::repo_root().join("examples/custom-node-py/echo_node.py");
+    let script = flow_test_support::io::repo_root()
+        .join("crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/echo_node.py");
     assert!(
         script.is_file(),
         "echo plugin missing: {}",
@@ -129,11 +130,8 @@ async fn publish_governed_echo(
 async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
     let (_keep, plugins_dir) = deploy_echo_plugin(true);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -167,11 +165,8 @@ async fn legacy_definition_with_dynamic_plugin_node_cannot_start() {
 async fn ungranted_declared_plugin_rejects_at_start() {
     let (_keep, plugins_dir) = deploy_echo_plugin(true);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -204,11 +199,8 @@ async fn ungranted_declared_plugin_rejects_at_start() {
 async fn granted_plugin_need_covered_allows_and_records_decision() {
     let (_keep, plugins_dir) = deploy_echo_plugin(true);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -246,11 +238,8 @@ async fn granted_plugin_need_covered_allows_and_records_decision() {
 async fn plugin_need_ask_suspends_until_approved_then_executes() {
     let (_keep, plugins_dir) = deploy_echo_plugin(true);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -287,11 +276,8 @@ async fn plugin_need_ask_suspends_until_approved_then_executes() {
 async fn unrestricted_plugin_asks_after_admin_confirm() {
     let (_keep, plugins_dir) = deploy_echo_plugin(false);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             Box::pin(async move {
                 let client = ctx.client().await;
@@ -340,11 +326,8 @@ async fn unrestricted_plugin_asks_after_admin_confirm() {
 async fn plugin_content_change_after_grant_requires_regrant() {
     let (home, plugins_dir) = deploy_echo_plugin(true);
     run_case_with_env(
-        env!("CARGO_BIN_EXE_flow-journal-server-e2e"),
-        &[
-            ("FLOW_PLUGINS_DIR", plugins_dir.as_str()),
-            ("FLOW_TEST_AUTO_GOVERN", "0"),
-        ],
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
         |ctx: &mut Ctx| {
             let home = home.path().to_path_buf();
             Box::pin(async move {

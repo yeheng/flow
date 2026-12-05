@@ -19,9 +19,10 @@ async fn agent_node_full_stack_with_inline_conga_and_mock_provider() {
     let workdir = tempfile::tempdir().unwrap();
     let marker = workdir.path().join("tool-ran-marker");
     let final_gate = Arc::new(tokio::sync::Notify::new());
+    let command = format!("echo ran > '{}'", marker.display());
     let provider = spawn_mock_openai(vec![
         Turn::Tool {
-            command: format!("echo ran > '{}'", marker.display()),
+            command: command.clone(),
         },
         Turn::GatedFinal {
             text: "mock agent final answer".into(),
@@ -48,6 +49,7 @@ async fn agent_node_full_stack_with_inline_conga_and_mock_provider() {
         }))
         .unwrap();
     let _plugin = flow_test_support::io::agent_plugin_bin();
+    backend.ensure_bundled_grants().await;
     backend
         .start_execution_ipc(flow_backend::execution::ExecutionMode::Ipc(
             flow_backend::execution::IpcOptions {
@@ -64,6 +66,13 @@ async fn agent_node_full_stack_with_inline_conga_and_mock_provider() {
 
     let definition = json!({
         "semantics": 2,
+        "permissions": {"version": 1, "mode": "execute", "allow": [
+            {"id": "provider", "action": "llm_call", "providers": [provider.base_url()],
+             "models": ["mock-model"], "approval": "auto"},
+            {"id": "secret", "action": "secret", "names": ["E2EPROVIDER"], "approval": "auto"},
+            {"id": "tool", "action": "shell",
+             "script_digest": flow_dto::permission::sha256_hex(command.as_bytes()), "approval": "auto"}
+        ]},
         "nodes": [
             {"id": "s", "type": "start"},
             {"id": "a", "type": "harness", "params": {

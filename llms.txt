@@ -475,8 +475,6 @@ const { workflow_id, version, created } = await call("workflow.import", {
 const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
 ```
 
-完整可运行示例见 `examples/run-workflow.mjs`（Node，无需依赖）。
-
 ### 3. Web 编辑器
 
 前端工作台支持同格式导入（`web/src/state/workflow-io.ts`），语义与 CLI 一致：name 解析规则相同，upsert 规则相同，服务端校验仍是最终裁决。
@@ -589,8 +587,6 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `crates/product/flow-cli/src/workflow.rs` | 导入导出（name 解析 + 调用服务端 `workflow.import`） |
 | `crates/core/flow-domain/examples/validate_def.rs` | 离线定义校验器 |
 | `examples/github-trending.workflow.json` | 完整可运行示例（并行 HTTP + 脚本解析 + harness agent 策展推荐，含权限块） |
-| `examples/build-github-trending.py` | 上述示例的生成脚本（改这里而非手改 JSON） |
-| `examples/run-workflow.mjs` | 无依赖的 RPC 导入 + 运行 + 落盘示例 |
 | `custom-nodes/playwright/node/custom-node.toml` | Playwright 自定义节点包 manifest：动态节点类型 `playwright` 的参数表与能力声明 |
 | `custom-nodes/playwright/README.md` | Playwright 节点契约、权限镜像写法与已知约束 |
 | `docs/design/05-definitions-and-semantics.md` | 定义模型（§8）、执行语义（§9）、沙箱与模板（§10） |

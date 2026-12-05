@@ -25,16 +25,6 @@ pub(crate) fn id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-/// 是否处于测试进程（存量 e2e 的自动治理钩子；生产恒 false）。
-/// `FLOW_TEST_AUTO_GOVERN=0` 显式关闭（验证 legacy 门/工具裁决的用例用）。
-pub(crate) fn tests_auto_govern() -> bool {
-    match std::env::var("FLOW_TEST_AUTO_GOVERN").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => std::env::var_os("CARGO_BIN_EXE_flow-journal-server-e2e").is_some(),
-    }
-}
-
 /// 生成 RFC3339 时间戳（统一 UTC，避免各处时区不一致）。
 pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -1220,25 +1210,6 @@ impl JournalBackend {
             )
             .into());
         }
-        // 测试钩子：legacy 定义按运行期已知事实合成权限块（只影响门与冻结，
-        // 不改写落盘定义）。识别条件 = 显式 FLOW_TEST_AUTO_GOVERN，或测试
-        // 二进制环境（cargo 为集成测试注入 CARGO_BIN_EXE_*）；生产进程
-        // 两个条件都不成立。
-        let definition = if definition.permissions.is_none() && tests_auto_govern() {
-            let governed = crate::policy::auto_govern_for_tests(
-                &definition,
-                execution
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.agent.as_ref()),
-            );
-            // 注意：这里不写授予事实——run.start 的提交链必须保持原长
-            // （调用方在提交中途被取消时，run 仍要被调度，见 e2e
-            // cancelled_run_start）。进程内测试的内置自定义节点包上限由
-            // plugin_ceilings 的测试兜底提供（server 启动路径仍幂等授予）。
-            std::sync::Arc::new(governed)
-        } else {
-            definition
-        };
         // 权限静态门（G2 前置）：legacy 定义含副作用节点（含动态自定义节点，
         // 决策 2）→ 拒绝；受管定义的动态自定义节点要求已部署且已授予（G4）。
         // 回归候选零外部调用（固件重放），不经此门。
