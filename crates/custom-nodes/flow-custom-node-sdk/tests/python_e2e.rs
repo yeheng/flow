@@ -95,6 +95,11 @@ async fn rust_host_talks_to_python_plugin_end_to_end() {
     };
     let mut config = SpawnConfig::new(&python);
     config.args = vec![plugin_py_dir().join("node_rpc.py").into_os_string()];
+    // 会话令牌：非 unix 回连承载（Windows named pipe）必须提供，否则
+    // spawn 直接失败；unix fd 承载不强制，但令牌照常经 env 注入、由
+    // 子进程原样回显，宿主再用它核对——两条承载走同一条校验路径。
+    let challenge = flow_custom_node_sdk::ipc::Challenge::generate().expect("session token");
+    config.challenge = Some(challenge.clone());
     let mut session = flow_custom_node_sdk::ipc::Session::spawn(config)
         .await
         .expect("spawn python plugin");
@@ -115,9 +120,12 @@ async fn rust_host_talks_to_python_plugin_end_to_end() {
     let result = response.result.expect("initialize result");
     let result: InitializeResult = serde_json::from_value(result).expect("InitializeResult shape");
     check_version(result.protocol_version).expect("peer version must match");
-    // unix fd 承载：双方都无令牌，直接通过（回连承载的核对在单测里钉）。
-    flow_custom_node_sdk::protocol::handshake::verify_session_token(None, &result)
-        .expect("token check");
+    // 宿主核对子进程回显的会话令牌：与 spawn 时注入的是同一枚才放行。
+    flow_custom_node_sdk::protocol::handshake::verify_session_token(
+        Some(challenge.as_str()),
+        &result,
+    )
+    .expect("token check");
     assert_eq!(
         result.server_info["name"], "python-reference",
         "对面必须是 Python 参考实现"
