@@ -6,6 +6,7 @@ import JsonNode from "../components/JsonNode.vue";
 import JournalLogList from "../components/JournalLogList.vue";
 import ResizeHandle from "../components/ResizeHandle.vue";
 import AppButton from "../components/AppButton.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
 import { runBadgeClass, runStatusLabel } from "../state/labels";
 import { usePanelResize } from "../state/panel-resize";
 import { copyWithToast } from "../state/clipboard";
@@ -170,14 +171,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page journal">
-    <div class="page-header">
-      <div class="page-title">
-        <h2>事件审计</h2>
-        <p class="muted page-sub">journal v2 审计记录与原始数据检查台（运维/调试面）</p>
-      </div>
+  <BasicPage
+    class="journal"
+    title="事件审计"
+    description="journal v2 审计记录与原始数据检查台（运维/调试面）"
+  >
+    <template #actions>
       <span v-if="api" class="muted mono journal-endpoint">{{ desktop ? "本地数据" : url }}</span>
-    </div>
+    </template>
 
     <form class="panel connect-bar" @submit.prevent="act(connect)">
       <template v-if="!desktop">
@@ -314,21 +315,10 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>
-.page-title {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.page-sub {
-  margin: 0;
-}
-
 .journal-endpoint {
   font-size: 11px;
 }

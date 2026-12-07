@@ -67,6 +67,9 @@ describe("dashboard refresh failures", () => {
     const w = create();
     await flushPromises();
     expect(w.find(".cards").text()).toContain("3");
+    expect(w.find(".cards").text()).toContain("全部运行次数");
+    expect(w.find(".cards").text()).toContain("同时运行 1 / 1000");
+    expect(w.find(".cards").text()).not.toContain("run.stats");
 
     vi.mocked(api.runStats).mockRejectedValue(new Error("backend down"));
     vi.mocked(api.listRuns).mockRejectedValue(new Error("backend down"));
@@ -127,10 +130,11 @@ describe("capacity display", () => {
     await flushPromises();
 
     const cap = w.find(".capacity");
-    expect(cap.text()).toContain("非终态 800 / 1000");
-    expect(cap.text()).toContain("在飞派发上限 16");
-    // 运维口径收进 tooltip，不占首屏正文
+    expect(cap.text()).toContain("同时运行 800 / 1000");
+    expect(cap.text()).not.toContain("非终态");
+    expect(cap.text()).not.toContain("在飞派发上限");
     expect(cap.text()).not.toContain("OPS.md");
+    expect(cap.attributes("title")).toContain("在飞派发上限 16");
     expect(cap.attributes("title")).toContain("OPS.md");
   });
 
@@ -139,7 +143,7 @@ describe("capacity display", () => {
     const w = create();
     await flushPromises();
 
-    expect(w.find(".capacity").text()).toContain("非终态 800 / 1000");
+    expect(w.find(".capacity").text()).toContain("同时运行 800 / 1000");
     expect(w.find(".capacity").classes()).toContain("warn");
   });
 
@@ -148,7 +152,7 @@ describe("capacity display", () => {
     const w = create();
     await flushPromises();
 
-    expect(w.find(".capacity").text()).toContain("非终态 799 / 1000");
+    expect(w.find(".capacity").text()).toContain("同时运行 799 / 1000");
     expect(w.find(".capacity").classes()).not.toContain("warn");
   });
 });

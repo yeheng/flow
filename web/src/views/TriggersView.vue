@@ -16,6 +16,7 @@ import type { Definition, Schedule, VersionMeta, Webhook } from "../types";
 import AppButton from "../components/AppButton.vue";
 import DataTable from "../components/data-table/DataTable.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
+import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 import WorkflowInputForm from "../components/WorkflowInputForm.vue";
 
 /** 触发器页：定时调度（schedule.*）+ webhook（webhook.*），作用于单个工作流 */
@@ -497,9 +498,7 @@ onUnmounted(() => {
     </template>
     <template #actions>
       <AppButton @click="refresh()">刷新</AppButton>
-      <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
-      <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
-      <RouterLink class="link" :to="`/workflows/${workflowId}`">打开编辑器 →</RouterLink>
+      <WorkflowSubnav :workflow-id="workflowId" />
     </template>
 
     <div v-if="error" role="alert" class="error-banner">

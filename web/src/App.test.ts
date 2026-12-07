@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mount, RouterLinkStub } from "@vue/test-utils";
+import { editor } from "./state/editor";
 
 const state = vi.hoisted(() => ({ path: "/" }));
 vi.mock("vue-router", () => ({
@@ -97,6 +98,40 @@ describe("App 顶栏文案与连接状态", () => {
     expect(sidebar().attributes("data-state")).toBe("collapsed");
     expect(sidebar().attributes("data-collapsible")).toBe("icon");
     w.unmount();
+  });
+
+  it("顶栏面包屑标出当前位置，画布页不套这层顶栏", () => {
+    state.path = "/";
+    let w = mountApp();
+    expect(w.get('[aria-label="面包屑"]').text()).toBe("仪表盘");
+    w.get('button[aria-label="打开搜索"]');
+    w.unmount();
+
+    state.path = "/workflows";
+    w = mountApp();
+    expect(w.get('[aria-label="面包屑"]').text()).toBe("工作流");
+    w.unmount();
+
+    editor.workflows.push({
+      workflow_id: "wf_1",
+      name: "订单流程",
+      latest_version: 1,
+      published_version: 1,
+      created_at: "2026-10-18T00:00:00Z",
+    });
+    try {
+      state.path = "/workflows/wf_1/versions";
+      w = mountApp();
+      expect(w.get('[aria-label="面包屑"]').text().replace(/\s+/g, "")).toBe("工作流/订单流程/版本");
+      w.unmount();
+
+      state.path = "/workflows/wf_1";
+      w = mountApp();
+      expect(w.find('[aria-label="面包屑"]').exists()).toBe(false);
+      w.unmount();
+    } finally {
+      editor.workflows.splice(0);
+    }
   });
 
   it("主题只有一个入口：合并后的主题按钮打开右侧抽屉", () => {

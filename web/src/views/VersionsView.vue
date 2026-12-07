@@ -20,6 +20,7 @@ import type { Definition, VersionMeta } from "../types";
 import AppButton from "../components/AppButton.vue";
 import DataTable from "../components/data-table/DataTable.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
+import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 
 const props = defineProps<{ workflowId: string }>();
 const router = useRouter();
@@ -223,11 +224,7 @@ async function copyChecksum(checksum: string): Promise<void> {
       </h2>
     </template>
     <template #actions>
-      <span class="header-links">
-        <RouterLink class="link" :to="`/workflows/${workflowId}`">打开编辑器 →</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
-      </span>
+      <WorkflowSubnav :workflow-id="workflowId" />
     </template>
 
     <div v-if="error" role="alert" class="error-banner">
@@ -419,11 +416,5 @@ async function copyChecksum(checksum: string): Promise<void> {
   padding: 2px 0;
   font-size: 12px;
   word-break: break-all;
-}
-
-.header-links {
-  display: inline-flex;
-  gap: 12px;
-  align-items: baseline;
 }
 </style>

@@ -1,14 +1,18 @@
 <script setup lang="ts">
+import { Search } from "@lucide/vue";
 import { computed, watch } from "vue";
 import { useRoute } from "vue-router";
 import { client } from "./rpc/client";
 import AppToasts from "./components/AppToasts.vue";
 import AppModal from "./components/AppModal.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
+import CommandMenu from "./components/layout/CommandMenu.vue";
 import ConfigDrawer from "./components/layout/ConfigDrawer.vue";
 import HeaderBar from "./components/layout/HeaderBar.vue";
 import NavUser from "./components/layout/NavUser.vue";
 import ProfileMenu from "./components/layout/ProfileMenu.vue";
+import { openCommandMenu } from "./components/layout/command-menu";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { environments, refreshEnvironments, selectedEnvironment } from "./state/environments";
 import { refreshSecrets } from "./state/editor";
@@ -46,6 +50,10 @@ watch(
     <SidebarInset class="@container/content h-svh min-h-0 overflow-hidden md:h-[calc(100svh-1rem)]">
       <HeaderBar v-if="!instrument">
         <div class="ms-auto flex items-center gap-3">
+          <Button variant="outline" size="sm" type="button" aria-label="打开搜索" @click="openCommandMenu()">
+            <Search class="size-4" />
+            搜索
+          </Button>
           <NavUser />
           <ConfigDrawer />
           <ProfileMenu />
@@ -56,6 +64,7 @@ watch(
       </div>
     </SidebarInset>
   </SidebarProvider>
+  <CommandMenu />
   <AppToasts />
   <AppModal />
 </template>

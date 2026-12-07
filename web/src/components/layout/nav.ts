@@ -21,30 +21,23 @@ export interface NavGroupData {
   items: NavItem[];
 }
 
-/** 分组方式对齐 shadcn-admin 的 sidebarData.navGroups，条目是 Flow 自己的页面。 */
+/** 两组跟着对象走：工作是日常入口，记录与系统是事后和配置。 */
 export const navGroups: NavGroupData[] = [
   {
-    title: "概览",
-    items: [{ title: "仪表盘", url: "/", icon: LayoutDashboard }],
-  },
-  {
-    title: "编排",
-    items: [{ title: "工作流", url: "/workflows", icon: Workflow }],
-  },
-  {
-    title: "执行",
-    items: [{ title: "Agent 节点", url: "/agents", icon: Server }],
-  },
-  {
-    title: "记录",
+    title: "工作",
     items: [
-      { title: "运行记录", url: "/runs", icon: ListTree },
-      { title: "事件审计", url: "/journal", icon: ScrollText },
+      { title: "仪表盘", url: "/", icon: LayoutDashboard },
+      { title: "工作流", url: "/workflows", icon: Workflow },
+      { title: "Agent 节点", url: "/agents", icon: Server },
     ],
   },
   {
-    title: "其他",
-    items: [{ title: "设置", url: "/settings", icon: Settings }],
+    title: "记录与系统",
+    items: [
+      { title: "运行记录", url: "/runs", icon: ListTree },
+      { title: "事件审计", url: "/journal", icon: ScrollText },
+      { title: "设置", url: "/settings", icon: Settings },
+    ],
   },
 ];
 

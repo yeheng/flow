@@ -176,7 +176,7 @@ onUnmounted(() => {
         </CardHeader>
         <CardContent class="px-6">
           <div class="text-2xl font-bold tabular-nums">{{ summary.total }}</div>
-          <p class="text-muted-foreground text-xs">run.stats 精确计数</p>
+          <p class="text-muted-foreground text-xs">全部运行次数</p>
         </CardContent>
       </Card>
       <Card class="gap-2 py-4 shadow-sm">
@@ -197,8 +197,7 @@ onUnmounted(() => {
         <CardContent class="px-6">
           <div class="text-2xl font-bold tabular-nums text-[var(--run)]">{{ summary.active }}</div>
           <p class="capacity text-muted-foreground text-xs" :class="{ warn: capacity.warn }" :title="capacityTitle">
-            非终态 {{ capacity.active }} / {{ RUN_CAP }}
-            <span class="capacity-sub">在飞派发上限 {{ DISPATCH_CAP }}</span>
+            同时运行 {{ capacity.active }} / {{ RUN_CAP }}
           </p>
         </CardContent>
       </Card>
@@ -378,12 +377,6 @@ onUnmounted(() => {
 .capacity.warn {
   color: var(--warn);
 }
-
-.capacity-sub {
-  margin-left: 8px;
-}
-
-
 
 /* 名称缺失时回退渲染 36 字符 workflow_id，允许折行避免撑破表格 */
 .wf-cell {

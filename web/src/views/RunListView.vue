@@ -24,6 +24,7 @@ import { copyWithToast } from "../state/clipboard";
 import type { RunRecord } from "../types";
 import AppButton from "../components/AppButton.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
+import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 import DataTable from "../components/data-table/DataTable.vue";
 
 /** 全局运行历史（/runs）与单工作流运行历史（/workflows/:id/runs）共用：后者传 workflowId 过滤 */
@@ -234,11 +235,7 @@ watch(() => props.workflowId, resetAndRefresh);
       </h2>
     </template>
     <template #actions>
-      <span v-if="workflowId" class="wf-links">
-        <RouterLink class="link" :to="`/workflows/${workflowId}`">编辑器</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
-      </span>
+      <WorkflowSubnav v-if="workflowId" :workflow-id="workflowId" />
     </template>
     <DataTable
       :loading="!loaded && runs.length === 0"
@@ -340,13 +337,6 @@ watch(() => props.workflowId, resetAndRefresh);
   margin-top: 12px;
   display: flex;
   justify-content: center;
-}
-
-/* 工作流子页互跳（编辑器/版本/触发器）：紧凑一组 */
-.wf-links {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 .run-regression-tag {

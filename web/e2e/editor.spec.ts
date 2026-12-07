@@ -12,11 +12,13 @@ test("编辑器：画布渲染、顶部条、改参数保存无错误", async ({
   // 顶部条：工作流名 + 版本入口
   await expect(page.locator(".editor-title")).toContainText(name);
   await expect(page.locator(".editor-title")).toContainText("v1");
-  // 子页互跳在独立 subnav 行：版本/触发器/运行记录
-  const subnav = page.locator(".editor-subnav");
+  // 子页互跳：画布、版本、触发器、权限、运行
+  const subnav = page.locator(".workflow-subnav");
+  await expect(subnav.getByRole("link", { name: "画布" })).toBeVisible();
   await expect(subnav.getByRole("link", { name: "版本" })).toBeVisible();
   await expect(subnav.getByRole("link", { name: "触发器" })).toBeVisible();
-  await expect(subnav.getByRole("link", { name: "运行记录" })).toBeVisible();
+  await expect(subnav.getByRole("link", { name: "权限" })).toBeVisible();
+  await expect(subnav.getByRole("link", { name: "运行" })).toBeVisible();
 
   // 左侧节点面板可收起/展开（顶栏按钮；⌘B 同效）
   const palette = page.locator(".palette");
@@ -93,7 +95,7 @@ test("编辑器：权限与 Raw JSON 共用画布草稿", async ({ page }) => {
   const permissions = page.getByRole("dialog", { name: "编辑工作流权限" });
   await permissions.getByLabel("权限模式").selectOption("plan");
   await permissions.getByRole("button", { name: "应用到画布" }).click();
-  await page.getByRole("link", { name: "权限详情" }).click();
+  await page.getByRole("link", { name: "权限", exact: true }).click();
   await expect(page.getByRole("heading", { name: /权限详情/ })).toContainText("已发布");
   await page.getByRole("link", { name: "版本", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();

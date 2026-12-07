@@ -21,6 +21,7 @@ import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
 import AppButton from "../components/AppButton.vue";
 import { Separator } from "@/components/ui/separator";
+import BasicPage from "../components/layout/BasicPage.vue";
 import TwoCol from "../components/layout/TwoCol.vue";
 
 /**
@@ -427,30 +428,24 @@ async function onReset(): Promise<void> {
 </script>
 
 <template>
-  <main class="settings">
-    <div class="settings-head">
-      <div>
-        <h2>设置</h2>
-        <p class="page-desc">连接、执行器、环境和密钥。配置修改重启后生效。</p>
-      </div>
-      <div class="settings-actions">
-        <span v-if="configTab && configPath" class="config-path" :title="configPath">{{
-          configPath
-        }}</span>
-        <AppButton v-if="configTab && dirty" variant="ghost" :disabled="saving" @click="onReset"
-          >放弃修改</AppButton
-        >
-        <AppButton
-          v-if="configTab"
-          variant="primary"
-          :disabled="saving || !dirty || loading"
-          @click="onSave"
-        >
-          {{ saving ? "保存中…" : "保存（重启后生效）" }}
-        </AppButton>
-      </div>
-    </div>
-    <Separator />
+  <BasicPage title="设置" description="连接、执行器、环境和密钥。配置修改重启后生效。">
+    <template #actions>
+      <span v-if="configTab && configPath" class="config-path" :title="configPath">{{
+        configPath
+      }}</span>
+      <AppButton v-if="configTab && dirty" variant="ghost" :disabled="saving" @click="onReset"
+        >放弃修改</AppButton
+      >
+      <AppButton
+        v-if="configTab"
+        variant="primary"
+        :disabled="saving || !dirty || loading"
+        @click="onSave"
+      >
+        {{ saving ? "保存中…" : "保存（重启后生效）" }}
+      </AppButton>
+    </template>
+    <Separator class="mb-4" />
     <TwoCol>
       <template #aside>
         <div class="settings-tabs" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
@@ -786,22 +781,10 @@ async function onReset(): Promise<void> {
       </template>
     </div>
     </TwoCol>
-  </main>
+  </BasicPage>
 </template>
 
 <style scoped>
-.settings {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 1.5rem 1rem 2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  width: min(100%, 80rem);
-  margin-inline: auto;
-}
-
 .settings-body {
   display: flex;
   flex: 1;
@@ -838,30 +821,6 @@ async function onReset(): Promise<void> {
   gap: 14px;
   min-width: 0;
   padding: 0.25rem;
-}
-
-.settings-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 0.75rem 1rem;
-}
-
-.settings-head h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
-}
-
-.settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
 }
 
 @media (min-width: 1024px) {

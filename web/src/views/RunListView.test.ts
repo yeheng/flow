@@ -12,14 +12,11 @@ vi.mock("../api/flow", async (original) => ({
   listRunsLite: vi.fn(),
   runCancel: vi.fn(),
 }));
-vi.mock("vue-router", () => {
-  const route = { query: {} as Record<string, string> };
-  return {
-    useRoute: () => route,
-    useRouter: () => ({ replace: vi.fn() }),
-    __route: route,
-  };
-});
+const routeState = vi.hoisted(() => ({ path: "", query: {} as Record<string, string> }));
+vi.mock("vue-router", () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({ replace: vi.fn() }),
+}));
 vi.mock("../state/editor", () => ({
   editor: { workflows: [] },
   refreshWorkflows: vi.fn(async () => {}),
@@ -79,6 +76,8 @@ function create(props: { workflowId?: string } = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   editor.workflows.splice(0);
+  routeState.path = "";
+  routeState.query = {};
 });
 
 afterEach(() => {
@@ -153,18 +152,24 @@ describe("run list 大值降级", () => {
 });
 
 describe("run list workflow 模式页头与互跳", () => {
-  it("页头显示工作流名（缺失回退 id），并给出编辑器/版本/触发器互跳", async () => {
+  it("页头显示工作流名（缺失回退 id），五个子页出口一致且当前是运行", async () => {
     editor.workflows.push(workflow("wf-a", "订单流程"));
+    routeState.path = "/workflows/wf-a/runs";
     vi.mocked(api.listRuns).mockResolvedValue([]);
     const w = create({ workflowId: "wf-a" });
     await flushPromises();
 
     expect(w.find(".page-header h2").text()).toContain("订单流程");
-    expect(
-      w
-        .findAll(".wf-links a")
-        .map((a) => a.attributes("href")),
-    ).toEqual(["/workflows/wf-a", "/workflows/wf-a/versions", "/workflows/wf-a/triggers"]);
+    const links = w.findAll(".workflow-subnav a");
+    expect(links.map((a) => a.attributes("href"))).toEqual([
+      "/workflows/wf-a",
+      "/workflows/wf-a/versions",
+      "/workflows/wf-a/triggers",
+      "/workflows/wf-a/permissions",
+      "/workflows/wf-a/runs",
+    ]);
+    expect(links.map((a) => a.text())).toEqual(["画布", "版本", "触发器", "权限", "运行"]);
+    expect(w.find('.workflow-subnav a[aria-current="page"]').text()).toBe("运行");
   });
 
   it("工作流不在清单里时回退显示 id", async () => {
@@ -173,7 +178,7 @@ describe("run list workflow 模式页头与互跳", () => {
     await flushPromises();
 
     expect(w.find(".page-header h2").text()).toContain("wf-unknown");
-    expect(w.find(".wf-links").exists()).toBe(true);
+    expect(w.find(".workflow-subnav").exists()).toBe(true);
   });
 
   it("run id 复制单元格是 button.copy-id，点击复制并保留 title", async () => {
@@ -192,6 +197,6 @@ describe("run list workflow 模式页头与互跳", () => {
     await cell.trigger("click");
     expect(writeText).toHaveBeenCalledWith("run-00000001");
     // 全局模式没有工作流互跳区
-    expect(w.find(".wf-links").exists()).toBe(false);
+    expect(w.find(".workflow-subnav").exists()).toBe(false);
   });
 });

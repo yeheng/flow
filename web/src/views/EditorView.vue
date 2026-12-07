@@ -30,6 +30,7 @@ import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
 import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
+import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import RawWorkflowEditor from "../components/RawWorkflowEditor.vue";
 import CanvasPermissionsModal from "../components/CanvasPermissionsModal.vue";
@@ -352,81 +353,73 @@ const legacyPermissions = computed(
         </span>
         <span v-if="dirty" class="wf-dirty">（未保存）</span>
       </span>
-      <!-- 工作流子页互跳：版本/触发器/运行记录一条紧凑链接行 -->
-      <nav class="editor-subnav">
-        <template v-if="editor.workflowId">
-          <RouterLink class="link" :to="`/workflows/${editor.workflowId}/versions`"
-            >版本</RouterLink
-          >
-          <RouterLink class="link" :to="`/workflows/${editor.workflowId}/triggers`">
-            触发器
-          </RouterLink>
-          <RouterLink class="link" :to="`/workflows/${editor.workflowId}/permissions`">权限详情</RouterLink>
-          <RouterLink class="link" :to="`/workflows/${editor.workflowId}/runs`"
-            >运行记录</RouterLink
-          >
-        </template>
-      </nav>
+      <WorkflowSubnav v-if="editor.workflowId" :workflow-id="editor.workflowId" />
       <div class="editor-actions">
-        <div class="editor-mode" role="group" aria-label="工作流编辑方式">
+        <div class="editor-group editor-mode" role="group" aria-label="工作流编辑方式">
           <AppButton :aria-pressed="!rawMode" :disabled="applyingDraft" @click="setRawMode(false)">画布</AppButton>
           <AppButton :aria-pressed="rawMode" :disabled="applyingDraft" @click="setRawMode(true)">Raw JSON</AppButton>
         </div>
-        <AppButton :disabled="!editor.workflowId || applyingDraft" @click="openPermissions()">编辑工作流权限</AppButton>
-        <AppButton v-if="!rawMode && editor.selectedNodeId" @click="openPermissions(editor.selectedNodeId)">编辑节点权限</AppButton>
-        <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()">↶ 撤销</AppButton>
-        <AppButton title="重做 (⌘⇧Z)" :disabled="rawPending || !history.canRedo" @click="redo()"
-          >↷ 重做</AppButton
-        >
-        <AppButton :disabled="rawMode || editor.nodes.length === 0" @click="autoLayout()">自动布局</AppButton>
-        <AppButton
-          title="把当前工作流打包成可复用的子流程节点（存入「业务节点」区）"
-          :disabled="rawPending || !editor.workflowId"
-          @click="saveAsNode()"
-        >
-          存为业务节点
-        </AppButton>
-        <span ref="validationAnchor" class="validation-anchor">
-          <button
-            v-if="validationErrors.length > 0"
-            class="validation-badge"
-            @click="validationUi.open = !validationUi.open"
+        <div class="editor-group" role="group" aria-label="编辑">
+          <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()">↶ 撤销</AppButton>
+          <AppButton title="重做 (⌘⇧Z)" :disabled="rawPending || !history.canRedo" @click="redo()"
+            >↷ 重做</AppButton
           >
-            {{ validationErrors.length }} 处错误
-          </button>
-          <div v-if="validationUi.open && validationErrors.length > 0" class="validation-popover">
+          <AppButton :disabled="rawMode || editor.nodes.length === 0" @click="autoLayout()">自动布局</AppButton>
+        </div>
+        <div class="editor-group" role="group" aria-label="工作流">
+          <AppButton :disabled="!editor.workflowId || applyingDraft" @click="openPermissions()">编辑工作流权限</AppButton>
+          <AppButton v-if="!rawMode && editor.selectedNodeId" @click="openPermissions(editor.selectedNodeId)">编辑节点权限</AppButton>
+          <AppButton
+            title="把当前工作流打包成可复用的子流程节点（存入「业务节点」区）"
+            :disabled="rawPending || !editor.workflowId"
+            @click="saveAsNode()"
+          >
+            存为业务节点
+          </AppButton>
+          <span ref="validationAnchor" class="validation-anchor">
             <button
-              v-for="(err, i) in validationErrors"
-              :key="i"
-              type="button"
-              class="validation-item"
-              :class="{ clickable: !!err.nodeId || err.permission }"
-              @click="locateError(err)"
+              v-if="validationErrors.length > 0"
+              class="validation-badge"
+              @click="validationUi.open = !validationUi.open"
             >
-              {{ err.message }}
+              {{ validationErrors.length }} 处错误
             </button>
-          </div>
-        </span>
-        <AppButton title="保存 (⌘S)" :disabled="applyingDraft || saving || publishing" @click="saveEditor()">
-          {{ saving ? "保存中…" : "保存" }}
-        </AppButton>
-        <AppButton :disabled="applyingDraft || saving || publishing" @click="saveEditor(publish)">
-          {{ publishing ? "发布中…" : "发布" }}
-        </AppButton>
-        <AppButton
-          variant="primary"
-          title="运行已发布版本；修改参数后请先发布"
-          :disabled="rawPending || monitor.starting"
-          @click="startRun()"
-        >
-          运行
-        </AppButton>
-        <AppButton
-          :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
-          @click="runDrawerOpen = !runDrawerOpen"
-        >
-          {{ runDrawerOpen ? "控制台 ▾" : "控制台 ▴" }}
-        </AppButton>
+            <div v-if="validationUi.open && validationErrors.length > 0" class="validation-popover">
+              <button
+                v-for="(err, i) in validationErrors"
+                :key="i"
+                type="button"
+                class="validation-item"
+                :class="{ clickable: !!err.nodeId || err.permission }"
+                @click="locateError(err)"
+              >
+                {{ err.message }}
+              </button>
+            </div>
+          </span>
+        </div>
+        <div class="editor-group" role="group" aria-label="运行">
+          <AppButton title="保存 (⌘S)" :disabled="applyingDraft || saving || publishing" @click="saveEditor()">
+            {{ saving ? "保存中…" : "保存" }}
+          </AppButton>
+          <AppButton :disabled="applyingDraft || saving || publishing" @click="saveEditor(publish)">
+            {{ publishing ? "发布中…" : "发布" }}
+          </AppButton>
+          <AppButton
+            variant="primary"
+            title="运行已发布版本；修改参数后请先发布"
+            :disabled="rawPending || monitor.starting"
+            @click="startRun()"
+          >
+            运行
+          </AppButton>
+          <AppButton
+            :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
+            @click="runDrawerOpen = !runDrawerOpen"
+          >
+            {{ runDrawerOpen ? "控制台 ▾" : "控制台 ▴" }}
+          </AppButton>
+        </div>
         <NavUser class="ms-auto" />
       </div>
     </div>
@@ -626,12 +619,17 @@ aside.left.collapsed {
   font-weight: 400;
 }
 
-/* 工作流子页互跳：紧凑链接行 */
-.editor-subnav {
+.editor-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  font-size: 12px;
+  gap: 8px;
+}
+
+.editor-group + .editor-group {
+  margin-left: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
 }
 
 .editor-actions {

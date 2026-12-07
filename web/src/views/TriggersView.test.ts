@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMemoryHistory, createRouter } from "vue-router";
 import { flushPromises, mount } from "@vue/test-utils";
 import * as api from "../api/flow";
 import { sha256Hex } from "../state/invocation";
@@ -79,7 +80,10 @@ const wrappers: ReturnType<typeof mount>[] = [];
 function create() {
   const wrapper = mount(TriggersView, {
     props: { workflowId: "wf-1" },
-    global: { stubs: { RouterLink: { props: ["to"], template: "<a><slot /></a>" } } },
+    global: {
+      plugins: [createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: { template: "<div />" } }] })],
+      stubs: { RouterLink: { props: ["to"], template: "<a><slot /></a>" } },
+    },
   });
   wrappers.push(wrapper);
   return wrapper;

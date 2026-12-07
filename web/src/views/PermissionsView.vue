@@ -8,6 +8,8 @@ import { capabilityActionLabel, nodeTypeLabel } from "../state/labels";
 import { staleGuard } from "../state/stale";
 import type { EffectiveCapability, PermissionsEffective } from "../types";
 import AppButton from "../components/AppButton.vue";
+import BasicPage from "../components/layout/BasicPage.vue";
+import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 
 const props = defineProps<{ workflowId: string }>();
 const scope = staleGuard();
@@ -104,8 +106,8 @@ watch(
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
+  <BasicPage>
+    <template #title>
       <h2>
         权限详情
         <span class="muted">{{ workflowName || workflowId }}</span>
@@ -113,18 +115,14 @@ watch(
           v{{ version }} · {{ version === publishedVersion ? "已发布" : "已保存草稿" }}
         </span>
       </h2>
-      <div class="header-actions">
-        <RouterLink v-if="!effective" class="link" :to="editRoute">编辑工作流权限</RouterLink>
-        <AppButton :disabled="loading" @click="load()">
-          {{ loading ? "加载中…" : "刷新" }}
-        </AppButton>
-        <!-- 工作流子页互跳 -->
-        <RouterLink class="link" :to="`/workflows/${workflowId}/versions`">版本</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/triggers`">触发器</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}/runs`">运行记录</RouterLink>
-        <RouterLink class="link" :to="`/workflows/${workflowId}`">返回编辑器</RouterLink>
-      </div>
-    </div>
+    </template>
+    <template #actions>
+      <RouterLink v-if="!effective" class="link" :to="editRoute">编辑工作流权限</RouterLink>
+      <AppButton :disabled="loading" @click="load()">
+        {{ loading ? "加载中…" : "刷新" }}
+      </AppButton>
+      <WorkflowSubnav :workflow-id="workflowId" />
+    </template>
 
     <p v-if="loading && !effective" class="wf-empty">加载中…</p>
     <p v-if="error" class="load-error" role="alert">{{ error }}</p>
@@ -186,7 +184,7 @@ watch(
       </table>
       </div>
     </section>
-  </div>
+  </BasicPage>
 </template>
 
 <style scoped>
@@ -203,12 +201,6 @@ watch(
 
 .section-header h3 {
   margin: 0;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 .load-error { color: var(--danger); }

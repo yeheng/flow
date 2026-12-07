@@ -57,7 +57,7 @@ const showPager = computed(() => !props.loading && props.total > 0 && !slots.foo
       <Button variant="outline" size="sm" type="button" @click="emit('retry')">重试</Button>
     </div>
 
-    <div class="overflow-hidden rounded-md border">
+    <div class="table-shell">
       <table class="data-table" :aria-label="tableLabel">
         <thead>
           <slot name="head" />

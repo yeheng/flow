@@ -3,6 +3,7 @@ import type { HTMLAttributes } from "vue";
 import { cn } from "cn";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import HeaderCrumbs from "./HeaderCrumbs.vue";
 
 const props = defineProps<{ class?: HTMLAttributes["class"] }>();
 </script>
@@ -19,6 +20,7 @@ const props = defineProps<{ class?: HTMLAttributes["class"] }>();
   >
     <SidebarTrigger class="-ms-1" />
     <Separator orientation="vertical" class="h-4" />
+    <HeaderCrumbs class="min-w-0 flex-1" />
     <slot />
   </header>
 </template>
