@@ -39,6 +39,9 @@ async fn mock_server(response: &'static str) -> (String, tokio::task::JoinHandle
 async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
     let mut config = SpawnConfig::new(plugin_bin());
     config.new_session = false;
+    // 非 unix 回连承载必须提供会话令牌（生产 spawn 同款），否则 spawn 失败。
+    config.challenge =
+        Some(flow_custom_node_sdk::ipc::Challenge::generate().expect("session token"));
     let mut session = flow_custom_node_sdk::ipc::Session::spawn(config)
         .await
         .expect("spawn plugin");

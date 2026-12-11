@@ -120,6 +120,9 @@ fn install_real_wrapper() -> bool {
 async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
     let mut config = SpawnConfig::new(plugin_bin());
     config.new_session = false;
+    // 非 unix 回连承载必须提供会话令牌（生产 spawn 同款），否则 spawn 失败。
+    config.challenge =
+        Some(flow_custom_node_sdk::ipc::Challenge::generate().expect("session token"));
     // 与生产同源：宿主 spawn 插件时环境是白名单注入（plugin_env：
     // PATH/HOME/TMPDIR…），插件再原样传给 node 子进程。测试注入同款
     // 最小集，否则插件里找不到 node。
