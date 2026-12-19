@@ -529,10 +529,12 @@ async fn soak(root: &Path, seconds: u64, executor: PathBuf, include_agents: bool
         }
     });
     let b = JournalBackend::open(root, Default::default()).await?;
+    const COMMAND: &str = "echo agent-soak";
+    const MODEL: &str = "mock-capacity-model";
     let provider = if include_agents {
         let provider = flow_test_support::provider::spawn_mock_openai(vec![
             flow_test_support::provider::Turn::ToolThenFinal {
-                command: "echo agent-soak".into(),
+                command: COMMAND.into(),
                 text: "agent completed".into(),
                 delay_ms: 80,
             },
@@ -544,7 +546,7 @@ async fn soak(root: &Path, seconds: u64, executor: PathBuf, include_agents: bool
         std::env::set_var("FLOW_HOME", root.join("home"));
         b.install_harness_agent(Some(flow_dto::AgentRunConfig {
             base_url: provider.base_url(),
-            model: "mock-capacity-model".into(),
+            model: MODEL.into(),
             max_turns: Some(4),
             ..Default::default()
         }))?;
@@ -585,12 +587,22 @@ async fn soak(root: &Path, seconds: u64, executor: PathBuf, include_agents: bool
             .as_str()
             .ok_or("workflow")?
             .to_owned();
-        b.workflow_update(&id,json!({"nodes":[{"id":"s","type":"start"},{"id":"n","type":kind,"params":params},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]}),None).await?;
+        let definition = flow_test_support::permissions::with_static_permissions(json!({
+            "nodes":[{"id":"s","type":"start"},{"id":"n","type":kind,"params":params},{"id":"e","type":"end"}],
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"e"}]
+        }));
+        b.workflow_update(&id, definition, None).await?;
         b.workflow_publish(&id, 1, None).await?;
         workflows.push(id);
     }
-    if include_agents {
-        let imported = b.workflow_import("agent-soak", json!({"semantics":2,"nodes":[
+    if let Some(mock) = &provider {
+        let imported = b.workflow_import("agent-soak", json!({"semantics":2,
+        "permissions":{"version":1,"mode":"execute","allow":[
+            {"id":"provider","action":"llm_call","providers":[mock.base_url()],"models":[MODEL],"approval":"auto"},
+            {"id":"secret","action":"secret","names":["CAPACITY_AGENT"],"approval":"auto"},
+            {"id":"tool","action":"shell","script_digest":flow_dto::permission::sha256_hex(COMMAND.as_bytes()),"approval":"auto"}
+        ]},
+        "nodes":[
             {"id":"s","type":"start"}, {"id":"n","type":"harness","params":{
                 "mode":"agent","prompt":"run the tool, then finish", "api_key":"CAPACITY_AGENT", "timeout_ms":30_000
             }}, {"id":"e","type":"end"}

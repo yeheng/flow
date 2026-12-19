@@ -26,7 +26,7 @@ fn runner(program: &Path, state: &Path) -> Command {
     command
 }
 
-async fn run_and_verify(client: &Conn, workflow_id: &str) {
+async fn run_and_verify(client: &Conn, workflow_id: &str) -> String {
     let run_id = start_run(client, workflow_id, json!({"test": "websocket"})).await;
     let result = wait_run_terminal(client, &run_id, Duration::from_secs(25)).await;
     assert_eq!(result["run"]["status"], "succeeded", "{result}");
@@ -37,6 +37,7 @@ async fn run_and_verify(client: &Conn, workflow_id: &str) {
             .is_some_and(|events| !events.is_empty()),
         "{facts}"
     );
+    run_id
 }
 
 async fn stop(child: &mut Child) {
@@ -79,7 +80,10 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                     Err(Error::Http(response)) if response.status().as_u16() == 401
                 ));
 
+                let log = state.path().join("runner.log");
                 let mut child = runner(&program, state.path())
+                    .env("FLOW_OTEL_STDERR", "1")
+                    .stderr(fs::File::create(&log).unwrap())
                     .args(["--master-url", &url, "--agent-id", AGENT_ID, "--slots", "2"])
                     .env(
                         "FLOW_AGENT_ENROLLMENT_TOKEN",
@@ -107,7 +111,7 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                 )
                 .await
                 .unwrap();
-                run_and_verify(&client, &workflow_id).await;
+                let traced_run = run_and_verify(&client, &workflow_id).await;
                 let saved: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(state.path().join("credential")).unwrap(),
                 )
@@ -129,6 +133,27 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                     ));
                 }
                 stop(&mut child).await;
+                let text = fs::read_to_string(log).unwrap();
+                let spans: Vec<_> = text
+                    .lines()
+                    .filter_map(|s| s.strip_prefix("FLOW_OTLP "))
+                    .map(|s| {
+                        assert!(!s.contains(saved["credential"].as_str().unwrap()));
+                        let mut request: serde_json::Value = serde_json::from_str(s).unwrap();
+                        request["resourceSpans"][0]["scopeSpans"][0]["spans"][0].take()
+                    })
+                    .collect();
+                let import = spans.iter().find(|s| s["name"] == "run.import").unwrap();
+                assert_eq!(import["traceId"], traced_run.replace('-', ""));
+                assert!(
+                    spans.iter().any(|d| d["name"] == "node.dispatch"
+                        && d["parentSpanId"] == import["spanId"]
+                        && d["traceId"] == import["traceId"]
+                        && spans.iter().any(|n| n["name"] == "node.execute"
+                            && n["parentSpanId"] == d["spanId"]
+                            && n["traceId"] == d["traceId"])),
+                    "{spans:?}"
+                );
 
                 let mut child = runner(&program, state.path()).spawn().unwrap();
                 run_and_verify(&client, &workflow_id).await;
@@ -244,7 +269,18 @@ async fn workflow_offer_rejection_over_websocket_requeues_the_run_and_its_comman
 
                 let offer = request(&mut first, "pickup", json!(null)).await;
                 assert_eq!(offer["value"]["run"]["run_id"], run);
-                call_json(&client, "run.cancel", json!({"run_id":run})).await;
+                call_json(
+                    &client,
+                    "run.cancel",
+                    json!({"run_id":run,"request_id":"cancel-test"}),
+                )
+                .await;
+                let status =
+                    json!({"scope":format!("run.cancel:{run}"),"request_id":"cancel-test"});
+                assert_eq!(
+                    call_json(&client, "command.status", status.clone()).await["delivery_state"],
+                    "queued"
+                );
                 let revoked = request(
                     &mut first,
                     "reject",
@@ -276,6 +312,16 @@ async fn workflow_offer_rejection_over_websocket_requeues_the_run_and_its_comman
                 let commands = request(&mut second, "commands", json!(null)).await;
                 assert_eq!(commands["value"][0]["run_id"], run);
                 assert_eq!(commands["value"][0]["command"]["kind"], "cancel");
+                let ack = request(
+                    &mut second,
+                    "command-ack",
+                    json!({"command_id":commands["value"][0]["command_id"],"error":null}),
+                )
+                .await;
+                assert_eq!(ack["status"], 204);
+                let receipt = call_json(&client, "command.status", status).await;
+                assert_eq!(receipt["delivery_state"], "acknowledged");
+                assert_eq!(receipt["result"]["status"], "queued");
             })
         },
     )

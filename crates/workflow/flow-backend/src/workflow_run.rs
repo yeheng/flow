@@ -239,25 +239,7 @@ pub struct AgentOperation {
     pub request: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AgentRunCommand {
-    Cancel,
-    Signal {
-        node_id: String,
-        payload: Value,
-        expected_dispatch: Option<String>,
-        #[serde(default)]
-        invocation: bool,
-    },
-    Adjudicate {
-        node_id: String,
-        operation_id: String,
-        reason: String,
-        output: Value,
-        decision: String,
-    },
-}
+pub use flow_application::run_command::AgentRunCommand;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedRunCommand {
@@ -342,7 +324,7 @@ impl JournalBackend {
         request_id: Option<&str>,
         scope: &str,
         request: &Value,
-        command: AgentRunCommand,
+        command: &AgentRunCommand,
     ) -> Result<Option<crate::journal::CommandReceipt>, JournalError> {
         if self.workflow_agent.get().is_some() {
             return Ok(None);
@@ -359,22 +341,9 @@ impl JournalBackend {
             .workflow_dispatcher()
             .await
             .map_err(|error| JournalError::Storage(error.to_string()))?;
-        let queued = manager
-            .queue_command(run_id, request_id, command)
+        manager
+            .route_command(self, run_id, request_id, scope, request, command)
             .await
-            .map_err(|error| JournalError::Storage(error.to_string()))?;
-        if !queued {
-            return Ok(None);
-        }
-        Ok(Some(
-            self.command_for_run(run_id, scope, request_id, request, |_| {
-                Ok((
-                    vec![],
-                    json!({"delivered":false,"status":"queued","signal_id":request_id}),
-                ))
-            })
-            .await?,
-        ))
     }
 
     pub async fn apply_agent_command(&self, command: QueuedRunCommand) -> Result<(), JournalError> {
@@ -655,17 +624,10 @@ impl JournalBackend {
     }
 
     pub async fn pending_agent_runs(&self) -> Vec<Run> {
+        let ids = self.delegation_candidates(|_| true).await;
         self.inspect(|state| {
-            state
-                .runs
-                .values()
-                .filter(|run| !run.terminal() && run.parent.is_none())
-                .filter(|run| {
-                    run.execution.as_ref().is_some_and(|snapshot| {
-                        snapshot.agent_selection.is_some() && snapshot.agent_assignment.is_none()
-                    })
-                })
-                .cloned()
+            ids.iter()
+                .filter_map(|id| state.runs.get(id).cloned())
                 .collect()
         })
         .await

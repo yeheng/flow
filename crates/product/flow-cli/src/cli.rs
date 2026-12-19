@@ -172,6 +172,19 @@ pub enum RunCommand {
         #[arg(long)]
         from_seq: Option<u64>,
     },
+    /// 将一页观测记录投影为 OTLP JSON，写入标准输出
+    OtelLogs {
+        run_id: String,
+        /// 起始观测序号（含）
+        #[arg(long, default_value_t = 0)]
+        from_seq: u64,
+        /// 最多返回的记录数，单页还受服务端字节限制
+        #[arg(long,default_value_t=256,value_parser=clap::value_parser!(u64).range(1..=256))]
+        limit: u64,
+        /// 包含可能带有敏感数据的日志正文
+        #[arg(long)]
+        include_body: bool,
+    },
     /// 只读时间线：节点状态 + 输出
     Timeline { run_id: String },
     /// 取消活着的 run（已终态返回 conflict）

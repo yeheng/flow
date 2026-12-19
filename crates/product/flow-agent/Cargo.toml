@@ -8,6 +8,7 @@ default = ["workflow"]
 workflow = ["dep:flow-backend"]
 
 [dependencies]
+flow-telemetry = { path = "../../observability/flow-telemetry" }
 flow-dispatcher = { path = "../../execution/flow-dispatcher" }
 flow-backend = { path = "../../workflow/flow-backend", optional = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }

@@ -1,0 +1,503 @@
+use super::*;
+use serde_json::json;
+use std::sync::Arc;
+
+pub(super) async fn offered_run(root: &Path) -> (Arc<JournalBackend>, AgentReport, RunBundle) {
+    let backend = JournalBackend::open(root, Default::default())
+        .await
+        .unwrap();
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let report = AgentReport {
+        runtime: flow_dispatcher::execution_protocol::contract::RUNTIME_ID.into(),
+        slots: 1,
+        tags: vec![],
+        custom_nodes: vec![],
+    };
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    for (name, credential) in [("agent-a", &a), ("agent-b", &b)] {
+        let invite = manager
+            .invite(Some(name), vec!["pool:build".into()], 1)
+            .await
+            .unwrap();
+        manager
+            .enroll(
+                &invite.enrollment_token,
+                Enrollment {
+                    agent_id: name.into(),
+                    credential: credential.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        manager.report(credential, report.clone()).await.unwrap();
+    }
+    let receipt = backend.workflow_create("rejection", None).await.unwrap();
+    let workflow = receipt.result["workflow_id"].as_str().unwrap();
+    backend
+        .workflow_update(
+            workflow,
+            json!({
+                "semantics": 2,
+                "runs_on": {"tags": ["pool:build"]},
+                "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+                "edges": [{"from":"s","to":"e"}]
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    backend.workflow_publish(workflow, 1, None).await.unwrap();
+    manager
+        .set_execution_policy("agent-b", workflow, true)
+        .await
+        .unwrap();
+    let receipt = backend
+        .run_start(workflow, None, json!(null), "manual", None, None)
+        .await
+        .unwrap();
+    let run = receipt.result["run_id"].as_str().unwrap();
+    assert!(manager.pickup(&backend, &a).await.unwrap().is_none());
+    manager
+        .set_execution_policy("agent-a", workflow, true)
+        .await
+        .unwrap();
+    let offered = manager.pickup(&backend, &a).await.unwrap().unwrap();
+    assert_eq!(offered.run.run_id, run);
+
+    (backend, report, offered)
+}
+
+#[tokio::test]
+async fn failed_reassignment_keeps_owner_and_command_ack_until_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, _, offered) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let run = &offered.run.run_id;
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    manager
+        .acknowledge(&a, &offered.assignment_id)
+        .await
+        .unwrap();
+    backend
+        .run_cancel(run, Some("cancel-before-transfer"))
+        .await
+        .unwrap();
+    let command = manager.commands(&a).await.unwrap().remove(0);
+    manager
+        .acknowledge_command(&a, &command.command_id, None)
+        .await
+        .unwrap();
+    manager
+        .set_execution_policy("agent-a", &offered.run.workflow_id, false)
+        .await
+        .unwrap();
+
+    // A runner can sync the local import before receiving its first lease.
+    for statement in [
+        "INSERT INTO workflow_run_progress (assignment_id,run_id,sequence,body) VALUES (?,?,2,'{}')",
+        "INSERT INTO workflow_fact_pages (assignment_id,run_id,from_lsn,from_index,next_lsn,next_index,body)
+             VALUES (?,?,1,0,2,0,'{}')",
+    ] {
+        sqlx::query(statement).bind(&offered.assignment_id).bind(run)
+            .execute(&manager.pool).await.unwrap();
+    }
+
+    // Exercise both a failed INSERT and a lost eligibility check (zero rows).
+    for (abort, statement) in [
+        (
+            true,
+            "CREATE TRIGGER block_transfer BEFORE INSERT ON workflow_assignments
+                       BEGIN SELECT RAISE(ABORT, 'forced assignment failure'); END",
+        ),
+        (
+            false,
+            "CREATE TRIGGER block_transfer BEFORE INSERT ON workflow_assignments
+                       BEGIN SELECT RAISE(IGNORE); END",
+        ),
+    ] {
+        sqlx::query(statement).execute(&manager.pool).await.unwrap();
+        let result = manager.pickup(&backend, &b).await;
+        if abort {
+            assert!(matches!(result, Err(DispatchError::Storage(_))));
+        } else {
+            assert!(result.unwrap().is_none());
+        }
+        let state: (String, i64, bool) = sqlx::query_as(
+            "SELECT a.assignment_id,c.acknowledged,
+                    EXISTS(SELECT 1 FROM workflow_assignment_rejections WHERE run_id = a.run_id)
+             FROM workflow_assignments a JOIN workflow_commands c ON c.root_run_id = a.run_id
+             JOIN workflow_run_progress p ON p.assignment_id = a.assignment_id
+             JOIN workflow_fact_pages f ON f.assignment_id = a.assignment_id
+             WHERE c.command_id = ? AND p.sequence = 2 AND f.next_lsn = 2",
+        )
+        .bind(&command.command_id)
+        .fetch_one(&manager.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (offered.assignment_id.clone(), 1, false));
+        sqlx::query("DROP TRIGGER block_transfer")
+            .execute(&manager.pool)
+            .await
+            .unwrap();
+    }
+
+    let moved = manager.pickup(&backend, &b).await.unwrap().unwrap();
+    manager.acknowledge(&b, &moved.assignment_id).await.unwrap();
+    let commands = manager.commands(&b).await.unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].command_id, command.command_id);
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_offer_releases_owner_and_preserves_pending_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, report, offered) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let run = offered.run.run_id.as_str();
+    let workflow = &offered.run.workflow_id;
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let queued = backend
+        .run_cancel(run, Some("cancel-pending"))
+        .await
+        .unwrap();
+    assert_eq!(queued.result["status"], "queued");
+    assert!(matches!(
+        manager
+            .reject(&backend, &b, &offered.assignment_id, &report)
+            .await,
+        Err(DispatchError::Unauthorized)
+    ));
+    let mut stale = report.clone();
+    stale.slots = 2;
+    assert!(matches!(
+        manager
+            .reject(&backend, &a, &offered.assignment_id, &stale)
+            .await,
+        Err(DispatchError::Unauthorized)
+    ));
+    manager
+        .reject(&backend, &a, &offered.assignment_id, &report)
+        .await
+        .unwrap();
+    assert!(manager.pickup(&backend, &a).await.unwrap().is_none());
+    assert!(manager
+        .acknowledge(&a, &offered.assignment_id)
+        .await
+        .is_err());
+
+    let assigned = manager.pickup(&backend, &b).await.unwrap().unwrap();
+    assert_eq!(assigned.run.run_id, run);
+    assert_ne!(assigned.assignment_id, offered.assignment_id);
+    manager
+        .acknowledge(&b, &assigned.assignment_id)
+        .await
+        .unwrap();
+    assert!(manager
+        .reject(&backend, &b, &assigned.assignment_id, &report)
+        .await
+        .is_err());
+    assert!(manager.commands(&a).await.unwrap().is_empty());
+    let commands = manager.commands(&b).await.unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].run_id, run);
+    assert_eq!(
+        commands[0].command,
+        crate::workflow_run::AgentRunCommand::Cancel
+    );
+    let trigger = crate::workflow_run::TriggerAuthorization {
+        assignment_id: assigned.assignment_id,
+        run_id: run.into(),
+        path: vec![],
+    };
+    assert!(matches!(
+        manager.authorize(&backend, &b, &trigger).await,
+        Err(DispatchError::Conflict(_))
+    ));
+    manager
+        .acknowledge_command(&b, &commands[0].command_id, None)
+        .await
+        .unwrap();
+
+    // A revoked owner without a trigger or signed grant is safe to reclaim.
+    manager
+        .set_execution_policy("agent-b", workflow, false)
+        .await
+        .unwrap();
+    manager.report(&a, stale).await.unwrap();
+    let moved = manager.pickup(&backend, &a).await.unwrap().unwrap();
+    assert_eq!(moved.run.run_id, run);
+    assert!(manager
+        .assigned_run(&b, &trigger.assignment_id)
+        .await
+        .is_err());
+    manager.acknowledge(&a, &moved.assignment_id).await.unwrap();
+    let replayed = manager.commands(&a).await.unwrap();
+    assert_eq!(replayed[0].command_id, commands[0].command_id);
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn workflow_agent_assignment_needs_explicit_permission_and_offline_grant_is_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = JournalBackend::open(root.path(), Default::default())
+        .await
+        .unwrap();
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let invitation = manager
+        .invite(Some("agent-a"), vec!["pool:build".into()], 2)
+        .await
+        .unwrap();
+    let credential = "a".repeat(64);
+    for _ in 0..2 {
+        manager
+            .enroll(
+                &invitation.enrollment_token,
+                Enrollment {
+                    agent_id: invitation.agent_id.clone(),
+                    credential: credential.clone(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        manager
+            .enroll(
+                &invitation.enrollment_token,
+                Enrollment {
+                    agent_id: invitation.agent_id,
+                    credential: "b".repeat(64),
+                }
+            )
+            .await,
+        Err(DispatchError::Unauthorized)
+    ));
+    manager
+        .report(
+            &credential,
+            AgentReport {
+                runtime: flow_dispatcher::execution_protocol::contract::RUNTIME_ID.into(),
+                slots: 1,
+                tags: vec!["os:linux".into()],
+                custom_nodes: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let receipt = backend.workflow_create("managed", None).await.unwrap();
+    let workflow = receipt.result["workflow_id"].as_str().unwrap();
+    backend
+        .workflow_update(
+            workflow,
+            json!({
+                "semantics": 2,
+                "runs_on": {"tags": ["pool:build", "os:linux"]},
+                "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+                "edges": [{"from":"s","to":"e"}]
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    backend.workflow_publish(workflow, 1, None).await.unwrap();
+
+    let start = || async {
+        backend
+            .run_start(workflow, None, json!(null), "manual", None, None)
+            .await
+            .unwrap()
+            .result["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let run = start().await;
+    assert!(manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .is_none());
+    manager
+        .set_execution_policy("agent-a", workflow, true)
+        .await
+        .unwrap();
+    let bundle = manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bundle.run.run_id, run);
+    assert!(bundle
+        .run
+        .execution
+        .as_ref()
+        .unwrap()
+        .offline_grant
+        .is_none());
+    assert_eq!(
+        manager
+            .pickup(&backend, &credential)
+            .await
+            .unwrap()
+            .unwrap()
+            .assignment_id,
+        bundle.assignment_id
+    );
+    manager
+        .acknowledge(&credential, &bundle.assignment_id)
+        .await
+        .unwrap();
+    let trigger = crate::workflow_run::TriggerAuthorization {
+        assignment_id: bundle.assignment_id,
+        run_id: run,
+        path: Vec::new(),
+    };
+    manager
+        .set_execution_policy("agent-a", workflow, false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        manager.authorize(&backend, &credential, &trigger).await,
+        Err(DispatchError::Unauthorized)
+    ));
+    manager
+        .set_execution_policy("agent-a", workflow, true)
+        .await
+        .unwrap();
+    manager
+        .set_offline_policy("agent-a", workflow, 60)
+        .await
+        .unwrap();
+    manager
+        .authorize(&backend, &credential, &trigger)
+        .await
+        .unwrap();
+    manager
+        .set_state("agent-a", AgentState::Draining, false, 0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        manager.authorize(&backend, &credential, &trigger).await,
+        Err(DispatchError::Unauthorized)
+    ));
+    manager
+        .set_state("agent-a", AgentState::Active, false, 0)
+        .await
+        .unwrap();
+    manager
+        .authorize(&backend, &credential, &trigger)
+        .await
+        .unwrap();
+    assert!(manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .is_none());
+    manager
+        .finish(
+            &backend,
+            &credential,
+            crate::workflow_run::AgentRunResult {
+                assignment_id: trigger.assignment_id,
+                status: flow_dto::RunStatus::Cancelled,
+                output: None,
+                error: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let second = start().await;
+    let mut signed = manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signed.run.run_id, second);
+    assert!(signed
+        .run
+        .execution
+        .as_ref()
+        .unwrap()
+        .offline_grant
+        .is_some());
+    signed.verify_offline_grant("agent-a").unwrap();
+    assert!(signed.verify_offline_grant("agent-b").is_err());
+    signed.run.input = flow_journal::StoredValue::Inline(json!("tampered"));
+    assert!(signed.verify_offline_grant("agent-a").is_err());
+
+    assert!(matches!(
+        manager
+            .set_state("agent-a", AgentState::Removed, false, 0)
+            .await,
+        Err(DispatchError::Conflict(_))
+    ));
+    manager
+        .set_state("agent-a", AgentState::Removed, true, 0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        manager
+            .acknowledge(&credential, &signed.assignment_id)
+            .await,
+        Err(DispatchError::Unauthorized)
+    ));
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn list_exposes_execution_and_offline_policies_per_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = JournalBackend::open(root.path(), Default::default())
+        .await
+        .unwrap();
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    for name in ["agent-a", "agent-b"] {
+        manager.invite(Some(name), vec![], 1).await.unwrap();
+    }
+    manager
+        .set_execution_policy("agent-a", "wf-zeta", true)
+        .await
+        .unwrap();
+    manager
+        .set_execution_policy("agent-a", "wf-alpha", false)
+        .await
+        .unwrap();
+    manager
+        .set_offline_policy("agent-a", "wf-zeta", 90)
+        .await
+        .unwrap();
+
+    let list = manager.list().await.unwrap();
+    let a = list.iter().find(|a| a.agent_id == "agent-a").unwrap();
+    // 按 workflow_id 升序回显，allow=false 的显式拒绝也要看得到
+    assert_eq!(
+        a.execution_policies,
+        vec![
+            ExecutionPolicyView {
+                workflow_id: "wf-alpha".into(),
+                allowed: false
+            },
+            ExecutionPolicyView {
+                workflow_id: "wf-zeta".into(),
+                allowed: true
+            },
+        ]
+    );
+    assert_eq!(
+        a.offline_policies,
+        vec![OfflinePolicyView {
+            workflow_id: "wf-zeta".into(),
+            seconds: 90
+        }]
+    );
+    let b = list.iter().find(|a| a.agent_id == "agent-b").unwrap();
+    assert!(b.execution_policies.is_empty());
+    assert!(b.offline_policies.is_empty());
+    backend.close().await.unwrap();
+}

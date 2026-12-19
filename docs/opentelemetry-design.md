@@ -1,16 +1,63 @@
 # OpenTelemetry 接入设计：把事件流投影成 OTel 数据模型
 
-> 状态：**设计已定，尚未实现**。本文是 `docs/DESIGN.md` 的延伸专题——DESIGN 描述
-> 当前代码的实际语义，本文描述将来接入 OpenTelemetry 时的取舍与契约。两者不冲突：
-> 本文**不要求改动事件模型**（§2 论证为什么不需要），因此实现它不会动摇 DESIGN §12
-> 的任何不变量。
->
-> 前置阅读：`docs/observability-design.md`（可观察性现状：日志即事件、耐久性分层、
-> 预算）。本文假定读者已接受那套设计，特别是 §2 的「日志就是事件，不建第二条管道」。
->
-> 术语：本文的 `trace_id` / `span_id` / `LogRecord` / semconv 等外部概念一律以
-> OpenTelemetry 规范为准。**规范会演进**（semconv 的属性名改过名、severity 分档有过
-> 调整），落地时必须对当时的规范版本核对属性名，不要照抄本文的字面值。
+> 已实现只读日志投影与可选的本机 Span 采集。Collector、外部上下文传播和指标仍在设计中。
+> 下文的旧事件流、PG 接管、`event.jsonl` 和节点时间字段描述保留为历史设计背景。
+> 当前实现以本节、[CLI 日志投影](../crates/product/flow-cli/src/otel.rs) 和 [追踪模块](../crates/observability/flow-telemetry/src/lib.rs) 为准。
+
+## 当前实现
+
+`flow-cli run otel-logs <run_id>` 通过现有 `run.observations.page` 读取一页独立
+存储的观测记录，输出一个 OTLP JSON `ExportLogsServiceRequest`。只连接原有的
+Flow RPC 服务，不读取 SQLite、不启动 Collector，也不修改 Journal 和执行器协议。
+
+- `traceId` 取非零 UUID 的 16 字节，其他 Run ID 使用 SHA-256 前 16 字节。
+  `spanId` 依照 §4.2 由 Run、节点和尝试次数稳定派生。关联 ID 可跨页复用，
+  不代表已经生成 Span，也不能保证接收端自动去重。
+- `observedTimeUnixNano` 表示观测记录写入时刻。当前 Journal 没有逐节点起止墙钟，
+  不能用 LSN、日志首尾时间或日志文案推算执行耗时。
+- 按 [OTLP JSON 编码约定](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding)
+  写出十六进制 ID、数值枚举和字符串形式的 64 位整数。
+  [日志级别](https://opentelemetry.io/docs/specs/otel/logs/data-model/#field-severitynumber)
+  debug、info、warn、error 分别取 5、9、13、17。
+- 属性仅包含节点 ID、尝试次数、日志流和观测序号。默认不输出正文，显式指定
+  `--include-body` 可附带观测原文。节点输入、输出、命令参数和审批内容均不参与映射。
+  日志是有损数据，历史不完整或存在丢弃时在标准错误中提醒。
+
+### 运行时追踪
+
+开启方式见 [运维手册 §10.2](OPS.md#102-采集本机执行链路)。各进程使用已有的
+Run、assignment 和 dispatch 标识独立计算关联 ID。无需给 IPC 或 Journal 添加字段。
+每个完成的操作输出一个带有单个 Span 的 OTLP JSON `ExportTraceServiceRequest`。
+
+| Span | 测量范围 | 关联 |
+| --- | --- | --- |
+| `run.start` | CLI 发出启动请求至收到回执 | 通过 Link 指向 `run.admit` |
+| `run.admit` | Backend 校验、冻结与提交 | 根 Span，命中已有去重回执时跳过 |
+| `run.import` | Runner 将新分配的 Run 导入本机 | 父级为受理，按 assignment 区分 |
+| `node.dispatch` | 执行端连接驱动期间，含传输和等待 | 父级为本次导入或本地受理 |
+| `dispatch.resume` | 重连后驱动已有派发 | 每次恢复生成新 ID，父级为原派发 |
+| `node.execute` | 执行器调用节点实现，含其内部等待 | 父级为派发，ID 与尝试日志一致 |
+
+CLI 收到回执后才知道 Run ID。各 Span 使用本机 UTC 起点和单调时钟耗时，
+不可用不同机器的时钟差估算网络延迟。受理结束后可继续执行，受理耗时不代表
+Run 总耗时。派发错误标记传输或驱动失败，业务失败标在节点执行上。
+节点准备阶段失败时不会生成执行 Span。丢失、进程退出、未开启采集、子 Run
+独立启动等情况可能导致父级缺失。不可根据缺失的 Span 判定节点未执行。
+
+## 已知问题（2026-12-19，暂缓处理）
+
+高频日志场景下，观测队列会丢弃日志。开启追踪的 debug 构建运行
+[混合负载](OPS.md#可重复的-agent-混合负载验收) `soak` 120 秒，日志脚本每次输出
+2,000 行。最后一次采样显示 `observation_loss.queue_dropped = 165927`，
+`storage_dropped` 与 `retention_dropped` 均为 0。591 个 Run 中 493 个成功，
+98 个按用例取消，无失败或超时。此计数属于观测日志，不能据此推断 Span 丢失量。
+
+后续排查时区分队列满与单条超限，比较不同并发下的丢弃量与业务延迟。
+本轮保留现有队列、写入和丢弃策略。
+
+## 历史设计
+
+以下章节保留早期讨论，当前行为以上文为准。
 
 ## 1. 要解决的问题与范围
 
@@ -117,7 +164,7 @@ span_id = SHA-256(trace_id_bytes ‖ 0x00 ‖ node_id_utf8 ‖ 0x00 ‖ attempt_
 （PG executor）会重建同一个 attempt。派生确定性带来两个性质——
 
 - **幂等**：同一个 (node_id, attempt) 无论被导出几次都是同一个 span_id，
-  Collector 侧天然去重，不会因为重放而出现重复 span；
+  接收端可用该身份识别重放，具体去重行为取决于接收端；
 - **与既有设计同构**：`child_run_id` 已经是「确定性派生 + 随 `node_started`
   落盘 + 重放沿用」这套（DESIGN §12.11），span_id 沿用同一个思路，不是新发明。
 

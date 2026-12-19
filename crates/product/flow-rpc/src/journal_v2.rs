@@ -621,12 +621,26 @@ async fn dispatch_admitted(
         Method::RunObservationsPage => return observations_page(b, &p).await,
         Method::CommandStatus => {
             let req = CommandStatusReq::parse(&p)?;
-            return serde_json::to_value(
-                b.command_status(req.scope, req.request_id)
-                    .await
-                    .map_err(failure)?,
-            )
-            .map_err(invalid);
+            let receipt = b
+                .command_status(req.scope, req.request_id)
+                .await
+                .map_err(failure)?;
+            let mut response = serde_json::to_value(receipt).map_err(invalid)?;
+            if response["result"]["status"] == "queued"
+                && matches!(
+                    req.scope.split_once(':'),
+                    Some(("run.cancel" | "run.signal" | "run.adjudicate", _))
+                )
+            {
+                // The projection may be temporarily offline. A committed
+                // receipt must still be queryable through the Journal.
+                let status = match b.workflow_dispatcher().await {
+                    Ok(manager) => manager.delivery_state(req.scope, req.request_id).await,
+                    Err(error) => Err(error),
+                };
+                response["delivery_state"] = json!(status.unwrap_or("unavailable"));
+            }
+            return Ok(response);
         }
         Method::WorkflowList | Method::RunList | Method::LegacyList => {
             return snapshot_list(b, method.as_str(), &p).await

@@ -33,7 +33,7 @@ crates/
 │   ├── flow-dto                  共享状态词汇、权限与产品数据形状
 │   └── flow-rpc-contract         RPC 方法目录与回执查询键
 ├── workflow/
-│   ├── flow-application          托管提交端口、状态发布、待调度集合
+│   ├── flow-application          提交与状态发布、命令路由、委托筛选、执行恢复
 │   ├── flow-workflow             独立内存工作流，默认可装配 IPC Worker
 │   └── flow-backend              托管 Run、整工作流 Runner 控制、权限与执行装配
 ├── storage/
@@ -121,13 +121,28 @@ flow-remote-e2e ──> flow-agent 等各集成测试目标
 
 本地派发基础设施在 `flow-dispatcher` 中，包含进程池、IPC 帧、会话握手与
 进程回收。Dispatcher 与领域状态折叠均通过 `flow-facts` 共享事件和值契约。
-SQLite 和磁盘读写由 `flow-journal` 提供。工作流
-仍由 `flow-backend` 解释节点和持久化结果。`execution::workflow_task` 将已提交的
+SQLite 和磁盘读写由 `flow-journal` 提供。节点由独立执行器执行，
+`flow-backend` 负责派发和持久化结果。`execution::workflow_task` 将已提交的
 节点尝试和执行快照装配为工作流载荷，再走共用的进程池、发送及完成确认入口。
 工作流节点沿此链路使用 v9 帧。整工作流 Runner 使用后端的
 `workflow_agent_control` 契约，经 RPC 层提供的 `/workflow-agents/v1` 建立控制会话。
 
-`flow-backend` 为 `flow-application` 装配 Journal 写入，本地和远程派发由后端协调器装配。
+`flow-application` 提供以下决策，独立测试可用 `cargo test -p flow-application --lib` 运行。
+
+| 组件 | 应用层职责 | 后端职责 |
+| --- | --- | --- |
+| `RunCommandService` | 统一取消、信号和裁决的身份、去重顺序及所有权锁 | 在同一入口查询回执，提交本地变更或远程投递意图 |
+| `run_command::LocalCommand` | 校验信号来源、派发和裁决目标，生成事件及回执内容 | 读取冻结定义，暂存正文，持锁复核后原子提交 |
+| `DelegationService` | 按权限、容量、运行时、标签和包哈希过滤候选 Run | 读取实时分配和权限，写入前在事务中复核 |
+| `OwnerEvidence` | 判断是否能撤回尚未获准执行的分配 | 在释放旧分配的事务中读取授权、触发和许可记录 |
+| `LeaseEvidence` | 区分首次执行与续租时待投递命令的阻断条件 | 在签发事务中查询根触发记录和待投递命令，复核凭据与执行权限 |
+| `OperationReview` | 按操作指纹和历史决定判断是否可复用批准 | 计算指纹、检查实际操作需求并有条件地更新授权记录 |
+| `ExecutionService` | 跟踪在飞任务、槽位及唤醒时间，选择恢复动作，并用提交时的状态复核和生成事件载荷 | 提供时钟和实际归还槽位数，读取子流程，持锁提交事实，管理进程 |
+| `CommitRuntime` | 发布已提交状态、维护待推进和委托候选集合 | 执行 Journal 写入并装配值和投影 |
+
+整次 Run 委托仍经 `workflow_agent_control` 暴露原有消息类型。
+`flow-application` 无需依赖 SQLite、RPC、执行器或系统时钟即可测试调度决策。
+
 提交端口保证事实、投影和暂存正文原子写入，应用层在落盘后发布状态。
 远程派发先预留兼容容量，再提交本次尝试；预留随租约释放。
 恢复已提交的工作流时按冻结定义解释节点类型，Worker 路由继续核对冻结的自定义节点包身份。

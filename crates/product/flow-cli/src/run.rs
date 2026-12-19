@@ -39,6 +39,12 @@ pub async fn dispatch(client: &WsClient, json: bool, command: RunCommand) -> Res
         } => list(client, json, workflow_id, status, source, limit).await,
         RunCommand::Get { run_id } => get(client, json, &run_id).await,
         RunCommand::Events { run_id, from_seq } => events(client, &run_id, from_seq).await,
+        RunCommand::OtelLogs {
+            run_id,
+            from_seq,
+            limit,
+            include_body,
+        } => crate::otel::logs(client, &run_id, from_seq, limit, include_body).await,
         RunCommand::Timeline { run_id } => timeline(client, json, &run_id).await,
         RunCommand::Cancel { run_id } => cancel(client, json, &run_id).await,
         RunCommand::Approvals { run_id, all } => approvals(client, json, run_id, all).await,
@@ -293,8 +299,10 @@ async fn start(
         params.push(("version", json!(version)));
     }
     params.push(("input", input));
+    let timer = flow_telemetry::Timer::start();
     let created = call(client, "run.start", object(params)).await?;
     let run_id = created["run_id"].as_str().unwrap_or_default().to_string();
+    timer.finish(&run_id, flow_telemetry::Operation::Client, false);
     let version = created["workflow_version"].as_i64().unwrap_or_default();
     note(format!(
         "触发 workflow {workflow_id} v{version} → run {run_id}"

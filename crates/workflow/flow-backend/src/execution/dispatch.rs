@@ -498,7 +498,22 @@ impl DispatchRunner {
     async fn drive_scoped(&mut self, link: &mut DispatchLink, resume: bool) -> Result<()> {
         let run = self.snapshot().await?;
         let backend = self.attempt.backend.clone();
-        credentials::with_run_scope(&backend, &run, self.drive_link(link, resume)).await
+        let timer = flow_telemetry::Timer::start();
+        let result =
+            credentials::with_run_scope(&backend, &run, self.drive_link(link, resume)).await;
+        timer.finish(
+            &run.run_id,
+            flow_telemetry::Operation::Dispatch {
+                id: &self.attempt.dispatch_id,
+                assignment: run
+                    .execution
+                    .as_ref()
+                    .and_then(|e| e.agent_assignment.as_deref()),
+                resume,
+            },
+            result.is_err(),
+        );
+        result
     }
 
     async fn drive_link(&mut self, link: &mut DispatchLink, resume: bool) -> Result<()> {
@@ -1899,6 +1914,9 @@ impl DispatchRunner {
             let parked = parking.pool.park(&mut parking.lease);
             if parked {
                 self.parked = true;
+                // The approval commit can wake the coordinator before the pool
+                // releases capacity. Signal again after the slot is available.
+                self.attempt.backend.execution_notification().notify_one();
                 tracing::info!(dispatch = %self.attempt.dispatch_id,
                     "dispatch parked awaiting permission approval");
             }

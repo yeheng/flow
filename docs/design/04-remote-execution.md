@@ -311,10 +311,52 @@ journal-cluster 注册中心已随 git 提交 `cdf593a` 裁剪：存量 `[journa
 工作流声明 `runs_on` 时，Master 冻结定义和执行策略，将整个 Run 分配给满足
 标签、能力、槽位和工作流权限的 Runner。Runner 通过 `/workflow-agents/v1`
 注册、接收分配、续租并回传事实和结果。Runner 的本地 Journal 保存该分配和
-本地执行事实，Master 的 `flow.sqlite` 保存 Run 与终态，
+本地执行事实，Master 的 `flow.sqlite` 保存 Run、终态、命令回执及远程投递意图，
 `workflow-dispatch.sqlite` 保存注册、授权、分配、待投递命令和回传进度。
 
 尚未落入 Runner Journal 的分配可以拒收，待投递命令随 Run 保留。已获在线资格
 或签发离线许可的分配通过续租、重连和结果回执继续对账。Master 停机后的官方
 备份会校验并一起发布两份 SQLite 快照，恢复以整个备份目录为单位。
 部署和管理命令见 [整次 Run 部署](../OPS.md#d-整次-workflow-由-agent-执行)。
+
+
+候选根 Run 索引由启动时的在飞状态重建，提交后按受影响的 Run 更新。领取时
+先匹配能力，再检查分配和权限。导出运行包期间释放所有权锁，重新加锁后核对
+Run 序号、终态、归属和拒收记录，最终写入还要检查策略、标签、报告和容量。
+
+改派时，导出前的筛选只读。导出后在同一 Dispatch 事务里重新核对原分配 ID、
+原 Runner 和撤回条件。原分配已结束、仍有执行权限、已签发离线许可、已触发执行
+或已有操作授权记录，任一条件成立都禁止改派。清理旧进度、撤回旧分配、重置命令
+确认、记录旧 Runner 不可再领、写入新分配一次提交。新分配写入失败或受条件限制
+写入零行，全部回滚。运行包导出与签名不占用这个事务。
+
+首次执行前，根 Run 的未确认命令会阻止授权。根触发记录落盘后，普通命令可与续租
+并行，未确认的根取消命令仍会阻止续租。操作批准仅可在同一分配和操作 ID 下、
+指纹完全一致时复用。策略仍按当前操作需求检查。
+
+`DispatcherManager` 对外接口保持不变。分配、授权、命令投递和进度同步分别由
+[assignment](../../crates/workflow/flow-backend/src/dispatcher_manager/assignment.rs)、
+[authorization](../../crates/workflow/flow-backend/src/dispatcher_manager/authorization.rs)、
+[delivery](../../crates/workflow/flow-backend/src/dispatcher_manager/delivery.rs) 和
+[progress](../../crates/workflow/flow-backend/src/dispatcher_manager/progress.rs) 实现。
+
+投递按提交顺序进行。每批最多 32 条，同时受运行包字节预算限制。命令重投沿用
+原命令 ID。详见 [提交与恢复决策](../adr/0002-sqlite-persistence.md)。
+
+#### 调度容量回归
+
+运行以下测试可以复测候选筛选与分配，不会连接外部 Agent。
+
+```sh
+cargo test --locked -p flow-backend --lib delegation_capacity_baseline -- --ignored --nocapture
+```
+
+测试在临时目录创建一个已分配的 Run，然后补足 `R_MAX` 个在飞 Run（当前为
+1,000）。100 个独立注册、具备权限的 Runner 身份同时发起领取。测试要求每个
+身份都获得一个不同的 Run，并输出批量创建耗时及领取完成时间的 P50、P95 和最大值。
+这些时间包含排队，排除了 WebSocket、网络和节点执行。比较不同版本时应固定机器、
+编译模式和并发背景负载。领取端串行准备运行包，以限制大值物化的并发内存开销。
+
+`JournalBackend::diagnostics` 中的 `workflow_delivery` 提供活动分配数、
+待确认命令数、投影水位和是否需要重新检查投影。无调度库时该字段为 null。
+没有新投递意图时，水位可以落后于业务 LSN，不能单凭二者差值判定积压。

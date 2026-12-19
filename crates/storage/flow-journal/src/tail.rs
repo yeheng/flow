@@ -99,3 +99,33 @@ impl TailReader {
         Ok(Some((tx, location)))
     }
 }
+
+/// Return the next verified command transaction carrying a delivery intent.
+/// The caller advances its checkpoint only after durable delivery. The range
+/// scan skips value chunks and never retains a snapshot across a network wait.
+pub fn next_delivery(
+    root: &Path,
+    journal_id: &str,
+    after: u64,
+    upper: u64,
+) -> Result<Option<Transaction>> {
+    let conn = crate::sqlite::read_connection(root)?;
+    let (identity, committed) = crate::sqlite::metadata(&conn)?;
+    if identity != journal_id || upper > committed || after > upper {
+        return Err(invalid("invalid delivery cursor"));
+    }
+    let next: Option<String> = conn.query_row(
+        "SELECT MIN(lsn) FROM events WHERE lsn > ? AND lsn <= ?
+         AND run_id IS NULL AND audit_event = 0
+         AND json_extract(body,'$.kind')='command' AND json_type(body,'$.payload.delivery') IS NOT NULL",
+        rusqlite::params![format!("{after:020}"),format!("{upper:020}")],
+        |row| row.get(0),
+    ).map_err(crate::sqlite::db)?;
+    next.map(|lsn| {
+        let lsn = lsn
+            .parse()
+            .map_err(|_| invalid("invalid delivery sequence"))?;
+        crate::sqlite::transaction(&conn, journal_id, lsn)
+    })
+    .transpose()
+}

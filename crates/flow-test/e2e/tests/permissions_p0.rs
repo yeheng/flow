@@ -519,53 +519,76 @@ e2e_test!(
     })
 );
 
-e2e_test!(
-    parked_approval_does_not_block_the_only_executor_slot,
-    |ctx: &mut Ctx| Box::pin(async move {
-        // x_max=1：ask 节点挂起后交还槽位，并行 script 分支照常完成。
-        let stub = StubHttp::fixed(200, json!({"ok": true})).await;
-        let url = stub.url("/x");
-        let definition = json!({
-            "semantics": 2,
-            "permissions": permissions("execute", vec![
-                net_cap("w-net", "POST", &url, "ask"),
-            ]),
-            "nodes": [
-                {"id": "start", "type": "start"},
-                {"id": "call", "type": "http_call",
-                 "params": {"method": "POST", "url": url}},
-                {"id": "s0", "type": "script", "params": {"code": "return 42;"}},
-                {"id": "end", "type": "end"}
-            ],
-            "edges": [
-                {"from": "start", "to": "call"},
-                {"from": "start", "to": "s0"},
-                {"from": "call", "to": "end"},
-                {"from": "s0", "to": "end"}
-            ]
-        });
-        let client = ctx.client().await;
-        let (workflow_id, _) = publish_legacy_workflow(&client, "挂起不占槽", definition).await;
-        let run_id = start_run(&client, &workflow_id, json!({})).await;
-        let pending = wait_pending_approval(&client, &run_id, "call", TIMEOUT).await;
-        // s0 应能完成（等待 http 审批期间不占唯一槽位）。
-        let deadline = tokio::time::Instant::now() + TIMEOUT;
-        loop {
-            let timeline: Value =
-                call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
-            if timeline_node(&timeline, "s0")["state"] == json!("completed") {
-                break;
-            }
-            if tokio::time::Instant::now() > deadline {
-                panic!("挂起的审批阻塞了并行分支：{timeline}");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+#[tokio::test]
+async fn parked_approval_does_not_block_the_only_executor_slot() {
+    run_case_with_env(
+        flow_test_support::io::server_bin(),
+        &[("FLOW_X_MAX", "1")],
+        |ctx| Box::pin(verify_parked_approval(ctx)),
+    )
+    .await;
+}
+
+async fn verify_parked_approval(ctx: &mut Ctx) {
+    // x_max=1：ask 节点挂起后交还槽位，并行 script 分支照常完成。
+    let stub = StubHttp::fixed(200, json!({"ok": true})).await;
+    let url = stub.url("/x");
+    let definition = json!({
+        "semantics": 2,
+        "permissions": permissions("execute", vec![
+            net_cap("w-net", "POST", &url, "ask"),
+        ]),
+        "nodes": [
+            {"id": "start", "type": "start"},
+            {"id": "call", "type": "http_call",
+             "params": {"method": "POST", "url": url}},
+            {"id": "s0", "type": "script", "params": {"code": "return 42;"}},
+            {"id": "end", "type": "end"}
+        ],
+        "edges": [
+            {"from": "start", "to": "call"},
+            {"from": "start", "to": "s0"},
+            {"from": "call", "to": "end"},
+            {"from": "s0", "to": "end"}
+        ]
+    });
+    let client = ctx.client().await;
+    let (workflow_id, _) = publish_legacy_workflow(&client, "挂起不占槽", definition).await;
+    let run_id = start_run(&client, &workflow_id, json!({})).await;
+    let pending = wait_pending_approval(&client, &run_id, "call", TIMEOUT).await;
+    // A separate Run also needs the returned slot at the outer scheduling gate.
+    let independent = json!({"semantics":2,"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],
+            "edges":[{"from":"s","to":"e"}]});
+    let (other, _) = publish_legacy_workflow(&client, "跨 Run 复用槽位", independent).await;
+    let other_run = start_run(&client, &other, json!({})).await;
+    let result = wait_run_terminal(&client, &other_run, std::time::Duration::from_secs(8)).await;
+    assert_eq!(result["run"]["status"], "succeeded");
+    // s0 应能完成（等待 http 审批期间不占唯一槽位）。
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let timeline: Value = call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
+        if timeline_node(&timeline, "s0")["state"] == json!("completed") {
+            break;
         }
-        // http 节点仍在等待（收件箱 pending，stub 零请求）。
-        assert_eq!(pending["status"], json!("pending"));
-        assert!(stub.requests().is_empty());
-    })
-);
+        if tokio::time::Instant::now() > deadline {
+            panic!("挂起的审批阻塞了并行分支：{timeline}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(stub.requests().is_empty());
+    approve(
+        &client,
+        &run_id,
+        "call",
+        pending["operation_id"].as_str().unwrap(),
+        pending["request_hash"].as_str().unwrap(),
+        "once",
+    )
+    .await;
+    let result = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+    assert_eq!(result["run"]["status"], "succeeded");
+    assert_eq!(stub.requests().len(), 1);
+}
 
 e2e_test!(
     child_policy_is_capped_by_the_parent_node,

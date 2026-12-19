@@ -18,6 +18,7 @@ pub mod client;
 pub mod error;
 /// v2 协议的低层命令面（回归/比较/原始调用/事件流/下载）。
 pub mod journal;
+mod otel;
 /// 终端输出与文档 IO 工具。
 pub mod output;
 /// run 的触发与查询命令。

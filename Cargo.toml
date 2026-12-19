@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/observability/flow-telemetry",
     # 自定义节点 SDK 包含线协议和 IPC，跨语言契约由 wire.md 和测试向量定义。
     "crates/custom-nodes/flow-custom-node-sdk",
     "crates/custom-nodes/flow-custom-node-catalog",

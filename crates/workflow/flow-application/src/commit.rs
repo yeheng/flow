@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
-use flow_domain::journal_state::State;
+use flow_domain::journal_state::{Run, State};
 use flow_facts::{Error, Event, EventKind, Transaction};
 use tokio::sync::{watch, Mutex, Notify, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,8 @@ struct CommittedState {
     pending: bool,
     failure: Option<String>,
     dirty_runs: BTreeSet<String>,
+    // Journal eligibility only. Ownership and current Agent policy live in Dispatch.
+    delegation_candidates: BTreeSet<String>,
 }
 
 pub struct CommitRuntime {
@@ -54,10 +56,52 @@ pub struct CommitRuntime {
     commits: watch::Sender<()>,
 }
 
+fn delegation_candidate(run: &Run) -> bool {
+    !run.terminal()
+        && run.parent.is_none()
+        && run.execution.as_ref().is_some_and(|snapshot| {
+            snapshot.agent_selection.is_some() && snapshot.agent_assignment.is_none()
+        })
+}
+
 impl CommitRuntime {
+    /// Return only the next match. The cursor is exclusive and need not
+    /// remain in the set after a concurrent commit. Never hold this lock
+    /// while waiting for the Dispatch database or exporting the bundle.
+    pub async fn next_delegation_candidate(
+        &self,
+        after: &str,
+        eligible: impl Fn(&Run) -> bool,
+    ) -> Option<Run> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let committed = self.state.lock().await;
+        committed
+            .delegation_candidates
+            .range::<str, _>((Excluded(after), Unbounded))
+            .filter_map(|id| committed.state.runs.get(id))
+            .find(|run| eligible(run))
+            .cloned()
+    }
+
+    pub async fn delegation_candidates(&self, eligible: impl Fn(&Run) -> bool) -> Vec<String> {
+        let committed = self.state.lock().await;
+        committed
+            .delegation_candidates
+            .iter()
+            .filter(|id| committed.state.runs.get(*id).is_some_and(&eligible))
+            .cloned()
+            .collect()
+    }
+
     pub fn new(state: State) -> Self {
         Self {
             state: Arc::new(Mutex::new(CommittedState {
+                delegation_candidates: state
+                    .runs
+                    .values()
+                    .filter(|run| delegation_candidate(run))
+                    .map(|run| run.run_id.clone())
+                    .collect(),
                 dirty_runs: state.runs.keys().cloned().collect(),
                 state,
                 pending: false,
@@ -252,6 +296,16 @@ fn apply_commit(
     trim_hot_state(&mut committed.state);
     for event in &tx.events {
         if let Some(id) = &event.run_id {
+            if committed
+                .state
+                .runs
+                .get(id)
+                .is_some_and(delegation_candidate)
+            {
+                committed.delegation_candidates.insert(id.clone());
+            } else {
+                committed.delegation_candidates.remove(id);
+            }
             if committed.state.runs.get(id).is_some_and(|r| !r.terminal()) {
                 committed.dirty_runs.insert(id.clone());
             } else {

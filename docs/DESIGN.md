@@ -7,17 +7,16 @@
 > 相关内容已不在其中。
 >
 > 本地持久化采用 [SQLite 数据结构与提交协议](adr/0002-sqlite-persistence.md)。
-> `flow.sqlite` 同事务保存接受事实、当前状态、回执和待处理动作；SQLite v3 可离线复制升级到 v4。
+> `flow.sqlite` 同事务保存接受事实、当前状态、回执和待处理动作；当前格式为 v5，支持 v3 离线复制升级，打开路径拒绝 v4 及更旧格式。
 > 计算扩容不提供 master 高可用。
 >
 > **部署与运维见 [OPS.md](OPS.md)**（部署形态、执行模式、启动重启终止、离线维护、
 > 升级、故障处置、容量预算与安全边界）；设计文档只描述语义与结构。
 >
 > 相关文档：`docs/observability-design.md`（节点可观察性）、
-> `docs/opentelemetry-design.md`（已定未实现）、
-> `docs/IPC_PROTOCOL_BASELINE.md`（执行协议基线——**写于 v4，未随 v7 更新**，
-> 其中的帧格式与 `PROTOCOL_VERSION=4` 已过时；权威以 `contract.rs`/`message.rs`
-> 为准）。
+> [OpenTelemetry](opentelemetry-design.md)（已实现 CLI 只读日志投影）、
+> 执行协议见 [常量与版本](../crates/execution/flow-dispatcher/src/execution_protocol/contract.rs)
+> 和 [消息定义](../crates/execution/flow-dispatcher/src/execution_protocol/message.rs)。
 
 新版定义语义、固定依赖/执行上下文、业务调用、LLM、regression、证据包和格式升级的完整合同见 [EXECUTION.md](EXECUTION.md)。
 
@@ -45,8 +44,8 @@
 2. **不知道就不动**：`uncertain` 是唯一允许的「停下来」状态，它属于**平台故障面**
    （IO/断链/崩溃），不属于工作流失败面。二者绝不互相冒充（§13.3）。
 3. **同一提交决定**：事实、当前状态、永久回执与后续动作一起提交到 `flow.sqlite`。
-   该库及其活跃 WAL 不可作为缓存删除。整次 Run 委托另外将 Runner 注册、分配与
-   待投递命令保存到 `workflow-dispatch.sqlite`，使用独立的提交事务。停机备份与恢复
+   该库及其活跃 WAL 不可作为缓存删除。整次 Run 委托的命令意图与回执同事务提交。
+   `workflow-dispatch.sqlite` 独立保存 Runner 注册、分配、投递队列与消费水位。停机备份与恢复
    以两份数据库为一组。`observations/` 独立且可丢弃，不参与业务裁决。
 
 ---

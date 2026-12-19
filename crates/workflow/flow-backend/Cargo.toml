@@ -9,6 +9,7 @@ default = []
 fault-injection = []
 
 [dependencies]
+flow-telemetry = { path = "../../observability/flow-telemetry" }
 flow-facts = { path = "../../core/flow-facts" }
 aes-gcm = "0.10"
 flow-domain = { path = "../../core/flow-domain" }

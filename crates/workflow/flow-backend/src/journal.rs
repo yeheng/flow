@@ -47,6 +47,13 @@ pub struct CommandReceipt {
     pub visible: bool,
 }
 
+/// A preflight either replays the durable receipt or returns the validated
+/// decision needed to stage a value outside the journal guard.
+pub(crate) enum Preflight<T> {
+    Replay(CommandReceipt),
+    Ready(T),
+}
+
 /// 后端统一错误面：`LinkClosed` 表示执行端口断开，`Journal` 透传 journal
 /// 的类型化错误（Invalid/Conflict/Limit/NotFound…），`Storage` 覆盖读侧
 /// 与提交后置失败的兜底——读面与写面共享同一套错误分类，RPC 层才能把
@@ -140,7 +147,8 @@ pub struct JournalBackend {
     /// 权威写者。本模块以外通过 [`Self::journal`] 读取身份和统计。
     journal: Journal,
     workflow_dispatcher: tokio::sync::OnceCell<crate::dispatcher_manager::DispatcherManager>,
-    pub(crate) workflow_assignment: tokio::sync::Mutex<()>,
+    pub(crate) delivery_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) workflow_assignment: flow_application::run_command::RunCommandService,
     pub(crate) workflow_agent: std::sync::OnceLock<crate::workflow_run::AgentRunGate>,
     pub service_ui: tokio::sync::Mutex<std::collections::BTreeMap<String, (String, String)>>,
     pub(crate) services: tokio::sync::Mutex<
@@ -448,7 +456,8 @@ impl JournalBackend {
             .ok(),
             journal,
             workflow_dispatcher: tokio::sync::OnceCell::new(),
-            workflow_assignment: tokio::sync::Mutex::new(()),
+            delivery_worker: Mutex::new(None),
+            workflow_assignment: Default::default(),
             workflow_agent: std::sync::OnceLock::new(),
             store,
             execution: Mutex::new(None),
@@ -468,6 +477,7 @@ impl JournalBackend {
             environment_metadata: RwLock::new(()),
             approval_ttl_ms: AtomicU64::new(APPROVAL_TTL_DEFAULT_MS),
         });
+        backend.start_delivery_recovery().await?;
         Ok(backend)
     }
 
@@ -521,6 +531,23 @@ impl JournalBackend {
             after = keys.last().unwrap().clone();
         }
         Ok(state)
+    }
+
+    pub(crate) async fn next_delegation_candidate(
+        &self,
+        after: &str,
+        eligible: impl Fn(&flow_domain::journal_state::Run) -> bool,
+    ) -> Option<flow_domain::journal_state::Run> {
+        self.commits
+            .next_delegation_candidate(after, eligible)
+            .await
+    }
+
+    pub(crate) async fn delegation_candidates(
+        &self,
+        eligible: impl Fn(&flow_domain::journal_state::Run) -> bool,
+    ) -> Vec<String> {
+        self.commits.delegation_candidates(eligible).await
     }
 
     /// 读单个 run 的当前状态；内存里没有时回落到只读 store。
@@ -921,6 +948,21 @@ impl JournalBackend {
         values: Vec<flow_journal::value::PreparedValue>,
         decide: impl FnOnce(&State) -> flow_journal::Result<(Vec<Event>, Value)>,
     ) -> Result<CommandReceipt> {
+        self.commit_command(scope, request_id, request, selected, values, None, decide)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn commit_command(
+        &self,
+        scope: &str,
+        request_id: Option<&str>,
+        request: &Value,
+        selected: Option<&str>,
+        values: Vec<flow_journal::value::PreparedValue>,
+        delivery: Option<crate::dispatcher_manager::Delivery>,
+        decide: impl FnOnce(&State) -> flow_journal::Result<(Vec<Event>, Value)>,
+    ) -> Result<CommandReceipt> {
         validate_command_identity(scope, request_id)?;
         // 指纹预算取 9 MiB：略大于单条值的 8 MiB 上限，保证大输入也能
         // 参与幂等比较，而不是因为超预算而跳过去重。
@@ -956,10 +998,12 @@ impl JournalBackend {
             result,
             lsn: 0,
         };
-        events.push(Event::new(
-            EventKind::Command,
-            serde_json::to_value(&record)?,
-        ));
+        let mut payload = serde_json::to_value(&record)?;
+        // Delivery belongs to the durable fact, never the public receipt.
+        if let Some(delivery) = delivery {
+            payload["delivery"] = serde_json::to_value(delivery)?;
+        }
+        events.push(Event::new(EventKind::Command, payload));
         let values: Vec<_> = values
             .into_iter()
             .filter_map(|value| value.into_staged())
@@ -1170,20 +1214,27 @@ impl JournalBackend {
             validate_command_identity(scope, request_id)?;
             return Ok(None);
         }
-        self.preflight_command(scope, request_id, request, None, |_| Ok(()))
-            .await
+        Ok(
+            match self
+                .preflight_command(scope, request_id, request, None, |_| Ok(()))
+                .await?
+            {
+                Preflight::Replay(receipt) => Some(receipt),
+                Preflight::Ready(()) => None,
+            },
+        )
     }
 
     /// Check permanent receipts and current state under the decision guard. A concurrent
     /// duplicate must return its receipt before checking a now-terminal state.
-    pub(crate) async fn preflight_command(
+    pub(crate) async fn preflight_command<T>(
         &self,
         scope: &str,
         request_id: Option<&str>,
         request: &Value,
         selected: Option<&str>,
-        validate: impl FnOnce(&State) -> flow_journal::Result<()>,
-    ) -> Result<Option<CommandReceipt>> {
+        validate: impl FnOnce(&State) -> flow_journal::Result<T>,
+    ) -> Result<Preflight<T>> {
         validate_command_identity(scope, request_id)?;
         let fingerprint = flow_journal::codec::fingerprint(request, 9 * 1024 * 1024)?;
         let _decision = self.begin_decision().await?;
@@ -1195,17 +1246,20 @@ impl JournalBackend {
                     )
                     .into());
                 }
-                return Ok(Some(self.visible(self.receipt(&original)).await?));
+                return Ok(Preflight::Replay(
+                    self.visible(self.receipt(&original)).await?,
+                ));
             }
         }
         self.load_selected(selected).await?;
-        self.update_state(|state| {
-            let result = validate(state);
-            commit::trim_hot_state(state);
-            result
-        })
-        .await?;
-        Ok(None)
+        let target = self
+            .update_state(|state| {
+                let result = validate(state);
+                commit::trim_hot_state(state);
+                result
+            })
+            .await?;
+        Ok(Preflight::Ready(target))
     }
     pub fn accepts_services(&self) -> bool {
         !self.cancellation().is_cancelled()
@@ -1262,6 +1316,9 @@ impl JournalBackend {
     /// 反过来会让执行器在权威库关闭后仍尝试写入。
     pub async fn close(&self) -> Result<()> {
         self.cancellation().cancel();
+        if let Some(task) = self.delivery_worker.lock().await.take() {
+            let _ = task.await;
+        }
         self.drain_custom_node_operations().await;
         let services = std::mem::take(&mut *self.services.lock().await);
         for (_, service) in services {
@@ -1371,7 +1428,15 @@ impl JournalBackend {
             })
             .await;
         let stats = self.journal.stats();
+        let delivery = match self.workflow_dispatcher.get() {
+            Some(manager) => manager
+                .delivery_diagnostics()
+                .await
+                .unwrap_or_else(|_| serde_json::json!({"unavailable":true})),
+            None => Value::Null,
+        };
         serde_json::json!({
+            "workflow_delivery":delivery,
             "applied_lsn": applied_lsn,
             "resident_definition_versions": resident_definition_versions,
             "resident_waiting_nodes": resident_waiting_nodes,

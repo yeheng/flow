@@ -55,6 +55,39 @@ key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（重启生效，无管理
 永久回执仍在 current_entities；命令先查缓存再查库，缓存逐出和重启不会放行旧身份。
 本次不引入回执 TTL。
 
+#### 本地 Run 命令
+
+`run.cancel`、`run.signal` 和 `run.adjudicate` 共用所有权锁与路由入口。
+已有回执的重试不重新执行节点。业务调用仍需通过信号来源与节点类型检查。
+本地取消遇到已终结的 Run 时不再追加取消事实。
+
+- 人工输入提前到达时，带请求 ID 的第一条信号占用该节点的收件箱。即使节点已经
+  登记等待，在第一条信号被消费之前，使用其他请求 ID 发送的信号也会返回冲突。
+  原请求按同一 ID 和参数重试仍返回原回执。
+- 预检通过后，若节点在正文准备期间从未到达变成等待信号，提交时可直接唤醒。
+  `SignalReceived` 和 `WaitResolved` 在同一事务内占用连续两个公开序号。
+- 通过管理面信号裁决未决操作时，仅暂存 `payload.output`。提交时重新核对
+  派发 ID 与操作 ID。目标变化会拒绝提交，暂存正文不会发布。业务信号不能裁决。
+
+#### 委托命令
+
+针对整次 Run 委托中已入队的 `run.cancel`、`run.signal` 和 `run.adjudicate`，
+`command.status` 额外返回顶层 `delivery_state`。原始回执的 `result.status`
+保持 `queued`。例如查询取消命令可以传入
+`{"scope":"run.cancel:<run_id>","request_id":"cancel-test"}`。
+
+| delivery_state | 含义 |
+| --- | --- |
+| unavailable | 调度库暂时不可读，业务回执仍有效 |
+| pending_projection | 已持久接受，等待写入投递队列 |
+| queued | 等待 Runner 确认，可能已发出 |
+| acknowledged | 当前 Runner 已成功处理命令 |
+| rejected | Runner 返回处理错误 |
+| unconfirmed | Run 已结束，关闭分配时未收到确认，实际处理结果未知 |
+
+撤销尚未获准执行的分配后，新所有者需要重新处理命令，此时投递状态可能回到
+`queued`。确认命令只表示 Runner 处理了该请求，Run 终态请查 `run.get`。
+
 ### 11.3 订阅：`run.subscribe`
 
 唯一订阅。`event_format` 必须恰好是 `"v2"`（否则 sink 被 `-32602` 拒绝），

@@ -67,6 +67,11 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
 /// 只透传白名单里的变量，且父进程没设的变量不设（不补空串）——补空串
 /// 会让子进程误以为「变量存在但为空」，行为与「未设置」不同。
 pub(crate) fn apply_executor_env_whitelist(command: &mut Command) {
+    // Only the enabled switch reaches executors. Never copy arbitrary
+    // values or add this to the list shared with custom node processes.
+    if std::env::var("FLOW_OTEL_STDERR").as_deref() == Ok("1") {
+        command.env("FLOW_OTEL_STDERR", "1");
+    }
     for name in EXECUTOR_ENV_WHITELIST {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -101,7 +106,14 @@ mod tests {
                 "{name}"
             );
         }
+        assert_eq!(
+            actual.contains_key(std::ffi::OsStr::new("FLOW_OTEL_STDERR")),
+            std::env::var("FLOW_OTEL_STDERR").as_deref() == Ok("1")
+        );
         for name in actual.keys() {
+            if name == "FLOW_OTEL_STDERR" {
+                continue;
+            }
             assert!(EXECUTOR_ENV_WHITELIST
                 .iter()
                 .any(|allowed| name == std::ffi::OsStr::new(allowed)));

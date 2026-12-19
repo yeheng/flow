@@ -85,7 +85,7 @@ stateDiagram-v2
         每次只推进「已提交事实允许」的步数
         写事件 → 状态变新鲜 → 继续下一节点
     end note
-    Draining --> Throttled: tasks.len() >= limit
+    Draining --> Throttled: 可用执行槽位为零
     Throttled --> Idle: defer_run(剩余 run)
     Draining --> Idle: 队列空
     Idle --> Idle: notify / wakes 到期 / sleep(delay)
@@ -95,8 +95,18 @@ stateDiagram-v2
   `sleep(delay)`（`wakes` 里最近的到期时间）。
 - `wakes: BTreeMap<i64, BTreeSet<String>>` 是**持久等待的定时器堆**：delay/retry
   到期时把 run 重新塞回 dirty 队列。
-- 在飞任务数达到 `limit` 时，**整个剩余 dirty 队列被 defer 回去**（不是只跳过
-  当前 run）——避免同一批里靠前的 run 反复抢占靠后 run 的机会。
+- 外层 Run 调度和节点派发共用 `ExecutionService::has_slot`。本地已占槽位为在飞
+  任务数减去池中实际挂起数，下界为零。审批记录提交可能早于槽位归还，因此
+  归还成功后再次唤醒协调器。远程派发没有本地槽位可归还。满载时把剩余 Run
+  退回 dirty 集。Harness Agent 另受在飞数量上限约束，挂起时仍计入该上限。
+- 重启后，`ExecutionService::recover` 只使用当前节点事实、冻结定义和调用方提供的
+  时间来选择动作。已结束节点保持原状。未获授权的审批可恢复，已授权的未知操作
+  默认等待裁决。只有显式允许重复、没有结果且未达到尝试上限的操作可申请重试。
+  重试授权、信号、子流程和延时共用一个提交入口。后端在锁外加载子流程终态，
+  持锁后将最新 Run 交给应用层的 `Recovery::fact`。它用同一次决策的时间复核
+  派发 ID 和恢复动作。Run 已终结、派发被替换、等待条件改变时均不写事件。
+  信号值取自提交时的收件箱。子流程失败时使用父节点当前尝试的审计水位封口，
+  缺少尝试记录则返回错误。未决外部操作仍由 `Attempt::finish` 完成封口。
 - 失败与 panic 分三层处理：
   - **节点任务内 panic**：`execute_node` 用 `catch_unwind` 捕获并转成已提交证据
     （NodeFailed / WaitRegistered），run 随后经 finished → `defer_run` **立即**

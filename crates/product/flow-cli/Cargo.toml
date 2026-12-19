@@ -23,9 +23,11 @@ name = "flow_cli"
 path = "src/lib.rs"
 
 [dependencies]
+flow-telemetry = { path = "../../observability/flow-telemetry" }
 flow-rpc-contract = { path = "../../contracts/flow-rpc-contract" }
 flow-dto = { path = "../../contracts/flow-dto" }
 uuid = { workspace = true }
+hex.workspace = true
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -7,8 +7,10 @@
 //! 唯一标识一次命令，同身份同参数原样返回旧回执，同身份不同参数报冲突。
 //! 需要它，是因为产品面的重试、传输失败与并发重复都必须收敛到同一条
 //! 命令身份上——否则一次重发就可能变成两次业务副作用。
-use crate::journal::{CommandReceipt, JournalBackend, JournalError};
-use flow_domain::journal_state::{DefinitionVersion, Run, RunStatus, State, WaitKind, Workflow};
+use crate::journal::{CommandReceipt, JournalBackend, JournalError, Preflight};
+pub(crate) use flow_application::run_command::node_event;
+use flow_application::run_command::{self, AgentRunCommand, LocalCommand, Route};
+use flow_domain::journal_state::{DefinitionVersion, Run, RunStatus, State, Workflow};
 use flow_journal::{Event, EventKind};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -410,6 +412,13 @@ impl ProductCommand {
     }
 }
 
+fn command_run<'a>(state: &'a State, id: &str) -> flow_journal::Result<&'a Run> {
+    state
+        .runs
+        .get(id)
+        .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))
+}
+
 #[derive(Clone, Copy)]
 enum SignalSource<'a> {
     Admin,
@@ -623,79 +632,15 @@ impl JournalBackend {
         request_id: &str,
     ) -> Result<CommandReceipt> {
         flow_domain::journal_state::validate_adjudication(decision, reason)?;
-        let scope = format!("run.adjudicate:{run_id}");
-        let request = json!({"run_id":run_id,"node_id":node_id,"operation_id":operation_id,"reason":reason,"output":output,"decision":decision});
-        if let Some(receipt) = deduped(
-            self,
-            &format!("run.adjudicate:{run_id}"),
-            Some(request_id),
-            &request,
-        )
-        .await?
-        {
-            return Ok(receipt);
-        }
-        if let Some(receipt) = self
-            .queue_agent_command(
-                run_id,
-                Some(request_id),
-                &scope,
-                &request,
-                crate::workflow_run::AgentRunCommand::Adjudicate {
-                    node_id: node_id.into(),
-                    operation_id: operation_id.into(),
-                    reason: reason.into(),
-                    output: output.clone(),
-                    decision: decision.into(),
-                },
-            )
-            .await?
-        {
-            return Ok(receipt);
-        }
-        let validate = |state: &State| {
-            let run = state
-                .runs
-                .get(run_id)
-                .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
-            let node = run
-                .nodes
-                .get(node_id)
-                .ok_or_else(|| invalid("node not found"))?;
-            flow_domain::journal_state::adjudicate_guard(
-                run.terminal(),
-                node,
-                operation_id,
-                decision,
-                reason,
-            )
+        let command = AgentRunCommand::Adjudicate {
+            node_id: node_id.into(),
+            operation_id: operation_id.into(),
+            reason: reason.into(),
+            output,
+            decision: decision.into(),
         };
-        if let Some(receipt) = self
-            .preflight_command(
-                &format!("run.adjudicate:{run_id}"),
-                Some(request_id),
-                &request,
-                Some(run_id),
-                validate,
-            )
-            .await?
-        {
-            return Ok(receipt);
-        }
-        let prepared = self
-            .prepare_json(output, flow_journal::VALUE_BUDGET)
-            .await?;
-        let output = prepared.stored().clone();
-        self.command_with_value(&format!("run.adjudicate:{run_id}"),Some(request_id),&request,Some(run_id),prepared,|state|{
-            let run=state.runs.get(run_id).ok_or_else(||flow_journal::Error::NotFound("run not found".into()))?;
-            // outcome 已提交(结果被捕获、输出推导未达)的 Uncertain 节点同样
-            // 允许人工收口:accept_output/failed 可用已提交证据裁决;只有
-            // retry 需要未决 outcome——结果已捕获后重发授权没有意义,重派发
-            // 会撞「operation already authorized」。
-            validate(state)?;
-            let event=node_event(run,node_id,EventKind::Adjudicated,json!({"operation_id":operation_id,"reason":reason,"decision":decision,"output":output}),true);
-            Ok((vec![event],json!({"resolved":true,"decision":decision})))
-        }).await
+        self.execute_run_command(run_id, Some(request_id), command)
+            .await
     }
 
     /// Preflight has no journal writes. Missing secrets are repairable by the import form.
@@ -1097,6 +1042,7 @@ impl JournalBackend {
         environment_id: Option<&str>,
     ) -> Result<CommandReceipt> {
         let _environment_metadata = self.environment_metadata.read().await;
+        let timer = flow_telemetry::Timer::start();
         let environment_id = environment_id.filter(|id| *id != "default");
         if !flow_dto::RunSource::is_valid_str(source) {
             return Err(invalid("invalid run source").into());
@@ -1302,7 +1248,7 @@ impl JournalBackend {
             // Only deletion/existence must be rechecked here, not cache residency.
             Ok(())
         };
-        if let Some(receipt) = self
+        if let Preflight::Replay(receipt) = self
             .preflight_command(&scope, request_id, &request, None, &validate)
             .await?
         {
@@ -1310,57 +1256,62 @@ impl JournalBackend {
         }
         let prepared = self.prepare_json(input, flow_journal::VALUE_BUDGET).await?;
         let stored = prepared.stored().clone();
-        self.command_with_value(&scope, request_id, &request, None, prepared, |state| {
-            validate(state)?;
-            let run_id = id();
-            let run = Run {
-                run_id: run_id.clone(),
-                workflow_id: workflow_id.into(),
-                workflow_version: selected,
-                definition: frozen_definition,
-                input: stored,
-                source: source.into(),
-                source_detail: source_detail.map(str::to_owned),
-                parent: None,
-                depth: 0,
-                created_at: now(),
-                status: RunStatus::Running,
-                output: None,
-                error: None,
-                last_run_seq: 0,
-                nodes: BTreeMap::new(),
-                signals: execution
-                    .as_ref()
-                    .map(|e| e.signal_inputs())
-                    .unwrap_or_default(),
-                execution,
-                policy: Some(policy.clone()),
-                plugin_bindings: Some(plugins.bindings),
-                approvals: Vec::new(),
-                approval_seq: 0,
-            };
-            let mut event = Event::new(EventKind::RunStarted, serde_json::to_value(run)?);
-            event.run_id = Some(run_id.clone());
-            event.run_seq = 1;
-            // 策略冻结与 run 启动同事务且紧随其后（G2/I30）：PolicyFrozen 由
-            // 折叠层强制紧邻 RunStarted（run_seq=2）。
-            let mut frozen = Event::new(
-                EventKind::PolicyFrozen,
-                json!({
-                    "policy_digest": policy.digest,
-                    "permission_schema_version":
-                        flow_dto::permission::PERMISSION_SCHEMA_VERSION,
-                    "legacy": policy.legacy,
-                }),
-            );
-            frozen.run_id = Some(run_id.clone());
-            frozen.run_seq = 2;
-            Ok((
-                vec![event, frozen],
-                json!({"run_id":run_id,"workflow_version":selected}),
-            ))
-        })
-        .await
+        let receipt = self
+            .command_with_value(&scope, request_id, &request, None, prepared, |state| {
+                validate(state)?;
+                let run_id = id();
+                let run = Run {
+                    run_id: run_id.clone(),
+                    workflow_id: workflow_id.into(),
+                    workflow_version: selected,
+                    definition: frozen_definition,
+                    input: stored,
+                    source: source.into(),
+                    source_detail: source_detail.map(str::to_owned),
+                    parent: None,
+                    depth: 0,
+                    created_at: now(),
+                    status: RunStatus::Running,
+                    output: None,
+                    error: None,
+                    last_run_seq: 0,
+                    nodes: BTreeMap::new(),
+                    signals: execution
+                        .as_ref()
+                        .map(|e| e.signal_inputs())
+                        .unwrap_or_default(),
+                    execution,
+                    policy: Some(policy.clone()),
+                    plugin_bindings: Some(plugins.bindings),
+                    approvals: Vec::new(),
+                    approval_seq: 0,
+                };
+                let mut event = Event::new(EventKind::RunStarted, serde_json::to_value(run)?);
+                event.run_id = Some(run_id.clone());
+                event.run_seq = 1;
+                // 策略冻结与 run 启动同事务且紧随其后（G2/I30）：PolicyFrozen 由
+                // 折叠层强制紧邻 RunStarted（run_seq=2）。
+                let mut frozen = Event::new(
+                    EventKind::PolicyFrozen,
+                    json!({
+                        "policy_digest": policy.digest,
+                        "permission_schema_version":
+                            flow_dto::permission::PERMISSION_SCHEMA_VERSION,
+                        "legacy": policy.legacy,
+                    }),
+                );
+                frozen.run_id = Some(run_id.clone());
+                frozen.run_seq = 2;
+                Ok((
+                    vec![event, frozen],
+                    json!({"run_id":run_id,"workflow_version":selected}),
+                ))
+            })
+            .await?;
+        if let Some(run) = receipt.result["run_id"].as_str() {
+            timer.finish(run, flow_telemetry::Operation::Start, false);
+        }
+        Ok(receipt)
     }
     /// 取消一个 run（并级联取消其子 run）。
     pub async fn run_cancel(
@@ -1368,43 +1319,10 @@ impl JournalBackend {
         run_id: &str,
         request_id: Option<&str>,
     ) -> Result<CommandReceipt> {
-        let _assignment = self.workflow_assignment.lock().await;
-        let scope = format!("run.cancel:{run_id}");
-        let request = json!({"run_id":run_id});
-        if let Some(receipt) = self
-            .queue_agent_command(
-                run_id,
-                request_id,
-                &scope,
-                &request,
-                crate::workflow_run::AgentRunCommand::Cancel,
-            )
-            .await?
-        {
-            return Ok(receipt);
-        }
-        self.command_for_run(run_id, &scope, request_id, &request, |state| {
-            let run = state
-                .runs
-                .get(run_id)
-                .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
-            let mut events = Vec::new();
-            if !run.terminal() {
-                // 只有非终态 run 才写取消事实；已终态时命令仍然成功，
-                // 但不产生新的事实——重复取消不应污染序列。
-                let mut event =
-                    Event::new(EventKind::RunCancelled, json!({"cancel_children":true}));
-                event.run_id = Some(run_id.into());
-                event.run_seq = run.last_run_seq + 1;
-                events.push(event);
-            }
-            Ok((
-                events,
-                json!({"delivered":true,"status":"applied","signal_id":request_id}),
-            ))
-        })
-        .await
+        self.execute_run_command(run_id, request_id, AgentRunCommand::Cancel)
+            .await
     }
+
     /// 向节点投递一次信号（人工输入、裁决或业务 signal）。
     ///
     /// 三种落点：节点正在等信号 → 立即唤醒；节点等待裁决 → 写 Adjudicated；
@@ -1462,118 +1380,78 @@ impl JournalBackend {
             SignalSource::Bound(dispatch) => Some(dispatch),
             _ => None,
         };
-        let mut request = json!({"run_id":run_id,"node_id":node_id,"payload":payload});
-        if let Some(dispatch) = expected_dispatch {
-            request["expected_dispatch"] = json!(dispatch);
-        }
-        let validate_binding = |state: &State| -> flow_journal::Result<()> {
-            if let Some(expected) = expected_dispatch {
-                if state
-                    .runs
-                    .get(run_id)
-                    .and_then(|r| r.nodes.get(node_id))
-                    .is_none_or(|n| n.dispatch_id != expected)
-                {
-                    return Err(flow_journal::Error::Conflict("stale node binding".into()));
-                }
+        self.execute_run_command(
+            run_id,
+            request_id,
+            AgentRunCommand::Signal {
+                node_id: node_id.into(),
+                payload,
+                expected_dispatch: expected_dispatch.map(str::to_owned),
+                invocation: matches!(source, SignalSource::Invocation),
+            },
+        )
+        .await
+    }
+
+    /// All three commands share the same receipt, ownership and delivery order.
+    /// Keep the local guard until the final commit, including value staging.
+    async fn execute_run_command(
+        &self,
+        run_id: &str,
+        request_id: Option<&str>,
+        command: AgentRunCommand,
+    ) -> Result<CommandReceipt> {
+        let (scope, request) = command.identity(run_id);
+        let invocation = matches!(
+            command,
+            AgentRunCommand::Signal {
+                invocation: true,
+                ..
             }
-            Ok(())
-        };
-        let invocation = matches!(source, SignalSource::Invocation);
-        let _assignment = self.workflow_assignment.lock().await;
-        let scope = format!("run.signal:{run_id}");
-        if !invocation {
-            if let Some(receipt) = deduped(self, &scope, request_id, &request).await? {
-                return Ok(receipt);
-            }
-        }
-        if let Some(receipt) = self
-            .queue_agent_command(
-                run_id,
-                request_id,
-                &scope,
-                &request,
-                crate::workflow_run::AgentRunCommand::Signal {
-                    node_id: node_id.into(),
-                    payload: payload.clone(),
-                    expected_dispatch: expected_dispatch.map(str::to_owned),
-                    invocation,
-                },
+        );
+        let _assignment = match self
+            .workflow_assignment
+            .route(
+                (!invocation).then(|| self.deduped_command(&scope, request_id, &request)),
+                self.queue_agent_command(run_id, request_id, &scope, &request, &command),
             )
             .await?
         {
-            return Ok(receipt);
-        }
-        let snapshot = self
-            .run_snapshot(run_id)
-            .await?
-            .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
-        let definition = self
-            .cached_frozen_definition(run_id, &snapshot.definition)
-            .await?;
-        let accepts_inbox = definition.node_type(node_id).is_some_and(|k| {
-            matches!(
-                k,
-                flow_domain::NodeType::HumanTask | flow_domain::NodeType::Input
-            )
-        });
-        if expected_dispatch.is_some() && !accepts_inbox {
-            return Err(
-                invalid("bound service signals require an input or human_task node").into(),
-            );
-        }
-        if invocation && !accepts_inbox {
-            return Err(flow_journal::Error::Forbidden(
-                "business signals require an input or human_task node".into(),
-            )
-            .into());
-        }
-        let decide = |state: &State, output: &flow_journal::StoredValue| {
-            validate_binding(state)?;
-            if invocation
-                && state
-                    .runs
-                    .get(run_id)
-                    .and_then(|run| run.nodes.get(node_id))
-                    .and_then(|node| node.wait.as_ref())
-                    .is_some_and(|wait| wait.kind() == WaitKind::Uncertain)
-            {
-                return Err(flow_journal::Error::Forbidden(
-                    "business signals cannot adjudicate".into(),
-                ));
-            }
-            signal_decision(
-                state,
-                run_id,
-                node_id,
-                &payload,
-                request_id,
-                accepts_inbox,
-                output,
-            )
+            Route::Accepted(receipt) => return Ok(receipt),
+            Route::Local(guard) => guard,
         };
-        // 预检阶段先判定这次信号是「裁决」还是普通信号，提交阶段再核对
-        // 判定是否一致——节点状态在两次之间变了就必须报冲突。
-        let mut adjudication = false;
-        if let Some(receipt) = self
+        let node_type = match &command {
+            AgentRunCommand::Cancel => {
+                return self
+                    .command_for_run(run_id, &scope, request_id, &request, |state| {
+                        Ok(run_command::cancel(command_run(state, run_id)?, request_id))
+                    })
+                    .await
+            }
+            AgentRunCommand::Signal { node_id, .. } => {
+                let snapshot = self
+                    .run_snapshot(run_id)
+                    .await?
+                    .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
+                self.cached_frozen_definition(run_id, &snapshot.definition)
+                    .await?
+                    .node_type(node_id)
+            }
+            AgentRunCommand::Adjudicate { .. } => None,
+        };
+        let local = LocalCommand::new(&command, request_id, node_type)?;
+        let target = match self
             .preflight_command(&scope, request_id, &request, Some(run_id), |state| {
-                let (events, _) = decide(state, &flow_journal::StoredValue::Inline(Value::Null))?;
-                adjudication = events
-                    .first()
-                    .is_some_and(|event| event.kind == EventKind::Adjudicated);
-                Ok(())
+                local.preflight(command_run(state, run_id)?)
             })
             .await?
         {
-            return Ok(receipt);
-        }
-        let value = if adjudication {
-            // 裁决事件负载的是「裁决后的输出」，不是原始信号载荷。
-            payload.get("output").cloned().unwrap_or(Value::Null)
-        } else {
-            payload.clone()
+            Preflight::Replay(receipt) => return Ok(receipt),
+            Preflight::Ready(target) => target,
         };
-        let prepared = self.prepare_json(value, flow_journal::VALUE_BUDGET).await?;
+        let prepared = self
+            .prepare_json(local.value(&target), flow_journal::VALUE_BUDGET)
+            .await?;
         let output = prepared.stored().clone();
         self.command_with_value(
             &scope,
@@ -1581,23 +1459,11 @@ impl JournalBackend {
             &request,
             Some(run_id),
             prepared,
-            |state| {
-                let result = decide(state, &output)?;
-                if result
-                    .0
-                    .first()
-                    .is_some_and(|event| event.kind == EventKind::Adjudicated)
-                    != adjudication
-                {
-                    return Err(flow_journal::Error::Conflict(
-                        "signal target changed before commit".into(),
-                    ));
-                }
-                Ok(result)
-            },
+            |state| local.commit(command_run(state, run_id)?, &target, &output),
         )
         .await
     }
+
     /// 修改触发器配置（schedule / webhook）的原始 patch 入口。
     ///
     /// 允许写入的字段是白名单：只有白名单里的键才可能落库，
@@ -1676,33 +1542,6 @@ impl JournalBackend {
         )
         .await
     }
-}
-
-/// 构造一个节点事件（带 run/node/dispatch 归属与 run_seq）。
-///
-/// `public=true` 表示这条事实进入产品面的公开序列（run_seq 递增）；
-/// 内部审计事实不递增，避免污染公开的运行序号。
-pub(crate) fn node_event(
-    run: &Run,
-    node_id: &str,
-    kind: EventKind,
-    payload: Value,
-    public: bool,
-) -> Event {
-    let mut event = Event::new(kind, payload);
-    event.run_id = Some(run.run_id.clone());
-    event.node_id = Some(node_id.into());
-    // dispatch_id 缺失时留空：它用于对账 attempt，没有 attempt 的
-    // 事件（如跳过）本来就没有对应的 dispatch。
-    event.dispatch_id = run
-        .nodes
-        .get(node_id)
-        .map(|n| n.dispatch_id.clone())
-        .filter(|s| !s.is_empty());
-    if public {
-        event.run_seq = run.last_run_seq + 1;
-    }
-    event
 }
 
 /// Typed commands decide directly against committed state. JSON is produced only
@@ -2083,143 +1922,6 @@ fn require_object(value: &Value) -> flow_journal::Result<()> {
     }
 }
 
-/// 信号的决策：判断落点并生成相应事实。
-///
-/// 三条路径互斥：等信号 → 唤醒；等裁决 → 人工裁决；两者都不是但节点
-/// 接受 inbox → 排队等待。早到信号必须排队而不是丢弃。
-fn signal_decision(
-    state: &State,
-    run_id: &str,
-    node_id: &str,
-    payload: &Value,
-    request_id: Option<&str>,
-    accepts_inbox: bool,
-    output: &flow_journal::StoredValue,
-) -> flow_journal::Result<(Vec<Event>, Value)> {
-    let run = state
-        .runs
-        .get(run_id)
-        .ok_or_else(|| flow_journal::Error::NotFound("run not found".into()))?;
-    if run.terminal() {
-        return Err(flow_journal::Error::Conflict(
-            "run is terminal; cannot deliver signal".into(),
-        ));
-    }
-    let waiting = run.nodes.get(node_id).is_some_and(|n| {
-        n.wait
-            .as_ref()
-            .is_some_and(|w| matches!(w.kind(), WaitKind::Signal | WaitKind::Uncertain))
-    });
-    if !waiting {
-        // 节点不在等待：只有「接受 inbox 且带幂等键」的信号可以先排队，
-        // 否则无法保证不重复消费。
-        if !accepts_inbox
-            || request_id.is_none()
-            || run.nodes.get(node_id).is_some_and(|n| {
-                matches!(
-                    n.status,
-                    flow_domain::journal_state::NodeStatus::Succeeded
-                        | flow_domain::journal_state::NodeStatus::Failed
-                        | flow_domain::journal_state::NodeStatus::Skipped
-                )
-            })
-        {
-            return Err(invalid("node does not accept a pending signal"));
-        }
-        if run.signals.contains_key(node_id) {
-            // 每个节点只有一个输入槽：另一个信号竞争已占用的槽返回冲突。
-            return Err(flow_journal::Error::Conflict(
-                "signal already queued for node".into(),
-            ));
-        }
-        let mut event = Event::new(
-            EventKind::SignalReceived,
-            json!({"payload":output,"queued":true}),
-        );
-        event.run_id = Some(run_id.into());
-        event.node_id = Some(node_id.into());
-        event.run_seq = run.last_run_seq + 1;
-        return Ok((
-            vec![event],
-            json!({"delivered":true,"status":"queued","signal_id":request_id}),
-        ));
-    }
-    let node = &run.nodes[node_id];
-    if !run.terminal()
-        && node
-            .wait
-            .as_ref()
-            .is_some_and(|w| w.kind() == WaitKind::Uncertain)
-    {
-        let operation = node
-            .operation
-            .as_ref()
-            .filter(|op| op.outcome.is_none())
-            .ok_or_else(|| invalid("current uncertain operation required"))?;
-        // 裁决动作的语义与 run.adjudicate 一致：retry 授权重发，
-        // failed 判失败，succeeded（默认）接受产出。
-        let (decision, reason) = match payload["action"].as_str().unwrap_or("succeeded") {
-            "retry" => ("retry", "manual retry via run.signal"),
-            "failed" => (
-                "failed",
-                payload["error"]
-                    .as_str()
-                    .unwrap_or("manual failure via run.signal"),
-            ),
-            "succeeded" => ("accept_output", "manual acceptance via run.signal"),
-            _ => return Err(invalid("action must be succeeded | failed | retry")),
-        };
-        flow_domain::journal_state::adjudicate_guard(
-            run.terminal(),
-            node,
-            &operation.operation_id,
-            decision,
-            reason,
-        )?;
-        let event = node_event(
-            run,
-            node_id,
-            EventKind::Adjudicated,
-            json!({"operation_id":operation.operation_id,"reason":reason,"decision":decision,"output":output}),
-            true,
-        );
-        return Ok((
-            vec![event],
-            json!({"delivered":true,"status":"applied","signal_id":request_id}),
-        ));
-    }
-    if run.terminal()
-        || node
-            .wait
-            .as_ref()
-            .is_none_or(|w| w.kind() != WaitKind::Signal)
-    {
-        return Err(invalid("node not waiting for signal"));
-    }
-    let mut signal = node_event(
-        run,
-        node_id,
-        EventKind::SignalReceived,
-        json!({"payload":output}),
-        true,
-    );
-    signal.run_seq = run.last_run_seq + 1;
-    let mut resolved = node_event(
-        run,
-        node_id,
-        EventKind::WaitResolved,
-        json!({"output":output}),
-        true,
-    );
-    // 两条事实必须占两个连续序号：公开序列里的序号是连续的，
-    // 跳号会让读面把中间状态误判为丢失。
-    resolved.run_seq = run.last_run_seq + 2;
-    Ok((
-        vec![signal, resolved],
-        json!({"delivered":true,"status":"applied","signal_id":request_id}),
-    ))
-}
-
 #[cfg(test)]
 mod runtime_mismatch_tests {
     use super::*;
@@ -2319,38 +2021,42 @@ mod atomic_command_tests {
             .unwrap();
         let run = started.result["run_id"].as_str().unwrap();
         let payload = json!({"large":"x".repeat(700_000)});
-        let request = json!({"run_id":run,"node_id":"n","payload":payload});
-        let validate = |state: &State| {
-            signal_decision(
-                state,
-                run,
-                "n",
-                &payload,
-                Some("race"),
-                true,
-                &flow_journal::StoredValue::Inline(Value::Null),
-            )
-            .map(|_| ())
+        let command = AgentRunCommand::Signal {
+            node_id: "n".into(),
+            payload,
+            expected_dispatch: None,
+            invocation: false,
         };
-        assert!(b
-            .preflight_command("run.signal", Some("race"), &request, Some(run), validate)
+        let (scope, request) = command.identity(run);
+        let local = LocalCommand::new(
+            &command,
+            Some("race"),
+            Some(flow_domain::NodeType::HumanTask),
+        )
+        .unwrap();
+        let Preflight::Ready(target) = b
+            .preflight_command(&scope, Some("race"), &request, Some(run), |state| {
+                local.preflight(command_run(state, run)?)
+            })
             .await
             .unwrap()
-            .is_none());
+        else {
+            panic!("unexpected receipt")
+        };
         let prepared = b
-            .prepare_json(payload.clone(), flow_journal::VALUE_BUDGET)
+            .prepare_json(local.value(&target), flow_journal::VALUE_BUDGET)
             .await
             .unwrap();
         let output = prepared.stored().clone();
         b.run_cancel(run, None).await.unwrap();
         assert!(b
             .command_with_value(
-                "run.signal",
+                &scope,
                 Some("race"),
                 &request,
                 Some(run),
                 prepared,
-                |state| signal_decision(state, run, "n", &payload, Some("race"), true, &output)
+                |state| local.commit(command_run(state, run)?, &target, &output)
             )
             .await
             .is_err());
@@ -2488,13 +2194,12 @@ mod environment_tests {
 #[cfg(test)]
 mod service_binding_tests {
     use super::*;
-    #[tokio::test]
-    async fn bound_signals_are_durable_idempotent_and_attempt_scoped() {
-        let dir = flow_test_support::io::TempDir::new("service-binding");
-        let b = JournalBackend::open(dir.path(), Default::default())
-            .await
-            .unwrap();
-        let workflow=b.workflow_import("binding",json!({"semantics":2,"nodes":[{"id":"s","type":"start"},{"id":"q","type":"human_task"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"q"},{"from":"q","to":"e"}]}),true,None).await.unwrap();
+    async fn start_human_run(b: &JournalBackend) -> String {
+        let workflow=b.workflow_import("binding",json!({
+            "semantics":2,
+            "nodes":[{"id":"s","type":"start"},{"id":"q","type":"human_task"},{"id":"e","type":"end"}],
+            "edges":[{"from":"s","to":"q"},{"from":"q","to":"e"}]
+        }),true,None).await.unwrap();
         let started = b
             .run_start(
                 workflow.result["workflow_id"].as_str().unwrap(),
@@ -2506,7 +2211,113 @@ mod service_binding_tests {
             )
             .await
             .unwrap();
-        let run = started.result["run_id"].as_str().unwrap();
+        started.result["run_id"].as_str().unwrap().into()
+    }
+
+    #[tokio::test]
+    async fn duplicate_signal_replays_after_cancel_and_restart() {
+        let dir = flow_test_support::io::TempDir::new("signal-replay");
+        let b = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let run = start_human_run(&b).await;
+        let send = || b.run_signal(&run, "q", json!("answer"), Some("same"));
+        let (left, right) = tokio::join!(send(), send());
+        let first = left.unwrap();
+        assert_eq!(json!(first), json!(right.unwrap()));
+        b.run_cancel(&run, Some("stop")).await.unwrap();
+        b.close().await.unwrap();
+        drop(b);
+        let b = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let replay = b
+            .run_signal(&run, "q", json!("answer"), Some("same"))
+            .await
+            .unwrap();
+        assert_eq!(json!(first), json!(replay));
+        assert!(matches!(
+            b.run_signal(&run, "q", json!("changed"), Some("same"))
+                .await,
+            Err(JournalError::Journal(flow_journal::Error::Conflict(_)))
+        ));
+        b.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_node_cannot_overwrite_an_accepted_inbox_signal() {
+        let dir = flow_test_support::io::TempDir::new("signal-inbox-race");
+        let b = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let id = start_human_run(&b).await;
+        let run = id.as_str();
+        let first = b
+            .run_signal(run, "q", json!("first"), Some("one"))
+            .await
+            .unwrap();
+        assert_eq!(first.result["status"], "queued");
+        let attempt = crate::journal_execution::Attempt::begin(b.clone(), run.into(), "q".into())
+            .await
+            .unwrap();
+        let prepared = flow_domain::journal_state::Prepared {
+            input: attempt.snapshot().await.unwrap().input,
+            predecessors: Default::default(),
+            params: flow_journal::StoredValue::Inline(json!({})),
+            engine_build: "test".into(),
+            node_semantics: 1,
+        };
+        let mut event = node_event(
+            &attempt.snapshot().await.unwrap(),
+            "q",
+            EventKind::InputPrepared,
+            json!({"prepared":prepared}),
+            false,
+        );
+        event.audit_seq = 1;
+        b.append(vec![event]).await.unwrap();
+        attempt
+            .finish(
+                EventKind::WaitRegistered,
+                json!({"wait":flow_domain::journal_state::Wait::Signal{output:None}}),
+            )
+            .await
+            .unwrap();
+
+        // Reproduce the window between WaitRegistered and inbox consumption.
+        let second = b.run_signal(run, "q", json!("second"), Some("two")).await;
+        assert!(
+            matches!(
+                second,
+                Err(JournalError::Journal(flow_journal::Error::Conflict(_)))
+            ),
+            "{second:?}"
+        );
+        let retry = b
+            .run_signal(run, "q", json!("first"), Some("one"))
+            .await
+            .unwrap();
+        assert_eq!(retry.result, first.result);
+        assert_eq!(
+            b.run_snapshot(run).await.unwrap().unwrap().signals["q"],
+            flow_journal::StoredValue::Inline(json!("first"))
+        );
+        assert!(b
+            .command_status(&format!("run.signal:{run}"), "two")
+            .await
+            .unwrap()
+            .is_none());
+        b.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bound_signals_are_durable_idempotent_and_attempt_scoped() {
+        let dir = flow_test_support::io::TempDir::new("service-binding");
+        let b = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let id = start_human_run(&b).await;
+        let run = id.as_str();
         let attempt = crate::journal_execution::Attempt::begin(b.clone(), run.into(), "q".into())
             .await
             .unwrap();

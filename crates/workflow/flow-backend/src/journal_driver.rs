@@ -16,56 +16,41 @@ use crate::journal::{JournalBackend, JournalError};
 use crate::journal_commands::node_event;
 use crate::journal_commands::runtime_mismatched;
 use crate::journal_execution::Attempt;
-use flow_domain::journal_state::{Node as NodeState, NodeStatus, Run, RunStatus, Wait, WaitKind};
-use flow_domain::progression::{is_settled, node_gate, run_settlement, NodeGate, RunSettlement};
+use flow_application::execution::{ExecutionService, NodeKey, Recovery};
+use flow_domain::journal_state::{Node as NodeState, Run, RunStatus, Wait, WaitKind};
+use flow_domain::progression::{node_gate, run_settlement, NodeGate, RunSettlement};
 use flow_domain::Definition;
 use flow_engine::{LogLevel, LogLine, LogStream};
 use flow_journal::{Event, EventKind, StoredValue};
 use futures::FutureExt;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
 /// 一个在飞节点尝试的归还键与结果。
-type NodeKey = (String, String);
 type NodeTask = (NodeKey, Result<()>);
 
-/// 协调循环的在飞状态：执行任务集、在飞节点键、持久唤醒表与派发槽位
-/// 上限（IPC 的 x_max 既是池容量也是 A_max）。
 struct Coordinator {
     tasks: JoinSet<NodeTask>,
-    active: HashSet<NodeKey>,
-    agents: HashSet<NodeKey>,
-    wakes: BTreeMap<i64, BTreeSet<String>>,
-    limit: usize,
+    service: ExecutionService,
 }
 
 impl Coordinator {
-    /// 新建协调器状态（每次循环重启都会重置——重启后从已提交事实重建）。
     fn new(limit: usize) -> Self {
         Self {
             tasks: JoinSet::new(),
-            active: HashSet::new(),
-            agents: HashSet::new(),
-            wakes: BTreeMap::new(),
-            limit,
+            service: ExecutionService::new(limit),
         }
     }
+}
 
-    /// 是否还有派发槽位。
-    ///
-    /// agent 节点另设子上限（上限的一半）：agent 一次占满一个执行器且
-    /// 生命周期长，宽松地排满会让普通节点完全排不上队。
-    ///
-    /// 审批挂起（09 §6.1）的派发已交还执行槽位（本地池 park），按挂起计数
-    /// 扣除：几个夜间待审批不能占满 X_max。挂起本身受 A_MAX 约束（池侧）。
-    fn has_capacity(&self, node: &flow_domain::Node, parked: usize) -> bool {
-        let busy = self.tasks.len().saturating_sub(parked);
-        busy < self.limit
-            && (!node.is_harness_agent() || self.agents.len() < self.limit.div_ceil(2))
+fn parked_count(port: &ExecutionPort) -> usize {
+    match port {
+        ExecutionPort::Local { dispatcher, .. } => dispatcher.parked_count(),
+        ExecutionPort::Remote(_) => 0,
     }
 }
 
@@ -248,26 +233,14 @@ impl JournalBackend {
             loop {
                 // 睡眠时长由最近的持久唤醒时刻决定：没有等待时退到 60s，
                 // 避免空转烧 CPU；有到期唤醒时精确等到那一刻。
-                let mut delay = coord
-                    .wakes
-                    .first_key_value()
-                    .map_or(Duration::from_secs(60), |(at, _)| {
-                        Duration::from_millis(
-                            at.saturating_sub(chrono::Utc::now().timestamp_millis())
-                                .max(0) as u64,
-                        )
-                    });
-                if weak.upgrade().is_some_and(|backend| backend.workflow_agent.get().is_some())
-                    && !coord.active.is_empty()
-                {
-                    delay = delay.min(Duration::from_millis(100));
-                }
+                let runner = weak.upgrade().is_some_and(|backend| backend.workflow_agent.get().is_some());
+                let delay = coord.service.delay(chrono::Utc::now().timestamp_millis(),runner);
                 let mut finished = None;
                 tokio::select! {
                     _=cancel.cancelled()=>{coord.tasks.abort_all();while coord.tasks.join_next().await.is_some(){}return},
                     completed=coord.tasks.join_next(),if !coord.tasks.is_empty()=>{
                         match completed {
-                            Some(Ok((key,result)))=>{coord.active.remove(&key);coord.agents.remove(&key);finished=Some(key.0);if let Err(error)=result {tracing::error!(%error,"v2 node task stopped; failure evidence handling ran inside the attempt");}},
+                            Some(Ok((key,result)))=>{coord.service.finish(&key);finished=Some(key.0);if let Err(error)=result {tracing::error!(%error,"v2 node task stopped; failure evidence handling ran inside the attempt");}},
                             // 任务本身崩溃（不是节点失败）：放弃本轮协调器，
                             // 从已提交事实重建——内存里的在飞记账已不可信。
                             Some(Err(error))=>{tracing::error!(%error,"v2 task exited unexpectedly; rebuilding coordinator");coord.tasks.abort_all();while coord.tasks.join_next().await.is_some(){}return},
@@ -281,7 +254,7 @@ impl JournalBackend {
                     return;
                 };
                 if let Some(gate) = backend.workflow_agent.get() {
-                    if coord.active.iter().any(|(run, _)| !gate.allows(run)) {
+                    if coord.service.active_runs().any(|run| !gate.allows(run)) {
                         coord.tasks.abort_all();
                         while coord.tasks.join_next().await.is_some() {}
                         return;
@@ -312,15 +285,11 @@ impl JournalBackend {
                 }
                 let now = chrono::Utc::now().timestamp_millis();
                 // 到期的持久唤醒：把这些 run 重新放回 dirty 集。
-                while coord.wakes.first_key_value().is_some_and(|(at, _)| *at <= now) {
-                    let (_, runs) = coord.wakes.pop_first().unwrap();
-                    for run in runs {
-                        backend.defer_run(run).await;
-                    }
-                }
+                let due = coord.service.due(now);
+                if !due.is_empty() {backend.defer_runs(due).await;}
                 let mut runs = backend.take_dirty_runs().await.into_iter();
                 while let Some(run_id) = runs.next() {
-                    if coord.tasks.len() >= coord.limit {
+                    if !coord.service.has_slot(parked_count(&port)) {
                         // 槽位已满：把本批剩余 run 全部退回 dirty 集，
                         // 等下一轮再调度，避免部分推进造成顺序不公。
                         backend
@@ -356,8 +325,7 @@ impl JournalBackend {
                     if let Err(error) = result {
                         tracing::error!(%run_id,%error,"v2 coordinator will retry from committed evidence");
                         // Retry reads/coordination with a delay; new events may also wake the run.
-                        coord.wakes.entry(chrono::Utc::now().timestamp_millis().saturating_add(1000))
-                            .or_default().insert(run_id);
+                        coord.service.schedule(&run_id,chrono::Utc::now().timestamp_millis().saturating_add(1000));
                     }
                 }
             }
@@ -456,7 +424,7 @@ async fn advance_run(
         .cached_frozen_definition(&run.run_id, &run.definition)
         .await?;
     for node in &definition.nodes {
-        if coord.active.contains(&(run_id.to_owned(), node.id.clone())) {
+        if coord.service.active(&(run_id.to_owned(), node.id.clone())) {
             continue;
         }
         // Earlier nodes may have committed during this pass. Read each node and
@@ -479,7 +447,7 @@ async fn advance_run(
             break;
         };
         if let Some(record) = record {
-            if advance_committed_node(backend, run_id, node, &record, &mut coord.wakes).await? {
+            if advance_committed_node(backend, run_id, node, &record, &mut coord.service).await? {
                 continue;
             }
         }
@@ -502,11 +470,10 @@ async fn advance_run(
             }
             NodeGate::Blocked => {}
             NodeGate::Ready(predecessors) => {
-                let parked = match port {
-                    ExecutionPort::Local { dispatcher, .. } => dispatcher.parked_count(),
-                    ExecutionPort::Remote(_) => 0,
-                };
-                if !coord.has_capacity(node, parked) {
+                if !coord
+                    .service
+                    .can_dispatch(node.is_harness_agent(), parked_count(port))
+                {
                     // 槽位不足：本轮不派发，把 run 退回 dirty 集等下一轮。
                     backend.defer_run(run_id.to_owned()).await;
                     continue;
@@ -559,172 +526,66 @@ async fn advance_committed_node(
     run_id: &str,
     node: &flow_domain::Node,
     record: &NodeState,
-    wakes: &mut BTreeMap<i64, BTreeSet<String>>,
+    service: &mut ExecutionService,
 ) -> Result<bool> {
     let now = chrono::Utc::now().timestamp_millis();
-    // C4：只有显式声明 repeatable 的节点才能拿持久重试授权；尝试次数
-    // 受 max_attempts 与 100 次硬上限双重约束。
-    if node.params["effect_policy"] == "repeatable"
-        && record
-            .operation
-            .as_ref()
-            .is_some_and(|o| o.outcome.is_none())
-        && record.attempt < node.retry().max_attempts.min(100)
-    {
-        let deadline = now.saturating_add(node.retry().backoff_ms.min(i64::MAX as u64) as i64);
-        backend.internal_for_run(run_id,|s| {
-            let run=&s.runs[run_id]; let current=&run.nodes[&node.id];
-            if run.terminal() || current.dispatch_id!=record.dispatch_id {return Ok((vec![],()));}
-            let Some(operation)=current.operation.as_ref().filter(|o|o.outcome.is_none()) else{return Ok((vec![],()));};
-            Ok((vec![node_event(run,&node.id,EventKind::OperationRetryAuthorized,json!({"operation_id":operation.operation_id,"fingerprint":operation.fingerprint,"policy":"repeatable","wake_at":deadline}),true)],()))
-        }).await?;
-        return Ok(true);
-    }
-    // 审批等待是派发内的非封口等待：走到这里说明派发已无活动任务（主进程
-    // 重启/会话丢失）。节点级询问（尚无授权操作）→ 重派发，执行器沿用原
-    // operation_id 重新登记、继承原 deadline（§6.1）；工具级询问（回合已
-    // 授权在飞）→ 交给下面的未决操作路径转 Uncertain，不自动重跑整轮。
-    let approval_wait = record.status == NodeStatus::Waiting
-        && record
-            .wait
-            .as_ref()
-            .is_some_and(|wait| wait.kind() == WaitKind::Approval);
-    if approval_wait && record.operation.is_none() {
-        return Ok(false);
-    }
-    if record.status == NodeStatus::Waiting && !approval_wait {
-        let wait = record
-            .wait
-            .as_ref()
-            .ok_or_else(|| invalid("waiting node missing wait"))?;
-        if wait.kind() == WaitKind::Signal {
-            // 等待人工信号：只有 inbox 里已有信号才能唤醒，否则本轮无事可做。
-            backend
-                .internal_for_run(run_id, |s| {
-                    let run = &s.runs[run_id];
-                    // 锁内新鲜复核（与 child 分支同纪律）：闭包外的 record 是
-                    // 快照读，拿到决策锁之前状态可能已被并发命令改变。
-                    if run.terminal()
-                        || run
-                            .nodes
-                            .get(&node.id)
-                            .and_then(|current| current.wait.as_ref())
-                            .is_none_or(|w| w.kind() != WaitKind::Signal)
-                    {
-                        return Ok((vec![], ()));
-                    }
-                    let Some(output) = run.signals.get(&node.id) else {
-                        return Ok((vec![], ()));
-                    };
-                    Ok((
-                        vec![node_event(
-                            run,
-                            &node.id,
-                            EventKind::WaitResolved,
-                            json!({"output":output}),
-                            true,
-                        )],
-                        (),
-                    ))
-                })
-                .await?;
-            return Ok(true);
-        }
-        if let Wait::Child { child_run_id } = wait {
-            let child = backend
-                .run_snapshot(child_run_id)
-                .await?
-                .ok_or_else(|| invalid("waiting child missing"))?;
-            if child.terminal() {
-                backend.internal_for_run(run_id, |s| {
-                    let parent = &s.runs[run_id];
-                    let current = &parent.nodes[&node.id];
-                    if parent.terminal() || current.wait.as_ref().and_then(Wait::child_run_id) != Some(child_run_id) {
-                        return Ok((vec![], ()));
-                    }
-                    let (kind, payload) = if child.status == RunStatus::Succeeded {
-                        (EventKind::WaitResolved, json!({"output":child.output.clone().unwrap_or(StoredValue::Inline(Value::Null))}))
-                    } else {
-                        (EventKind::NodeFailed, json!({"error":child.error.clone().unwrap_or_else(||format!("child run {}",child.status)),"sealed_through":current.attempts[&current.dispatch_id].audit_seq.to_string()}))
-                    };
-                    Ok((vec![node_event(parent,&node.id,kind,payload,true)], ()))
-                }).await?;
+    let action = ExecutionService::recover(node, record, now)?;
+    match action {
+        Recovery::Proceed => return Ok(false),
+        Recovery::Hold => {}
+        Recovery::Schedule(at) => service.schedule(run_id, at),
+        Recovery::AuthorizeRetry(_)
+        | Recovery::CheckSignal
+        | Recovery::CheckChild(_)
+        | Recovery::ResolveDelay(_) => {
+            // A child may already have been evicted. Load it outside the
+            // commit guard and only carry an immutable terminal result across.
+            let child = if let Recovery::CheckChild(id) = action {
+                let child = backend
+                    .run_snapshot(id)
+                    .await?
+                    .ok_or_else(|| invalid("waiting child missing"))?;
+                if !child.terminal() {
+                    service.schedule(run_id, now.saturating_add(1000));
+                    return Ok(true);
+                }
+                Some(child)
             } else {
-                // 子 run 还没结束：登记一次 1 秒后的唤醒，避免空转轮询。
-                wakes
-                    .entry(now.saturating_add(1000))
-                    .or_default()
-                    .insert(run_id.to_owned());
-            }
-            return Ok(true);
-        }
-        // 旧 delay 节点的定时等待（节点已删除，但删除前落盘的等待仍要唤醒）
-        if wait.kind() == WaitKind::Delay && wait.wake_at().is_some_and(|at| at <= now) {
-            // 延时已到：唤醒节点。锁内复核终态与等待仍在（闭包外的 wait
-            // 是快照读），与 signal/child 分支同纪律。
+                None
+            };
             backend
-                .internal_for_run(run_id, |s| {
-                    let r = &s.runs[run_id];
-                    if r.terminal()
-                        || r.nodes
-                            .get(&node.id)
-                            .and_then(|current| current.wait.as_ref())
-                            .is_none_or(|w| w.kind() != WaitKind::Delay)
-                    {
-                        return Ok((vec![], ()));
-                    }
-                    Ok((vec![node_event(
-                        r,
-                        &node.id,
-                        EventKind::WaitResolved,
-                        json!({"output": wait.output().cloned().unwrap_or(StoredValue::Inline(Value::Null))}),
-                        true,
-                    )], ()))
+                .internal_for_run(run_id, |state| {
+                    let run = &state.runs[run_id];
+                    let events = action
+                        .fact(node, &record.dispatch_id, run, child.as_ref(), now)?
+                        .into_iter()
+                        .map(|(kind, payload)| node_event(run, &node.id, kind, payload, true))
+                        .collect();
+                    Ok((events, ()))
                 })
                 .await?;
         }
-        if matches!(wait.kind(), WaitKind::Delay | WaitKind::Retry) {
-            if let Some(at) = wait.wake_at().filter(|at| *at > now) {
-                // 到期时刻登记进唤醒表：协调循环据此精确等待而不是轮询。
-                wakes.entry(at).or_default().insert(run_id.to_owned());
-            }
+        Recovery::Uncertain { outcome_retained } => {
+            let attempt = Attempt {
+                backend: backend.clone(),
+                run_id: run_id.to_owned(),
+                node_id: node.id.clone(),
+                dispatch_id: record.dispatch_id.clone(),
+            };
+            let integrity = if outcome_retained {
+                "outcome_retained"
+            } else {
+                "unknown"
+            };
+            attempt
+                .finish(
+                    EventKind::WaitRegistered,
+                    json!({"wait": Wait::Uncertain,"integrity":integrity}),
+                )
+                .await?;
         }
-        if wait.kind() != WaitKind::Retry || wait.wake_at().is_none_or(|at| at > now) {
-            return Ok(true);
-        }
     }
-    // Independent branches may continue after a node fails. Settlement waits
-    // for the whole graph and reports the first failure in definition order.
-    if is_settled(record.status) {
-        return Ok(true);
-    }
-    // 重启恢复:在飞派发只留下 operation 事实时,节点没有活动任务
-    // (coord.active 为空),两种形态都折进 Uncertain 等待——outcome 未决
-    // = 请求可能已发(unknown);outcome 已提交 = 外部结果已被捕获、输出
-    // 推导未达(outcome_retained)。不重派发:重派发的新执行器会撞
-    // 「operation already authorized」,把平台故障写成 NodeFailed。
-    // 迟到的 Result(resume 对账/SubmitExistingResult)仍能正常完成节点。
-    if let Some(op) = record.operation.as_ref() {
-        let attempt = Attempt {
-            backend: backend.clone(),
-            run_id: run_id.to_owned(),
-            node_id: node.id.clone(),
-            dispatch_id: record.dispatch_id.clone(),
-        };
-        let integrity = if op.outcome.is_none() {
-            "unknown"
-        } else {
-            "outcome_retained"
-        };
-        attempt
-            .finish(
-                EventKind::WaitRegistered,
-                json!({"wait": Wait::Uncertain,"integrity":integrity}),
-            )
-            .await?;
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(true)
 }
 
 /// Reserve one dispatch slot and spawn the node attempt; in-flight
@@ -794,10 +655,7 @@ async fn spawn_node_attempt(
         None => Attempt::begin(backend.clone(), run_id.to_owned(), node.id.clone()).await?,
     };
     let key: NodeKey = (run_id.to_owned(), node.id.clone());
-    coord.active.insert(key.clone());
-    if node.is_harness_agent() {
-        coord.agents.insert(key.clone());
-    }
+    coord.service.start(key, node.is_harness_agent());
     backend
         .execution_peak
         .fetch_max(coord.tasks.len() + 1, std::sync::atomic::Ordering::Relaxed);

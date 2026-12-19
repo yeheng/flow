@@ -397,9 +397,17 @@ async fn receive_offer(
             return Ok(());
         }
         // A failed import can be ambiguous. Retry it without releasing ownership.
-        journal
+        let timer = flow_telemetry::Timer::start();
+        let run = bundle.run.run_id.clone();
+        let imported = journal
             .receive_run_bundle(bundle, Some(runner.environment.clone()))
-            .await?;
+            .await;
+        timer.finish(
+            &run,
+            flow_telemetry::Operation::Import(&id),
+            imported.is_err(),
+        );
+        imported?;
     }
     let status = send(
         control,

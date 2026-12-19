@@ -17,6 +17,7 @@ custom-nodes = [
 ]
 
 [dependencies]
+flow-telemetry = { path = "../../observability/flow-telemetry" }
 flow-dto = { path = "../../contracts/flow-dto" }
 flow-dispatcher = { path = "../flow-dispatcher" }
 flow-domain = { path = "../../core/flow-domain" }

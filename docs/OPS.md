@@ -515,7 +515,14 @@ v7 的执行上下文和 regression 隔离、v8 的权限模型、v9 的 conditi
 ### 9.3 升级步骤
 
 整次 Run 部署升级前，先用新版 `flow-journal-tool` 备份两份库。新版 Master
-首次打开调度库时会迁移待投递命令表。回退 Master 时使用迁移前的完整备份。
+首次打开调度库时会迁移待投递命令表、创建消费水位并对账。首次扫描耗时与历史数据量
+有关。回退 Master 时使用迁移前的完整备份。
+
+出现 `workflow delivery deferred` 时，先用原请求 ID 查
+[投递状态](design/06-rpc.md)。Master 每 10 秒自动对账，持续积压时检查磁盘空间、
+SQLite 写入错误及 Runner 在线情况。若报告 `foreign dispatch database` 或
+`dispatch ahead of journal`，请停机核对两库是否来自同一份备份。不要删除调度库、
+修改消费水位或用新请求 ID 盲目重发。
 
 ```sh
 # 1. 停服务（等优雅退出，见 §4.1）
@@ -556,6 +563,41 @@ flow-journal-bench
 ```
 
 ---
+
+### 10.1 导出一页 OTLP 日志
+
+使用与其他 CLI 命令相同的 RPC 地址和令牌。下例把一页日志写到本地文件。
+
+```sh
+flow-cli run otel-logs "$RUN_ID" --limit 100 > observations.otlp.json
+```
+
+`--from-seq` 指定起始观测序号，包含该条记录。单页至多 256 条，达到服务端
+字节上限可能提前结束。非空页会在标准错误中提示下一页起点，空页表示暂时无更多
+可读记录。出现历史不完整告警时，使用 Journal 核对运行结果。
+
+默认输出关联 ID、日志级别、观测时间和少量属性。仅在允许保存自由文本的环境中
+加 `--include-body`。日志正文可能包含业务数据。命令不会向外部 Collector 发送数据。
+
+### 10.2 采集本机执行链路
+
+分别在服务端、远程 Runner 和 CLI 启动前设置 `FLOW_OTEL_STDERR=1`。本地
+执行器从启动它的进程继承开关。默认关闭，无需配置外部端点。可以只开启部分
+进程，未开启进程的 Span 会缺失。使用部署环境现有的 stderr 采集方式保存日志。
+
+```sh
+FLOW_OTEL_STDERR=1 flow-cli run start "$WORKFLOW" --json 2>cli.stderr
+sed -n 's/^FLOW_OTLP //p' cli.stderr server.stderr > traces.jsonl
+```
+
+示例假设服务端标准错误已保存在 `server.stderr`。每行是独立的 OTLP JSON
+请求，批量文件不能直接作为单个请求提交。远程运行还需收集 Runner 的标准错误。
+用 `traceId` 关联各段，用 `spanId` 对照 §10.1 的节点日志。节点 ID 会明文输出，
+不附带输入、结果、凭据和错误正文。原始标准错误可能含其他日志，按敏感数据管理。
+
+服务端、Runner 和执行器各自使用 256 条的有界队列。队列满、写入失败、单行超过
+4096 字节或进程退出时可能丢失。CLI 同步写入启动请求的 Span。采集仅用于诊断，
+恢复和审计以 Journal 为准。详见[追踪设计](opentelemetry-design.md)。
 
 ## 11. 事故检查单
 
@@ -640,9 +682,17 @@ Harness 的 agent 模式由自定义节点包 `harness-agent` 提供。部署时
 ### 可重复的 agent 混合负载验收
 
 ```sh
-cargo build --locked --offline --release -p flow-node-runtime -p flow-perf --bin flow-executor --bin flow-capacity
-./target/release/flow-capacity agent-soak /tmp/flow-agent-soak /tmp/flow-agent-soak.json 180 ./target/release/flow-executor
+cargo build --locked --offline --release -p flow-node-runtime -p flow-perf -p flow-harness-node \
+  --bin flow-executor --bin flow-capacity --bin flow-harness-node
+workdir=$(mktemp -d)
+FLOW_OTEL_STDERR=1 ./target/release/flow-capacity agent-soak "$workdir/db" "$workdir/report.json" \
+  180 "$PWD/target/release/flow-executor" 2>"$workdir/server.stderr"
 ```
+
+将 `agent-soak` 改成 `soak` 可跳过模型与工具。压测工作流显式声明本地 HTTP
+测试端点的权限。Agent 另授予本地 mock 模型、测试密钥和指定 echo 命令的权限。
+高频脚本每次写入 2,000 行日志。检查报告的 `result.samples[].observation_loss`
+了解观测丢失情况，该计数独立于 stderr 中的 Span。取消输入节点是预期负载。
 
 使用全新目录。负载包含普通脚本、日志、HTTP、输入节点、人工任务、取消及内联 agent 的两轮模型/真实 bash 工具调用。
 provider 为本地确定性 mock，不消耗真实模型费用。JSON 写明环境、时长、提交/成功/取消/失败数、provider 调用数、延迟、进程树资源、重启与持久化诊断。

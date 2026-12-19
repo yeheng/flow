@@ -355,10 +355,20 @@ impl TaskRunner {
         // （同一派发；uncertain 由主进程依操作状态登记）。
         let attempt_logger = logger.clone();
         let started = std::time::Instant::now();
-        let outcome = match self
+        let timer = flow_telemetry::Timer::start();
+        let execution = self
             .execute_node(&node, &prepared, &inputs, &mut audit, logger)
-            .await
-        {
+            .await;
+        timer.finish(
+            &self.task.run_id,
+            flow_telemetry::Operation::Node {
+                dispatch: &self.dispatch_id,
+                node: &self.task.node_id,
+                attempt: self.task.attempt,
+            },
+            matches!(execution, Err(_) | Ok(ResultOutcome::Failure { .. })),
+        );
+        let outcome = match execution {
             Ok(outcome) => outcome,
             Err(TaskError::Business(error)) => ResultOutcome::Failure {
                 error,
