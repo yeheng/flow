@@ -323,3 +323,23 @@ test("右键拖拽：节点上拖出连线，空白处拖动平移画布", async
   expect(after).not.toBe(before);
   await expect(page.locator(".ctx-menu")).toHaveCount(0);
 });
+
+test("编辑器：助手在画布与 Raw JSON 间保留未发送的提问",async({page})=>{
+  const wf=await seedWorkflow(uniq("e2e-助手"),"return 1;");
+  await page.goto('/workflows/'+wf.id);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await page.locator(".vue-flow__node").nth(1).click();
+  const toggle=page.getByRole("button",{name:"AI 助手"});
+  await toggle.click();
+  const panel=page.locator(".chat-pane");
+  await expect(panel).toContainText("画布 · n");
+  await panel.getByRole("button",{name:"检查可能失败的步骤"}).click();
+  await expect(panel.getByRole("button",{name:"发送"})).toBeDisabled();
+  await page.getByRole("button",{name:"Raw JSON"}).click();
+  await expect(page.locator(".json-pane .monaco-editor")).toBeVisible();
+  await expect(panel).toContainText("JSON 草稿");
+  await panel.getByTitle("关闭助手").click();
+  await expect(panel).toBeHidden();
+  await toggle.click();
+  await expect(panel.locator("textarea")).toHaveValue("检查可能失败的步骤");
+});

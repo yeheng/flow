@@ -32,8 +32,22 @@ import FlowNode from "./FlowNode.vue";
 import CanvasContextMenu, { type MenuEntry, type MenuPayload } from "./CanvasContextMenu.vue";
 
 const { screenToFlowCoordinate, setViewport, getViewport, fitView } = useVueFlow();
+const props = defineProps<{ assistantOpen?: boolean }>();
+// Wait for Vue Flow's ResizeObserver to measure the new available space.
+let frame = 0;
+watch(
+  () => props.assistantOpen,
+  () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => void fitView({ padding: 0.15, maxZoom: 1.25 }));
+    });
+  },
+  { flush: "post" },
+);
+onUnmounted(() => cancelAnimationFrame(frame));
 const defaultEdgeOptions = {
-  markerEnd: { type: MarkerType.ArrowClosed, color: "#0f6f62" },
+  markerEnd: { type: MarkerType.ArrowClosed, color: "#8671d9" },
 };
 
 function onDrop(event: DragEvent): void {
@@ -424,7 +438,6 @@ onUnmounted(() => {
       :max-zoom="2"
       :snap-to-grid="true"
       :snap-grid="[CANVAS_SNAP_GRID, CANVAS_SNAP_GRID]"
-      color-mode="dark"
       fit-view-on-init
       @connect="onConnect"
       @node-click="onNodeClick"
@@ -436,14 +449,9 @@ onUnmounted(() => {
       <template #node-flow="nodeProps">
         <FlowNode v-bind="nodeProps" @open-child="openChildRun" />
       </template>
-      <Background
-        :variant="BackgroundVariant.Dots"
-        :gap="28"
-        :size="1.5"
-        color="rgba(255, 255, 255, 0.06)"
-      />
+      <Background :variant="BackgroundVariant.Dots" :gap="18" :size="1.1" color="var(--grid-dot)" />
       <Controls />
-      <MiniMap />
+      <MiniMap :width="150" :height="92" />
     </VueFlow>
     <!-- 右键拖拽连线的临时连线层：不拦截任何指针事件 -->
     <svg v-if="linkLine" class="rmb-link-layer" aria-hidden="true">
@@ -467,6 +475,58 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.canvas-wrap {
+  --bg: color-mix(in srgb, var(--background) 65%, var(--muted));
+  --surface: var(--card);
+  --surface2: var(--secondary);
+  --surface3: var(--muted);
+  --border: var(--input);
+  --border2: var(--input);
+  --text: var(--foreground);
+  --text2: var(--muted-foreground);
+  --text3: var(--muted-foreground);
+  --signal: #7954ea;
+  --signal-2: #9682f2;
+  --grid-dot: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --shadow: rgba(38, 31, 81, 0.08);
+  --hover-border: var(--signal-2);
+}
+.canvas-wrap :deep(.vue-flow__minimap-mask) {
+  fill: color-mix(in srgb, var(--signal) 12%, transparent);
+}
+.canvas-wrap :deep(.vue-flow__minimap-node) {
+  fill: color-mix(in srgb, var(--signal) 35%, var(--surface));
+}
+.canvas-wrap :deep(.vue-flow__handle) {
+  background: var(--surface);
+  border-color: #9885e7;
+}
+.canvas-wrap :deep(.vue-flow__handle:hover),
+.canvas-wrap :deep(.vue-flow__handle.valid) {
+  background: var(--signal);
+}
+.canvas-wrap :deep(.vue-flow__node.selected .flow-node) {
+  box-shadow:
+    0 0 0 4px #7854ef22,
+    0 4px 16px var(--shadow);
+}
+.canvas-wrap :deep(.node-icon) {
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.canvas-wrap :deep(.node-name) {
+  font-size: 13px;
+}
+.canvas-wrap :deep(.node-type) {
+  font-size: 12px;
+  font-family: inherit;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .breadcrumb {
   position: absolute;
   top: 12px;

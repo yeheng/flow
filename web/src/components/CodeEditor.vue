@@ -15,11 +15,16 @@ const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const host = ref<HTMLElement>();
 let editor: monaco.editor.IStandaloneCodeEditor | undefined;
 
+function theme() {
+  return document.documentElement.classList.contains("dark") ? "flow-dark" : "vs";
+}
+const themeObserver = new MutationObserver(() => editor?.updateOptions({ theme: theme() }));
 onMounted(() => {
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   editor = monaco.editor.create(host.value!, {
     value: props.modelValue,
     language: props.language,
-    theme: "flow-dark",
+    theme: theme(),
     automaticLayout: true,
     minimap: { enabled: false },
     fontSize: 12,
@@ -45,6 +50,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  themeObserver.disconnect();
   editor?.dispose();
 });
 </script>

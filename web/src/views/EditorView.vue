@@ -32,6 +32,9 @@ import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
 import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Braces, Sparkles, Play, Undo2, Redo2, Blocks } from "@lucide/vue";
+import WorkflowAssistant from "../components/WorkflowAssistant.vue";
+import { applyDefinition, canvasSource } from "../state/apply-definition";
 import RawWorkflowEditor from "../components/RawWorkflowEditor.vue";
 import CanvasPermissionsModal from "../components/CanvasPermissionsModal.vue";
 import type { ValidationError } from "../state/validation";
@@ -43,11 +46,43 @@ import ResizeHandle from "../components/ResizeHandle.vue";
 import RunPanel from "../components/RunPanel.vue";
 import { usePanelResize } from "../state/panel-resize";
 
+const chatOpen = ref(false);
 const rawMode = ref(false);
 const rawPending = ref(false);
 const rawEditor = ref<InstanceType<typeof RawWorkflowEditor> | null>(null);
 const applyingDraft = ref(false);
-
+let disposed = false;
+onUnmounted(() => {
+  disposed = true;
+});
+watch(
+  () => editor.workflowId,
+  () => {
+    rawPending.value = false;
+    chatOpen.value = false;
+  },
+);
+function assistantSource() {
+  return rawEditor.value?.source() ?? canvasSource();
+}
+async function acceptSuggestion(base: string, next: string) {
+  if (applyingDraft.value || saving.value || publishing.value)
+    throw new Error("请等待当前操作完成");
+  if (base !== assistantSource()) throw new Error("工作流已更改，请让助手基于最新内容重新生成。");
+  if (rawMode.value) {
+    if (!rawEditor.value) throw new Error("编辑器尚未就绪");
+    rawEditor.value.replaceDraft(next);
+    toast.success("已更新 JSON 草稿，请校验并应用");
+    return;
+  }
+  applyingDraft.value = true;
+  try {
+    await applyDefinition(next, () => !disposed && !rawMode.value && base === canvasSource());
+    toast.success("已更新画布，可撤销。保存后才会写入工作流。");
+  } finally {
+    applyingDraft.value = false;
+  }
+}
 async function applyRawDraft(): Promise<boolean> {
   if (applyingDraft.value) return false;
   if (!rawPending.value) return true;
@@ -115,7 +150,7 @@ onMounted(() => window.addEventListener("resize", onViewportResize));
 onUnmounted(() => window.removeEventListener("resize", onViewportResize));
 
 const effectiveConsoleMode = computed<ConsoleMode>(() =>
-  viewportW.value < 1080 ? "footer" : consoleMode.value,
+  chatOpen.value || viewportW.value < 1080 ? "footer" : consoleMode.value,
 );
 
 // footer 拖上边缘改高度，sidebar 拖左边缘改宽度，两套尺寸各自持久化
@@ -149,7 +184,9 @@ const paletteEl = ref<HTMLElement | null>(null);
 /** 面板宽度上限：宽屏沿用原上限（父容器 50%），窄屏收紧到 32vw 防挤占画布 */
 const paletteMax = computed(() => {
   const parent = paletteEl.value?.parentElement?.clientWidth ?? 1200;
-  return viewportW.value < 1080 ? Math.min(parent * 0.5, viewportW.value * 0.32) : parent * 0.5;
+  return chatOpen.value || viewportW.value < 1080
+    ? Math.min(parent * 0.5, viewportW.value * 0.32)
+    : parent * 0.5;
 });
 const paletteResize = usePanelResize({
   target: paletteEl,
@@ -183,35 +220,35 @@ async function openRequestedPermissions(): Promise<void> {
   const id = route.params.id as string;
   if (!id || route.query.edit !== "permissions") return;
   if (editor.workflowId !== id) await load(id);
-  if (editor.workflowId !== id || route.params.id !== id || route.query.edit !== "permissions") return;
+  if (editor.workflowId !== id || route.params.id !== id || route.query.edit !== "permissions")
+    return;
   await openPermissions();
   if (route.params.id !== id || route.query.edit !== "permissions") return;
   const { edit: _edit, ...query } = route.query;
   await router.replace({ query });
 }
 
-onMounted(() => route.query.edit === "permissions"
-  ? openRequestedPermissions()
-  : load(route.params.id as string));
+onMounted(() =>
+  route.query.edit === "permissions" ? openRequestedPermissions() : load(route.params.id as string),
+);
 onUnmounted(cancelRunStart);
 
 // 同组件参数切换（如浏览器前进/后退）：先过脏检查，再加载新工作流
-watch(
-  [() => route.params.id, () => route.query.edit],
-  ([id, edit], [previousId]) => {
-    if (edit === "permissions") void openRequestedPermissions();
-    else if (id && id !== previousId && id !== editor.workflowId) void load(id as string);
-  },
-);
+watch([() => route.params.id, () => route.query.edit], ([id, edit], [previousId]) => {
+  if (edit === "permissions") void openRequestedPermissions();
+  else if (id && id !== previousId && id !== editor.workflowId) void load(id as string);
+});
 
 onBeforeRouteUpdate(async (to) => {
   if (to.params.id === route.params.id) return true;
   return confirmEditorDiscard();
 });
 
-onBeforeRouteLeave((to) => to.path === `/workflows/${editor.workflowId}/permissions`
-  ? applyRawDraft()
-  : confirmEditorDiscard());
+onBeforeRouteLeave((to) =>
+  to.path === `/workflows/${editor.workflowId}/permissions`
+    ? applyRawDraft()
+    : confirmEditorDiscard(),
+);
 
 // 刷新/关页没有路由守卫可拦：仅 dirty 时触发浏览器原生确认（与编辑器同一份 dirty 判定）
 function onBeforeUnload(e: BeforeUnloadEvent): void {
@@ -342,9 +379,9 @@ const legacyPermissions = computed(
         :title="paletteCollapsed ? '展开节点面板 (⌘B)' : '收起节点面板 (⌘B)'"
         @click="togglePalette()"
       >
-        {{ paletteCollapsed ? "»" : "«" }}
+        <Blocks :size="16" />
       </button>
-      <RouterLink class="link" to="/workflows">← 工作流列表</RouterLink>
+      <RouterLink class="link" to="/workflows">工作流</RouterLink>
       <span class="editor-title" :title="editor.workflowName || editor.workflowId || undefined">
         <span class="editor-title-name">{{ editor.workflowName || editor.workflowId }}</span>
         <span v-if="editor.version" class="muted">v{{ editor.version }}</span>
@@ -354,73 +391,97 @@ const legacyPermissions = computed(
         <span v-if="dirty" class="wf-dirty">（未保存）</span>
       </span>
       <WorkflowSubnav v-if="editor.workflowId" :workflow-id="editor.workflowId" />
-      <div class="editor-actions">
-        <div class="editor-group editor-mode" role="group" aria-label="工作流编辑方式">
-          <AppButton :aria-pressed="!rawMode" :disabled="applyingDraft" @click="setRawMode(false)">画布</AppButton>
-          <AppButton :aria-pressed="rawMode" :disabled="applyingDraft" @click="setRawMode(true)">Raw JSON</AppButton>
-        </div>
-        <div class="editor-group" role="group" aria-label="编辑">
-          <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()">↶ 撤销</AppButton>
-          <AppButton title="重做 (⌘⇧Z)" :disabled="rawPending || !history.canRedo" @click="redo()"
-            >↷ 重做</AppButton
+      <NavUser class="ms-auto" />
+    </div>
+    <div class="editor-actions">
+      <div class="editor-group editor-mode" role="group" aria-label="工作流编辑方式">
+        <AppButton :aria-pressed="!rawMode" :disabled="applyingDraft" @click="setRawMode(false)"
+          >画布</AppButton
+        >
+        <AppButton :aria-pressed="rawMode" :disabled="applyingDraft" @click="setRawMode(true)"
+          ><Braces />Raw JSON</AppButton
+        >
+        <AppButton
+          :aria-pressed="chatOpen"
+          :disabled="!editor.workflowId"
+          @click="chatOpen = !chatOpen"
+          ><Sparkles />AI 助手</AppButton
+        >
+      </div>
+      <div class="editor-group" role="group" aria-label="编辑">
+        <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()"
+          ><Undo2 />撤销</AppButton
+        >
+        <AppButton title="重做 (⌘⇧Z)" :disabled="rawPending || !history.canRedo" @click="redo()"
+          ><Redo2 />重做</AppButton
+        >
+        <AppButton :disabled="rawMode || editor.nodes.length === 0" @click="autoLayout()"
+          >自动布局</AppButton
+        >
+      </div>
+      <div class="editor-group" role="group" aria-label="工作流">
+        <AppButton :disabled="!editor.workflowId || applyingDraft" @click="openPermissions()"
+          >编辑工作流权限</AppButton
+        >
+        <AppButton
+          v-if="!rawMode && editor.selectedNodeId"
+          @click="openPermissions(editor.selectedNodeId)"
+          >编辑节点权限</AppButton
+        >
+        <AppButton
+          title="把当前工作流打包成可复用的子流程节点（存入「业务节点」区）"
+          :disabled="rawPending || !editor.workflowId"
+          @click="saveAsNode()"
+        >
+          存为业务节点
+        </AppButton>
+        <span ref="validationAnchor" class="validation-anchor">
+          <button
+            v-if="validationErrors.length > 0"
+            class="validation-badge"
+            @click="validationUi.open = !validationUi.open"
           >
-          <AppButton :disabled="rawMode || editor.nodes.length === 0" @click="autoLayout()">自动布局</AppButton>
-        </div>
-        <div class="editor-group" role="group" aria-label="工作流">
-          <AppButton :disabled="!editor.workflowId || applyingDraft" @click="openPermissions()">编辑工作流权限</AppButton>
-          <AppButton v-if="!rawMode && editor.selectedNodeId" @click="openPermissions(editor.selectedNodeId)">编辑节点权限</AppButton>
-          <AppButton
-            title="把当前工作流打包成可复用的子流程节点（存入「业务节点」区）"
-            :disabled="rawPending || !editor.workflowId"
-            @click="saveAsNode()"
-          >
-            存为业务节点
-          </AppButton>
-          <span ref="validationAnchor" class="validation-anchor">
+            {{ validationErrors.length }} 处错误
+          </button>
+          <div v-if="validationUi.open && validationErrors.length > 0" class="validation-popover">
             <button
-              v-if="validationErrors.length > 0"
-              class="validation-badge"
-              @click="validationUi.open = !validationUi.open"
+              v-for="(err, i) in validationErrors"
+              :key="i"
+              type="button"
+              class="validation-item"
+              :class="{ clickable: !!err.nodeId || err.permission }"
+              @click="locateError(err)"
             >
-              {{ validationErrors.length }} 处错误
+              {{ err.message }}
             </button>
-            <div v-if="validationUi.open && validationErrors.length > 0" class="validation-popover">
-              <button
-                v-for="(err, i) in validationErrors"
-                :key="i"
-                type="button"
-                class="validation-item"
-                :class="{ clickable: !!err.nodeId || err.permission }"
-                @click="locateError(err)"
-              >
-                {{ err.message }}
-              </button>
-            </div>
-          </span>
-        </div>
-        <div class="editor-group" role="group" aria-label="运行">
-          <AppButton title="保存 (⌘S)" :disabled="applyingDraft || saving || publishing" @click="saveEditor()">
-            {{ saving ? "保存中…" : "保存" }}
-          </AppButton>
-          <AppButton :disabled="applyingDraft || saving || publishing" @click="saveEditor(publish)">
-            {{ publishing ? "发布中…" : "发布" }}
-          </AppButton>
-          <AppButton
-            variant="primary"
-            title="运行已发布版本；修改参数后请先发布"
-            :disabled="rawPending || monitor.starting"
-            @click="startRun()"
-          >
-            运行
-          </AppButton>
-          <AppButton
-            :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
-            @click="runDrawerOpen = !runDrawerOpen"
-          >
-            {{ runDrawerOpen ? "控制台 ▾" : "控制台 ▴" }}
-          </AppButton>
-        </div>
-        <NavUser class="ms-auto" />
+          </div>
+        </span>
+      </div>
+      <div class="editor-group" role="group" aria-label="运行">
+        <AppButton
+          title="保存 (⌘S)"
+          :disabled="applyingDraft || saving || publishing"
+          @click="saveEditor()"
+        >
+          {{ saving ? "保存中…" : "保存" }}
+        </AppButton>
+        <AppButton :disabled="applyingDraft || saving || publishing" @click="saveEditor(publish)">
+          {{ publishing ? "发布中…" : "发布" }}
+        </AppButton>
+        <AppButton
+          variant="primary"
+          title="运行已发布版本；修改参数后请先发布"
+          :disabled="rawPending || monitor.starting"
+          @click="startRun()"
+        >
+          <Play />运行
+        </AppButton>
+        <AppButton
+          :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
+          @click="runDrawerOpen = !runDrawerOpen"
+        >
+          {{ runDrawerOpen ? "控制台 ▾" : "控制台 ▴" }}
+        </AppButton>
       </div>
     </div>
     <!-- legacy：无权限块的旧工作流（含副作用节点）不能启动新 run，引导去权限页 -->
@@ -428,49 +489,65 @@ const legacyPermissions = computed(
       工作流未声明权限（legacy）：含副作用节点的旧工作流不能启动新 run。
       <AppButton :disabled="applyingDraft" @click="openPermissions()">创建工作流权限</AppButton>
     </div>
-    <main class="editor-main" :class="`console-${effectiveConsoleMode}`">
-      <RawWorkflowEditor v-if="rawMode" ref="rawEditor" :key="editor.workflowId ?? 'empty'" class="raw-body" @pending="rawPending = $event" />
-      <div v-else class="editor-body">
-        <aside
-          ref="paletteEl"
-          class="left"
-          :class="{ collapsed: paletteCollapsed, resizing: paletteResize.active.value }"
-          :style="paletteCollapsed ? undefined : { width: paletteWidth + 'px' }"
+    <div class="studio">
+      <main class="editor-main" :class="`console-${effectiveConsoleMode}`">
+        <RawWorkflowEditor
+          v-if="rawMode"
+          ref="rawEditor"
+          :key="editor.workflowId ?? 'empty'"
+          class="raw-body"
+          @pending="rawPending = $event"
+        />
+        <div v-else class="editor-body">
+          <aside
+            ref="paletteEl"
+            class="left"
+            :class="{ collapsed: paletteCollapsed, resizing: paletteResize.active.value }"
+            :style="paletteCollapsed ? undefined : { width: paletteWidth + 'px' }"
+          >
+            <NodePalette />
+            <ResizeHandle
+              v-if="!paletteCollapsed"
+              orientation="vertical"
+              class="edge-right"
+              @dragstart="paletteResize.onDragStart"
+            />
+          </aside>
+          <section class="center">
+            <FlowCanvas :assistant-open="chatOpen" />
+          </section>
+        </div>
+        <section
+          v-if="runDrawerOpen"
+          ref="drawerEl"
+          class="run-drawer"
+          :style="
+            effectiveConsoleMode === 'footer'
+              ? { height: consoleResize.size.value + 'px' }
+              : { width: consoleResize.size.value + 'px' }
+          "
         >
-          <NodePalette />
           <ResizeHandle
-            v-if="!paletteCollapsed"
-            orientation="vertical"
-            class="edge-right"
-            @dragstart="paletteResize.onDragStart"
+            :orientation="effectiveConsoleMode === 'footer' ? 'horizontal' : 'vertical'"
+            :class="effectiveConsoleMode === 'footer' ? 'edge-top' : 'edge-left'"
+            @dragstart="onConsoleDragStart"
           />
-        </aside>
-        <section class="center">
-          <FlowCanvas />
+          <RunPanel
+            :layout="effectiveConsoleMode"
+            @collapse="runDrawerOpen = false"
+            @toggle-layout="toggleConsoleMode"
+          />
         </section>
-      </div>
-      <section
-        v-if="runDrawerOpen"
-        ref="drawerEl"
-        class="run-drawer"
-        :style="
-          effectiveConsoleMode === 'footer'
-            ? { height: consoleResize.size.value + 'px' }
-            : { width: consoleResize.size.value + 'px' }
-        "
-      >
-        <ResizeHandle
-          :orientation="effectiveConsoleMode === 'footer' ? 'horizontal' : 'vertical'"
-          :class="effectiveConsoleMode === 'footer' ? 'edge-top' : 'edge-left'"
-          @dragstart="onConsoleDragStart"
-        />
-        <RunPanel
-          :layout="effectiveConsoleMode"
-          @collapse="runDrawerOpen = false"
-          @toggle-layout="toggleConsoleMode"
-        />
-      </section>
-    </main>
+      </main>
+      <WorkflowAssistant
+        v-show="chatOpen"
+        :key="editor.workflowId ?? 'empty'"
+        :source="assistantSource"
+        :accept="acceptSuggestion"
+        :raw-mode="rawMode"
+        @close="chatOpen = false"
+      />
+    </div>
     <ParamsModal />
     <CanvasPermissionsModal />
     <BusinessNodeDialog />
@@ -478,7 +555,20 @@ const legacyPermissions = computed(
 </template>
 
 <style scoped>
+.studio {
+  flex: 1;
+  display: flex;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
 .editor-page {
+  --primary: #6946ed;
+  --primary-foreground: white;
+  --signal: #6946ed;
+  --tint: color-mix(in srgb, var(--signal) 9%, var(--surface));
+  min-width: 0;
+  container-type: inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -486,6 +576,7 @@ const legacyPermissions = computed(
 }
 
 .editor-main {
+  min-width: 0;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -499,7 +590,11 @@ const legacyPermissions = computed(
   flex-direction: row;
 }
 
-.raw-body { flex: 1; min-width: 0; min-height: 0; }
+.raw-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 
 .editor-body {
   flex: 1;
@@ -582,7 +677,7 @@ aside.left.collapsed {
   flex-wrap: wrap;
   gap: 0.75rem;
   row-gap: 0.5rem;
-  min-height: 4rem;
+  min-height: 3.5rem;
   padding: 0.5rem 1rem;
   background: var(--background);
   border-bottom: 1px solid var(--border);
@@ -633,7 +728,9 @@ aside.left.collapsed {
 }
 
 .editor-actions {
-  margin-left: auto;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -641,14 +738,57 @@ aside.left.collapsed {
   align-items: center;
 }
 
+.editor-actions .editor-group:last-child {
+  margin-left: auto;
+}
+.editor-actions button {
+  font-size: 12px;
+  padding-inline: 9px;
+}
+.editor-topbar :deep(.conn) {
+  margin-left: auto;
+}
+.editor-topbar .palette-toggle {
+  display: grid;
+  place-items: center;
+  height: 30px;
+}
+.editor-title {
+  max-width: 42%;
+}
+.dark .editor-page {
+  --signal: #b49aff;
+}
+@container (max-width:1100px) {
+  .editor-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 5px;
+    padding-inline: 8px;
+  }
+  .editor-actions .editor-group {
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding-left: 0;
+    border: 0;
+    flex: none;
+  }
+  .validation-popover {
+    position: fixed;
+    top: 110px;
+    right: 14px;
+    max-width: 90vw;
+  }
+}
 .editor-mode {
   display: flex;
   gap: 2px;
 }
 
 .editor-mode button[aria-pressed="true"] {
-  color: var(--text);
-  border-color: var(--signal);
+  color: var(--signal);
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--signal) 25%, transparent);
 }
 
 /* 校验错误徽章与列表 popover */

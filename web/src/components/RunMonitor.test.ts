@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick } from "vue";
+import { nextTick, reactive } from "vue";
 
 vi.mock("../api/flow", () => ({
   subscribeRun: vi.fn(async () => async () => {}),
@@ -28,13 +28,13 @@ vi.mock("../rpc/client", () => ({
   },
 }));
 vi.mock("../state/editor", () => ({
-  editor: {
+  editor: reactive({
     workflowId: "w1",
     selectedNodeId: null,
     highlightNodeId: null,
     nodes: [],
     nodeTypes: [],
-  },
+  }),
 }));
 
 import { mount } from "@vue/test-utils";
@@ -96,7 +96,12 @@ describe("RunMonitor：跨 run 状态不残留", () => {
 
   it("切换 runId 后重置 input 节点表单字段值", async () => {
     monitor.nodes = [
-      node({ id: "in1", type: "input", wait: { kind: "signal" }, input: { fields: [{ key: "x" }] } }),
+      node({
+        id: "in1",
+        type: "input",
+        wait: { kind: "signal" },
+        input: { fields: [{ key: "x" }] },
+      }),
     ];
     const w = mountMonitor();
     await w.find(".signal-box input").setValue("a-value");
@@ -104,7 +109,12 @@ describe("RunMonitor：跨 run 状态不残留", () => {
 
     monitor.runId = "B";
     monitor.nodes = [
-      node({ id: "in1", type: "input", wait: { kind: "signal" }, input: { fields: [{ key: "x" }] } }),
+      node({
+        id: "in1",
+        type: "input",
+        wait: { kind: "signal" },
+        input: { fields: [{ key: "x" }] },
+      }),
     ];
     await nextTick();
     expect(inputValue(w)).toBe("");
@@ -115,7 +125,10 @@ describe("RunMonitor：跨 run 状态不残留", () => {
   it("切换 runId 后收起输出全文", async () => {
     monitor.output = { big: "x".repeat(400) };
     const w = mountMonitor();
-    await w.findAll(".run-output-btn").find((b) => b.text() === "展开全文")!.trigger("click");
+    await w
+      .findAll(".run-output-btn")
+      .find((b) => b.text() === "展开全文")!
+      .trigger("click");
     expect(w.find(".run-output-full").exists()).toBe(true);
 
     monitor.runId = "B";
@@ -188,7 +201,10 @@ describe("RunMonitor：uncertain 外部操作人工裁决", () => {
     const box = w.find(".signal-uncertain");
     await box.find('input[placeholder="裁决理由（必填）"]').setValue("人工确认");
     await box.find('input[placeholder*="人工认定的产出"]').setValue('{"charged": false}');
-    await box.findAll("button").find((b) => b.text() === "提交裁决")!.trigger("click");
+    await box
+      .findAll("button")
+      .find((b) => b.text() === "提交裁决")!
+      .trigger("click");
     expect(vi.mocked(api.adjudicateRun)).toHaveBeenCalledWith(
       "A",
       "op1",
@@ -209,7 +225,10 @@ describe("RunMonitor：uncertain 外部操作人工裁决", () => {
     expect(box.text()).toContain("可能重复扣款/发信");
 
     await box.find('input[placeholder="裁决理由（必填）"]').setValue("对端确认未入账");
-    await box.findAll("button").find((b) => b.text() === "提交裁决")!.trigger("click");
+    await box
+      .findAll("button")
+      .find((b) => b.text() === "提交裁决")!
+      .trigger("click");
     expect(vi.mocked(api.adjudicateRun)).toHaveBeenCalledWith(
       "A",
       "op1",
@@ -232,9 +251,7 @@ describe("RunMonitor：uncertain 外部操作人工裁决", () => {
     monitor.runId = "B";
     monitor.nodes = [uncertain()];
     await nextTick();
-    const reason = w
-      .find(".signal-uncertain")
-      .find('input[placeholder="裁决理由（必填）"]')
+    const reason = w.find(".signal-uncertain").find('input[placeholder="裁决理由（必填）"]')
       .element as HTMLInputElement;
     expect(reason.value).toBe("");
     w.unmount();
@@ -253,6 +270,33 @@ describe("RunMonitor：键盘可达（时间线行 / 活动卡片）", () => {
     monitor.breadcrumb = [];
     editor.selectedNodeId = null;
     devMode.value = true;
+  });
+
+  it("时间线按开始时间定位并显示选中节点的输入输出", async () => {
+    monitor.nodes = [
+      node({ id: "a", started_at: "2026-01-01T00:00:00Z", duration_ms: 1000 }),
+      node({
+        id: "b",
+        started_at: "2026-01-01T00:00:00.500Z",
+        duration_ms: 250,
+        input: { x: 123 },
+        output: { y: 456 },
+      }),
+    ];
+    const w = mountMonitor();
+    await w
+      .findAll(".run-tab")
+      .find((b) => b.text() === "时间线")!
+      .trigger("click");
+    const bar = w.findAll(".bar-track i")[1].element as HTMLElement;
+    expect(bar.style.marginLeft).toBe("50%");
+    expect(bar.style.width).toBe("25%");
+    await w.findAll("table.timeline tbody tr")[1].trigger("click");
+    expect(w.get(".inspected").text()).toContain("456");
+    await w.get(".inspected button").trigger("click");
+    expect(w.get(".inspected").text()).toContain("123");
+    devMode.value = false;
+    w.unmount();
   });
 
   it("时间线行 tabindex + Enter/Space 与点击一致（选中画布节点）", async () => {

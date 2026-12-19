@@ -18,3 +18,13 @@ it("extracts complete JSON from explanations without executing content", () => {
   expect(() => extractDefinition('```json\n{"nodes":[]}\n```')).toThrow();
   expect(responseText({ stdout: "hello" })).toBe("hello");
 });
+
+it("keeps Markdown fences inside a prompt intact", () => {
+  const workflow = {
+    nodes: [{ id: "ai", type: "harness", params: { prompt: "输出 ```json\n{}\n```" } }],
+    edges: [],
+  };
+  const json = JSON.stringify(workflow);
+  expect(JSON.parse(extractDefinition("说明\n```json\n" + json + "\n```"))).toEqual(workflow);
+  expect(() => parseRawDefinition('{"nodes":[],"edges":[null]}')).toThrow();
+});

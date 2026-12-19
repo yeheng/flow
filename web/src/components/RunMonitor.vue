@@ -37,6 +37,31 @@ const props = withDefaults(
 );
 
 const router = useRouter();
+const inspected = computed(() =>
+  monitor.workflowId === editor.workflowId
+    ? monitor.nodes.find((n) => n.id === editor.selectedNodeId)
+    : undefined,
+);
+const inspectField = ref<"input" | "output">("output");
+const bars = computed(() => {
+  const spans = monitor.nodes.flatMap((n) => {
+    const start = Date.parse(n.started_at ?? "");
+    if (!Number.isFinite(start) || n.duration_ms === null || n.duration_ms < 0) return [];
+    return [{ id: n.id, start, end: start + n.duration_ms }];
+  });
+  if (!spans.length) return new Map();
+  const origin = Math.min(...spans.map((s) => s.start));
+  const span = Math.max(1, Math.max(...spans.map((s) => s.end)) - origin);
+  return new Map(
+    spans.map((s) => [
+      s.id,
+      {
+        marginLeft: (100 * (s.start - origin)) / span + "%",
+        width: (100 * (s.end - s.start)) / span + "%",
+      },
+    ]),
+  );
+});
 
 /** 「活动」是默认叙事视图；时间线表格与原始日志是开发者界面（开关是共享偏好，state/dev） */
 const activeTab = ref<"activity" | "timeline" | "logs">("activity");
@@ -69,7 +94,10 @@ function inputFormReady(nodeId: string): boolean {
 function deliverInputForm(nodeId: string): void {
   try {
     const node = monitor.nodes.find((n) => n.id === nodeId);
-    const assembled = assembleInput(inputFormTexts[draftKey(nodeId)] ?? {}, parseInputFields(node?.input));
+    const assembled = assembleInput(
+      inputFormTexts[draftKey(nodeId)] ?? {},
+      parseInputFields(node?.input),
+    );
     if (assembled === undefined) return;
     void deliverSignal(nodeId, JSON.stringify(assembled));
   } catch (error) {
@@ -321,6 +349,20 @@ const legacyBlocked = computed(() => {
           前往权限页迁移 →
         </RouterLink>
       </div>
+      <section v-if="inspected && activeTab === 'timeline'" class="inspected">
+        <div class="run-output-head">
+          <strong>{{ inspected.name || inspected.id }}</strong>
+          <AppButton
+            v-for="field in ['input', 'output'] as const"
+            :key="field"
+            variant="ghost"
+            :aria-pressed="inspectField === field"
+            @click="inspectField = field"
+            >{{ field === "input" ? "输入" : "输出" }}</AppButton
+          >
+        </div>
+        <pre>{{ JSON.stringify(inspected[inspectField], null, 2) ?? "暂无数据" }}</pre>
+      </section>
       <div v-if="monitor.output !== undefined" class="run-output">
         <div class="run-output-head">
           输出
@@ -443,7 +485,11 @@ const legacyBlocked = computed(() => {
       </div>
 
       <!-- 审批等待：节点门/工具门挂起等人工批准（中性蓝紫，与 uncertain 裁决卡同区） -->
-      <div v-for="n in pendingApprovalNodes" :key="`approval-${n.id}`" class="signal-box signal-approval">
+      <div
+        v-for="n in pendingApprovalNodes"
+        :key="`approval-${n.id}`"
+        class="signal-box signal-approval"
+      >
         <div>「{{ n.name || n.id }}」等待审批</div>
         <ApprovalCard
           v-if="approvalsByNode.get(n.id)"
@@ -499,13 +545,14 @@ const legacyBlocked = computed(() => {
               <th>状态</th>
               <th>尝试</th>
               <th>耗时</th>
+              <th v-if="bars.size" class="waterfall">执行区间</th>
             </tr>
           </thead>
           <tbody>
             <tr
               v-for="n in monitor.nodes"
               :key="n.id"
-              :class="{ highlighted: editor.highlightNodeId === n.id }"
+              :class="{ highlighted: editor.highlightNodeId === n.id || inspected?.id === n.id }"
               tabindex="0"
               @mouseenter="onRowEnter(n.id)"
               @mouseleave="onRowLeave"
@@ -549,6 +596,9 @@ const legacyBlocked = computed(() => {
               </td>
               <td>{{ n.attempts }}</td>
               <td>{{ friendlyDuration(n.duration_ms) }}</td>
+              <td v-if="bars.size">
+                <div class="bar-track"><i v-if="bars.has(n.id)" :style="bars.get(n.id)" /></div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -559,6 +609,36 @@ const legacyBlocked = computed(() => {
 </template>
 
 <style scoped>
+.waterfall {
+  min-width: 95px;
+  width: 30%;
+}
+.bar-track {
+  overflow: hidden;
+  background: repeating-linear-gradient(90deg, var(--border) 0 1px, transparent 1px 25%);
+}
+.bar-track i {
+  display: block;
+  min-width: 3px;
+  height: 8px;
+  border-radius: 3px;
+  background: var(--signal);
+}
+.inspected {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.inspected button[aria-pressed="true"] {
+  color: var(--signal);
+  background: var(--surface2);
+}
+.inspected pre {
+  white-space: pre-wrap;
+  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
+}
+
 /* 布局：main = 状态/输出/信号，detail = 时间线/日志 tab。
    footer 模式左右分栏（左输出右明细），sidebar 模式上下堆叠（默认，RunDetailView 同形态） */
 .run-monitor {

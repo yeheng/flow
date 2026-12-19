@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import WorkflowAssistant from "./WorkflowAssistant.vue";
 import RawWorkflowEditor from "./RawWorkflowEditor.vue";
 import { editor, flowToDefinition } from "../state/editor";
 import { resetHistory, undo, redo } from "../state/history";
@@ -97,11 +98,15 @@ it("publishes a dedicated harness workflow and passes literal JSON through run i
   vi.mocked(api.getRun).mockResolvedValue({
     run: {
       status: "succeeded",
-      output: { stdout: '```json\n{"nodes":[],"edges":[]}\n```' },
+      output: { stdout: '```json\n{"nodes":[],"edges":[],"semantics":2}\n```' },
     } as never,
     live: false,
   });
-  const w = render();
+  const accept = vi.fn().mockResolvedValue(undefined);
+  const w = mount(WorkflowAssistant, {
+    props: { rawMode: true, source: () => JSON.stringify(flowToDefinition()), accept },
+    global: { stubs: { RouterLink: true } },
+  });
   await w.get("input").setValue("KEY");
   await w.get(".chat-pane textarea").setValue("如何修改 ${input.name}？");
   const send = w.findAll("button").find((b) => b.text() === "发送")!;
@@ -117,7 +122,16 @@ it("publishes a dedicated harness workflow and passes literal JSON through run i
     { prompt: expect.stringContaining("${input.name}") },
     1,
   );
-  expect(w.text()).toContain("将 JSON 放入编辑区");
+  expect(w.text()).toContain("/semantics");
+  expect(accept).not.toHaveBeenCalled();
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "将 JSON 放入编辑区")!
+    .trigger("click");
+  expect(accept).toHaveBeenCalledWith(
+    JSON.stringify(flowToDefinition()),
+    expect.stringContaining('"semantics": 2'),
+  );
   expect(editor.nodes).toEqual([]);
   w.unmount();
 });

@@ -305,6 +305,8 @@ Cancel），但**不会发生 §7.5 的 Resume 对账**——drain 后 agent 不
 journal-cluster 注册中心已随 git 提交 `cdf593a` 裁剪：存量 `[journal.cluster]` 配置
 显式报 unknown field 错误，`journal.cluster.*` RPC 方法返回 -32601。
 
+异机恢复演练与自动接管的准入条件见[ADR 0003（暂缓实施）](../adr/0003-distributed-control-plane.md)。
+
 
 ### 7.8 整次 Run 委托
 
