@@ -501,3 +501,120 @@ async fn list_exposes_execution_and_offline_policies_per_agent() {
     assert!(b.offline_policies.is_empty());
     backend.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn pickup_skips_rejected_prefix_and_stops_at_first_match() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, report, first) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let credential = "a".repeat(64);
+    manager
+        .reject(&backend, &credential, &first.assignment_id, &report)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        backend
+            .run_start(
+                &first.run.workflow_id,
+                None,
+                json!(null),
+                "manual",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let ids = backend.delegation_candidates(|_| true).await;
+    assert_eq!(ids.len(), 4);
+    assert_eq!(ids[0], first.run.run_id);
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let next = backend
+        .next_delegation_candidate(&ids[0], |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(next.run_id, ids[1]);
+    assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let second = manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.run.run_id, ids[1]);
+    manager
+        .reject(&backend, &credential, &second.assignment_id, &report)
+        .await
+        .unwrap();
+    let third = manager
+        .pickup(&backend, &credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.run.run_id, ids[2]);
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn quota_changes_block_new_work_but_keep_unacknowledged_offers() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, mut report, first) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let credential = "a".repeat(64);
+    for _ in 0..2 {
+        backend
+            .run_start(
+                &first.run.workflow_id,
+                None,
+                json!(null),
+                "manual",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let pickup = || manager.pickup(&backend, &credential);
+    assert_eq!(
+        pickup().await.unwrap().unwrap().assignment_id,
+        first.assignment_id
+    );
+    manager
+        .acknowledge(&credential, &first.assignment_id)
+        .await
+        .unwrap();
+    let labels = vec!["pool:build".to_string()];
+    manager
+        .configure("agent-a", labels.clone(), 3)
+        .await
+        .unwrap();
+    assert!(pickup().await.unwrap().is_none()); // Worker reports only one slot.
+    report.slots = 3;
+    manager.report(&credential, report.clone()).await.unwrap();
+    let second = pickup().await.unwrap().unwrap();
+    assert_ne!(second.run.run_id, first.run.run_id);
+    manager
+        .configure("agent-a", labels.clone(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        pickup().await.unwrap().unwrap().assignment_id,
+        second.assignment_id
+    );
+    manager
+        .acknowledge(&credential, &second.assignment_id)
+        .await
+        .unwrap();
+    assert!(pickup().await.unwrap().is_none());
+    assert_eq!(
+        manager.outstanding_runs(&credential).await.unwrap().len(),
+        2
+    );
+    manager.configure("agent-a", labels, 3).await.unwrap();
+    let third = pickup().await.unwrap().unwrap();
+    assert_ne!(third.run.run_id, second.run.run_id);
+    assert_ne!(third.run.run_id, first.run.run_id);
+    backend.close().await.unwrap();
+}
