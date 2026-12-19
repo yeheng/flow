@@ -261,6 +261,7 @@ export interface WebhookInvokeConfig {
 
 /** run.stats 返回（GROUP BY 精确计数） */
 export interface RunStats {
+  hourly?: [string, number][];
   total: number;
   /** status → count，只含实际出现的状态 */
   by_status: Record<string, number>;

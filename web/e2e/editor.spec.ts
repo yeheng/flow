@@ -343,3 +343,25 @@ test("编辑器：助手在画布与 Raw JSON 间保留未发送的提问",async
   await toggle.click();
   await expect(panel.locator("textarea")).toHaveValue("检查可能失败的步骤");
 });
+
+test("编辑器可用键盘调整节点面板并显示运行目标版本",async({page})=>{
+  const wf = await seedWorkflow(uniq("版本提示"),"return 1;");
+  await page.goto(`/workflows/${wf.id}`);
+  await expect(page.locator('.editor-actions button[aria-label="运行"]')).toContainText("v1");
+  const handle=page.getByRole("separator",{name:/节点面板/});
+  await handle.press("ArrowRight");
+  expect(await page.evaluate(()=>localStorage.getItem("flow.palette-w"))).toBe("264");
+  await handle.press("Enter");
+  expect(await page.evaluate(()=>localStorage.getItem("flow.palette-w"))).toBe("240");
+});
+
+test("窄屏编辑器保留发布与运行，次要工具可展开", async ({page}) => {
+  const wf = await seedWorkflow(uniq("窄屏工具"), "return 1;");
+  await page.setViewportSize({width:375,height:812});
+  await page.goto(`/workflows/${wf.id}`);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await expect(page.locator(".editor-actions button[aria-label='运行']")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "自动布局" })).toBeHidden();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await expect(page.getByRole("button", { name: "自动布局" })).toBeInViewport();
+});

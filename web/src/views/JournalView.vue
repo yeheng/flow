@@ -183,16 +183,16 @@ onBeforeUnmount(() => {
     <form class="panel connect-bar" @submit.prevent="act(connect)">
       <template v-if="!desktop">
         <div class="field">
-          <label>RPC 地址</label>
-          <input v-model="url" required />
+          <label for="audit-url">RPC 地址</label>
+          <input id="audit-url" v-model="url" required />
         </div>
         <div class="field">
-          <label>下载地址</label>
-          <input v-model="http" required />
+          <label for="audit-http">下载地址</label>
+          <input id="audit-http" v-model="http" required />
         </div>
         <div class="field">
-          <label>访问令牌</label>
-          <input v-model="token" type="password" autocomplete="off" required />
+          <label for="audit-token">访问令牌</label>
+          <input id="audit-token" v-model="token" type="password" autocomplete="off" required />
         </div>
       </template>
       <AppButton type="submit" variant="primary" :disabled="busy">
@@ -211,7 +211,7 @@ onBeforeUnmount(() => {
         <ResizeHandle
           orientation="vertical"
           class="edge-right"
-          @dragstart="sideResize.onDragStart"
+          label="审计列表" @adjust="sideResize.adjust" @dragstart="sideResize.onDragStart"
         />
         <section class="panel">
           <div class="panel-head">
@@ -274,8 +274,8 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <h3>快照</h3>
-        <div class="code-block journal-json"><JsonNode :value="run" /></div>
+        <details><summary>运行快照</summary>
+        <div class="code-block journal-json"><JsonNode :value="run" /></div></details>
 
         <template v-if="downloads.length">
           <h3>完整值下载</h3>

@@ -52,6 +52,12 @@ const loaded = ref(false);
 const error = ref("");
 const compareA = ref<number | null>(null);
 const compareB = ref<number | null>(null);
+const comparePanel = ref<HTMLElement>();
+function comparePublished(version: number) {
+  compareA.value = publishedVersion.value;
+  compareB.value = version;
+  comparePanel.value?.focus();
+}
 const publishing = ref(false);
 /** version → definition 缓存：diff 与发布共用，避免重复拉取 */
 const defCache = new Map<string, Definition>();
@@ -85,7 +91,7 @@ async function load(): Promise<void> {
     return;
   }
   loaded.value = true;
-  // 默认对比最新两版：A 基线（旧）= 次新，B 对比（新）= 最新
+  // 默认对比最新两版：A 基线版本= 次新，B 对比版本= 最新
   compareB.value = versions.value[0]?.version ?? null;
   compareA.value = versions.value[1]?.version ?? compareB.value;
 }
@@ -278,6 +284,7 @@ async function copyChecksum(checksum: string): Promise<void> {
           </td>
           <td :title="v.created_at">{{ fmtTime(v.created_at) }}</td>
           <td class="actions">
+            <AppButton v-if="publishedVersion && publishedVersion !== v.version" variant="link" @click="comparePublished(v.version)">与发布版比较</AppButton>
             <AppButton variant="link" @click="loadToEditor(v.version)">加载到编辑器</AppButton>
             <AppButton variant="link" :disabled="publishing" @click="publishFromVersion(v.version)">
               以此版本发布
@@ -286,11 +293,11 @@ async function copyChecksum(checksum: string): Promise<void> {
         </tr>
     </DataTable>
 
-    <div v-if="versions.length > 0" class="diff-section">
+    <div v-if="versions.length > 1" ref="comparePanel" tabindex="-1" class="diff-section">
       <h3>版本对比</h3>
       <div class="diff-selectors">
         <label>
-          基线（旧）
+          基线版本
           <select v-model.number="compareA">
             <option v-for="v in versions" :key="v.version" :value="v.version">
               v{{ v.version }}
@@ -299,7 +306,7 @@ async function copyChecksum(checksum: string): Promise<void> {
         </label>
         <span class="muted">→</span>
         <label>
-          对比（新）
+          对比版本
           <select v-model.number="compareB">
             <option v-for="v in versions" :key="v.version" :value="v.version">
               v{{ v.version }}

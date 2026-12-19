@@ -9,9 +9,9 @@ export interface CommandItem {
 
 const PAGES: CommandItem[] = [
   { id: "dashboard", title: "仪表盘", to: "/", group: "页面" },
+  { id: "runs", title: "运行记录", to: "/runs", group: "页面" },
   { id: "workflows", title: "工作流", to: "/workflows", group: "页面" },
   { id: "agents", title: "Agent 节点", to: "/agents", group: "页面" },
-  { id: "runs", title: "运行记录", to: "/runs", group: "页面" },
   { id: "journal", title: "事件审计", to: "/journal", group: "页面" },
   { id: "settings", title: "设置", to: "/settings", group: "页面" },
 ];

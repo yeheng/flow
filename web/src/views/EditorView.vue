@@ -113,10 +113,11 @@ const route = useRoute();
 const router = useRouter();
 
 const PALETTE_KEY = "flow.palette-collapsed";
-const paletteCollapsed = ref(localStorage.getItem(PALETTE_KEY) === "1");
+const toolsExpanded = ref(false);
+const paletteCollapsed = ref(window.innerWidth <= 760 || localStorage.getItem(PALETTE_KEY) === "1");
 function togglePalette(): void {
   paletteCollapsed.value = !paletteCollapsed.value;
-  localStorage.setItem(PALETTE_KEY, paletteCollapsed.value ? "1" : "0");
+  if (window.innerWidth > 760) localStorage.setItem(PALETTE_KEY, paletteCollapsed.value ? "1" : "0");
 }
 
 // 抽屉开合不持久化（与节点面板不同）：手动收起后保持收起，直到下一次 run 启动自动展开
@@ -184,6 +185,7 @@ const paletteEl = ref<HTMLElement | null>(null);
 /** 面板宽度上限：宽屏沿用原上限（父容器 50%），窄屏收紧到 32vw 防挤占画布 */
 const paletteMax = computed(() => {
   const parent = paletteEl.value?.parentElement?.clientWidth ?? 1200;
+  if (viewportW.value <= 760) return Math.min(280, parent * 0.78);
   return chatOpen.value || viewportW.value < 1080
     ? Math.min(parent * 0.5, viewportW.value * 0.32)
     : parent * 0.5;
@@ -381,7 +383,7 @@ const legacyPermissions = computed(
       >
         <Blocks :size="16" />
       </button>
-      <RouterLink class="link" to="/workflows">工作流</RouterLink>
+      <RouterLink class="link" to="/workflows">← 工作流列表</RouterLink>
       <span class="editor-title" :title="editor.workflowName || editor.workflowId || undefined">
         <span class="editor-title-name">{{ editor.workflowName || editor.workflowId }}</span>
         <span v-if="editor.version" class="muted">v{{ editor.version }}</span>
@@ -394,6 +396,7 @@ const legacyPermissions = computed(
       <NavUser class="ms-auto" />
     </div>
     <div class="editor-actions">
+      <div class="editor-tools" :class="{expanded: toolsExpanded}">
       <div class="editor-group editor-mode" role="group" aria-label="工作流编辑方式">
         <AppButton :aria-pressed="!rawMode" :disabled="applyingDraft" @click="setRawMode(false)"
           >画布</AppButton
@@ -408,6 +411,9 @@ const legacyPermissions = computed(
           ><Sparkles />AI 助手</AppButton
         >
       </div>
+      <AppButton class="tool-toggle" :aria-expanded="toolsExpanded" @click="toolsExpanded=!toolsExpanded">
+        {{toolsExpanded ? "收起" : "更多"}}{{!toolsExpanded && validationErrors.length ? " · "+validationErrors.length+" 错误" : ""}}
+      </AppButton>
       <div class="editor-group" role="group" aria-label="编辑">
         <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()"
           ><Undo2 />撤销</AppButton
@@ -457,7 +463,11 @@ const legacyPermissions = computed(
           </div>
         </span>
       </div>
+      </div>
       <div class="editor-group" role="group" aria-label="运行">
+        <span v-if="!editor.publishedVersion || dirty || rawPending || editor.version !== editor.publishedVersion" class="text-[var(--warn)] text-xs">
+          {{ editor.publishedVersion ? "修改待发布" : "请先发布" }}
+        </span>
         <AppButton
           title="保存 (⌘S)"
           :disabled="applyingDraft || saving || publishing"
@@ -470,11 +480,13 @@ const legacyPermissions = computed(
         </AppButton>
         <AppButton
           variant="primary"
+          aria-label="运行"
+          :aria-description="editor.publishedVersion ? `已发布 v${editor.publishedVersion}，有修改时请先发布` : '尚未发布'"
           title="运行已发布版本；修改参数后请先发布"
           :disabled="rawPending || monitor.starting"
           @click="startRun()"
         >
-          <Play />运行
+          <Play />运行<span v-if="editor.publishedVersion">v{{ editor.publishedVersion }}</span>
         </AppButton>
         <AppButton
           :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
@@ -510,7 +522,7 @@ const legacyPermissions = computed(
               v-if="!paletteCollapsed"
               orientation="vertical"
               class="edge-right"
-              @dragstart="paletteResize.onDragStart"
+              label="节点面板" @adjust="paletteResize.adjust" @dragstart="paletteResize.onDragStart"
             />
           </aside>
           <section class="center">
@@ -530,7 +542,7 @@ const legacyPermissions = computed(
           <ResizeHandle
             :orientation="effectiveConsoleMode === 'footer' ? 'horizontal' : 'vertical'"
             :class="effectiveConsoleMode === 'footer' ? 'edge-top' : 'edge-left'"
-            @dragstart="onConsoleDragStart"
+            label="运行控制台" reverse @adjust="consoleResize.adjust" @dragstart="onConsoleDragStart"
           />
           <RunPanel
             :layout="effectiveConsoleMode"
@@ -563,9 +575,7 @@ const legacyPermissions = computed(
   min-width: 0;
 }
 .editor-page {
-  --primary: #6946ed;
-  --primary-foreground: white;
-  --signal: #6946ed;
+  --signal: var(--primary);
   --tint: color-mix(in srgb, var(--signal) 9%, var(--surface));
   min-width: 0;
   container-type: inline-size;
@@ -759,8 +769,13 @@ aside.left.collapsed {
 .dark .editor-page {
   --signal: #b49aff;
 }
+.editor-tools { display: contents; }
+.tool-toggle { display:none; }
 @container (max-width:1100px) {
-  .editor-actions {
+  .editor-tools {
+    display:flex;
+    min-width:0;
+    flex:1;
     flex-wrap: nowrap;
     overflow-x: auto;
     gap: 5px;
@@ -773,12 +788,26 @@ aside.left.collapsed {
     border: 0;
     flex: none;
   }
+  .editor-actions .editor-group:last-child {flex-wrap:wrap}
   .validation-popover {
     position: fixed;
     top: 110px;
     right: 14px;
     max-width: 90vw;
   }
+}
+@container (max-width: 760px) {
+  .editor-tools { flex-basis:100%; padding:0; flex-wrap:wrap; }
+  .tool-toggle {display:inline-flex}
+  .editor-tools:not(.expanded) .editor-group:not(.editor-mode) {display:none}
+  .editor-tools .editor-group { flex-wrap:wrap; max-width:100%; }
+  .editor-body { position:relative; }
+  aside.left {position:absolute; inset:0 auto 0 0; z-index:6; }
+  .editor-actions button {min-height:36px}
+  .editor-actions { padding:6px; }
+  .editor-actions .editor-group:last-child {flex: 1 1 100%; margin:0; }
+  .editor-title {max-width:100%}
+  .editor-topbar {padding:6px;gap:6px}
 }
 .editor-mode {
   display: flex;

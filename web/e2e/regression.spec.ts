@@ -86,5 +86,5 @@ test("回归：候选版本输出变化，对比给出差异", async ({ page }) 
     .filter({ has: page.locator(`a[href="/runs/${candidate}"]`) });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("手动");
-  await expect(row.getByRole("link", { name: "回归" })).toBeVisible();
+  await expect(row.getByRole("link", { name: "回归", exact: true })).toBeVisible();
 });

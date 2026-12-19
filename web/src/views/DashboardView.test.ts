@@ -175,3 +175,13 @@ describe("copy-cell", () => {
     expect(writeText).toHaveBeenCalledWith("run-00000001");
   });
 });
+
+it("keeps hourly counts visible when approvals cannot sync", async () => {
+  vi.mocked(api.runStats).mockResolvedValueOnce({...stats,hourly:[["2026-10-18T00:00:00Z",3]]});
+  vi.mocked(api.approvalsList).mockRejectedValueOnce(new Error("inbox offline"));
+  const w = create();
+  await flushPromises();
+  expect(w.get(".bars").text()).toContain("3 次");
+  expect(w.get('[role="alert"]').text()).toContain("inbox offline");
+  expect(w.get("button.attention").text()).toContain("—");
+});

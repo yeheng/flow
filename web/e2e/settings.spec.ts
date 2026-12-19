@@ -51,7 +51,7 @@ test("设置：分标签管理运行环境、变量和密钥", async ({ page }) 
   await dialog.getByRole("button", { name: "保存环境" }).click();
   await expect(envRow).toContainText("设置测试环境二");
 
-  await tab("环境变量").click();
+  await envRow.getByRole("button", { name: /环境变量/ }).click();
   await page.getByRole("button", { name: "新增变量" }).click();
   await dialog.getByLabel("变量名称").fill("retry_count");
   await dialog.getByLabel("变量值").fill("3");
@@ -63,16 +63,21 @@ test("设置：分标签管理运行环境、变量和密钥", async ({ page }) 
   await dialog.getByRole("button", { name: "保存变量" }).click();
   await expect(variable).toContainText("5");
 
-  await tab("密钥").click();
+  await tab("密码与密钥").click();
   await expect(page.getByLabel("运行环境")).toHaveValue("settings-test-env");
   const secret = page.getByRole("row").filter({ hasText: "SETTINGS_TEST_KEY" });
   await page.getByRole("button", { name: "新增密钥" }).click();
   await dialog.getByLabel("密钥名称").fill("SETTINGS_TEST_KEY");
-  await dialog.getByLabel("新密钥值").fill("sample-value");
+  const password = dialog.getByLabel("新密钥值");
+  await expect(password).toHaveAttribute("type", "password");
+  await password.fill("sample-value");
+  await dialog.getByRole("button", {name: "显示输入"}).click();
+  await expect(password).toHaveAttribute("type", "text");
   await dialog.getByRole("button", { name: "保存密钥" }).click();
   await expect(secret).toContainText("加密存储");
   await secret.getByRole("button", { name: "更新值" }).click();
-  await expect(dialog.getByLabel("新密钥值")).toHaveValue("");
+  await expect(password).toHaveValue("");
+  await expect(password).toHaveAttribute("type", "password");
   await dialog.getByLabel("新密钥值").fill("rotated-value");
   await dialog.getByRole("button", { name: "保存密钥" }).click();
   await expect(page.getByText("密钥已保存", { exact: true }).last()).toBeVisible();
@@ -108,4 +113,17 @@ test("设置：分标签管理运行环境、变量和密钥", async ({ page }) 
   await envRow.getByRole("button", { name: "删除", exact: true }).click();
   await dialog.getByRole("button", { name: "确定", exact: true }).click();
   await expect(envRow).toHaveCount(0);
+});
+
+test("窄屏深色设置可切换全部分区，已保存的 API 令牌不回填", async ({page}) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.setViewportSize({width:375,height:812});
+  await page.goto("/settings?tab=service");
+  await expect(page.getByLabel("API token")).toHaveValue("");
+  const picker = page.getByRole("combobox",{name:"设置分区"});
+  for(const tab of ["environments","variables","secrets","service","execution","harness","custom-nodes"]){
+    await picker.selectOption(tab);
+    await expect(page).toHaveURL(new RegExp("tab="+tab));
+    expect(await page.locator(".page").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  }
 });

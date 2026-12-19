@@ -76,7 +76,7 @@ it("keeps deployment secrets read-only and rotates custom secrets without prefil
   await w.get("tbody tr button").trigger("click");
   await flushPromises();
   expect(formDialog).toHaveBeenCalledWith(
-    "更新密钥「KEY」",
+    "更新密钥「KEY」 · 开发",
     [expect.objectContaining({ key: "value", secret: true })],
     expect.not.objectContaining({ values: expect.anything() }),
   );
@@ -89,5 +89,17 @@ it("keeps deployment secrets read-only and rotates custom secrets without prefil
   });
   expect(w.text()).not.toContain("test-rotation-value");
   expect(w.get('[role="alert"]').text()).toContain("revision conflict");
+  w.unmount();
+});
+
+it("opens credentials from the selected environment card without switching to default", async () => {
+  const w = mount(EnvironmentSettings, { props: { mode: "environments" } });
+  await flushPromises();
+  await w.get(".shortcuts button:last-child").trigger("click");
+  expect(w.emitted("open")).toEqual([["secrets"]]);
+  await w.setProps({ mode: "secrets" });
+  expect(w.get("select").element.value).toBe("dev");
+  expect(w.text()).toContain("KEY");
+  expect(api.listSecrets).not.toHaveBeenCalled();
   w.unmount();
 });

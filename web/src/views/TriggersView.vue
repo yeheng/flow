@@ -61,6 +61,7 @@ const scope = staleGuard();
 
 // 新建调度表单
 const newCron = ref("");
+const scheduleError = ref("");
 const newInput = ref("");
 const creating = ref(false);
 const creatingWebhook = ref(false);
@@ -158,6 +159,7 @@ function fmtInput(input: unknown): string {
 
 async function onCreateSchedule(): Promise<void> {
   if (creating.value) return;
+  scheduleError.value = "";
   const workflowId = props.workflowId;
   const token = scope.mark();
   const cron = newCron.value.trim();
@@ -169,7 +171,8 @@ async function onCreateSchedule(): Promise<void> {
     try {
       input = JSON.parse(raw);
     } catch {
-      toast.error("输入不是合法 JSON");
+      scheduleError.value = "输入不是合法 JSON";
+      toast.error(scheduleError.value);
       return;
     }
   }
@@ -182,7 +185,7 @@ async function onCreateSchedule(): Promise<void> {
     toast.success("调度已创建");
     await refresh();
   } catch (e) {
-    if (!scope.stale(token)) toast.error(errText(e));
+    if (!scope.stale(token)) { scheduleError.value = errText(e); toast.error(scheduleError.value); }
   } finally {
     if (!scope.stale(token)) creating.value = false;
   }
@@ -510,12 +513,14 @@ onUnmounted(() => {
       <div class="section-header">
         <h3>定时调度</h3>
       </div>
-      <form class="create-form" @submit.prevent="onCreateSchedule">
+      <form class="create-form" @input="scheduleError=''" @submit.prevent="onCreateSchedule">
+        <label class="cron-label">cron 表达式 · 分 时 日 月 周
         <input
           v-model="newCron"
           class="code cron-input"
           placeholder="cron 表达式（分 时 日 月 周），如 */5 * * * *"
         />
+        </label>
         <WorkflowInputForm
           v-model="newInput"
           :input-keys="inputKeys"
@@ -527,6 +532,7 @@ onUnmounted(() => {
           新建调度
         </AppButton>
       </form>
+      <p v-if="scheduleError" role="alert" class="text-destructive">{{ scheduleError }}</p>
       <DataTable
         v-model:search="scheduleSearch"
         v-model:page="schedulePage"
@@ -581,7 +587,7 @@ onUnmounted(() => {
               <td colspan="6">
                 <div class="edit-form">
                   <input
-                    v-model="editCron"
+                    v-model="editCron" aria-label="编辑 cron 表达式"
                     class="code cron-input edit-cron"
                     placeholder="cron 表达式"
                   />
@@ -809,6 +815,7 @@ onUnmounted(() => {
   margin-bottom: 12px;
 }
 
+.cron-label { display:grid; gap:4px; color:var(--text2); font-size:13px; }
 .cron-input {
   width: 280px;
   flex-shrink: 0;
@@ -816,7 +823,7 @@ onUnmounted(() => {
 
 .create-form button {
   flex-shrink: 0;
-  height: 27px;
+  min-height: 38px;
 }
 
 .hook-url {
@@ -871,7 +878,7 @@ onUnmounted(() => {
 
 .edit-form button {
   flex-shrink: 0;
-  height: 27px;
+  min-height: 38px;
 }
 
 .edit-hint {
@@ -944,5 +951,9 @@ onUnmounted(() => {
   margin: 4px 0;
   padding-left: 18px;
   font-size: 11px;
+}
+@container (max-width: 840px) {
+  .create-form { flex-direction:column; align-items:stretch; }
+  .cron-input {width:100%}
 }
 </style>

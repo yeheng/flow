@@ -60,8 +60,21 @@ test("仪表盘：卡片数字与 run.stats 精确一致，按工作流分组表
   await expect(okRow).toContainText("100%");
   await expect(table.locator("tr", { hasText: failName })).toContainText("0%");
 
+  await expect(page.locator(".bars > div")).toHaveCount(24);
   // 最近运行表有内容
   await expect(
     page.locator("[data-slot='card']", { hasText: "最近运行" }).locator("tbody tr").first(),
   ).toBeVisible();
+  await page.getByRole("link", {name: /运行失败/}).click();
+  await expect(page.getByLabel("状态筛选")).toHaveValue("failed");
+  await page.getByLabel("搜索已加载的运行").fill(failName);
+  await page.getByRole("button", { name: failName, exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(failName);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("link", {name:"详情", exact:true}).click();
+  await page.locator(".run-back").click();
+  await expect(page.getByLabel("状态筛选")).toHaveValue("failed");
+  await expect(page.getByLabel("搜索已加载的运行")).toHaveValue(failName);
 });

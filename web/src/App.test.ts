@@ -65,9 +65,9 @@ describe("App 顶栏文案与连接状态", () => {
     const w = mountApp();
     expect(w.findAll("nav.nav a").map((a) => a.text().trim())).toEqual([
       "仪表盘",
+      "运行记录",
       "工作流",
       "Agent 节点",
-      "运行记录",
       "事件审计",
       "设置",
     ]);

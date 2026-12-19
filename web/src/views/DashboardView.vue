@@ -4,15 +4,17 @@ import * as api from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { activeCount, perWorkflowRates, successRate, type WorkflowRate } from "../state/dashboard";
 import { editor, refreshWorkflows } from "../state/editor";
-import { runBadgeClass, runStatusLabel } from "../state/labels";
+import { RUN_STATUS_OPTIONS } from "../state/run-list";
+import { sourceLabel, runBadgeClass, runStatusLabel } from "../state/labels";
 import { approvalSummary } from "../state/approvals";
-import { fmtTime } from "../state/time";
+import { fmtTime, runDuration } from "../state/time";
 import { usePolling } from "../state/polling";
 import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { ApprovalItem, RunRecord, RunStats } from "../types";
-import { Activity, CircleCheck, ListTree, Workflow } from "@lucide/vue";
+import { CircleX, Clock3, ChevronRight, Activity, CircleCheck, ListTree, Workflow } from "@lucide/vue";
 import AppButton from "../components/AppButton.vue";
+import RunPreview from "../components/RunPreview.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
 import ApprovalCard from "../components/ApprovalCard.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,6 +23,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
  *  最近运行表只是展示窗口，走 run.list(limit 10) */
 const stats = ref<RunStats>({ total: 0, by_status: {}, by_workflow: [] });
 const runs = ref<RunRecord[]>([]);
+const updated = ref("");
+const refreshing = ref(false);
+const status = ref("");
+const recent = computed(() => runs.value.filter(r => !status.value || r.status === status.value));
+const hours = computed(() => stats.value.hourly ?? []);
+const peak = computed(() => Math.max(0,...hours.value.map(([,count]) => count)));
+const hourLabel = (time: string) => new Date(time).toLocaleTimeString("zh-CN", {hour:"2-digit",minute:"2-digit"});
+const inbox = ref<HTMLElement>();
+const approvalError = ref("");
+const approvalUpdated = ref("");
 /** 首次拉取完成前不展示空态，避免「暂无…」闪烁 */
 const loaded = ref(false);
 /** 刷新失败：展示错误条并保留上一次成功的 stats/最近运行，成功后清空 */
@@ -67,18 +79,22 @@ function workflowName(r: WorkflowRate): string {
 }
 
 async function refresh(): Promise<void> {
+  if (refreshing.value) return;
+  refreshing.value = true;
   void refreshApprovals();
   try {
     if (editor.workflows.length === 0) await refreshWorkflows();
     [stats.value, runs.value] = await Promise.all([api.runStats(), api.listRuns({ limit: 10 })]);
     error.value = "";
     hasData.value = true;
+    updated.value = new Date().toLocaleTimeString();
     pollFailed.value = false;
   } catch (e) {
     error.value = errText(e);
     if (!pollFailed.value) toast.error(errText(e));
     pollFailed.value = true;
   } finally {
+    refreshing.value = false;
     loaded.value = true;
   }
 }
@@ -97,8 +113,10 @@ async function refreshApprovals(): Promise<void> {
   approvalsLoading.value = true;
   try {
     approvals.value = (await api.approvalsList()).items;
-  } catch {
-    // 收件箱拉取失败不打断仪表盘：60s 轮询/手动刷新会重试，也不伪造空态
+    approvalUpdated.value = new Date().toLocaleTimeString();
+    approvalError.value = "";
+  } catch (e) {
+    approvalError.value = errText(e);
   } finally {
     approvalsLoading.value = false;
   }
@@ -114,7 +132,6 @@ function approvalWorkflowName(a: ApprovalItem): string {
 // 一次性加载 + 手动刷新；断线期间错过的事件由重连回调补齐，无需常驻轮询
 const offReconnect = client.onReconnect(() => {
   void refresh();
-  void refreshApprovals();
 });
 
 // 审批是人工等待面：低频轮询（页面不可见暂停，恢复时立即补拉）
@@ -122,7 +139,6 @@ usePolling(refreshApprovals, 60_000);
 
 onMounted(() => {
   void refresh();
-  void refreshApprovals();
 });
 
 onUnmounted(() => {
@@ -133,7 +149,8 @@ onUnmounted(() => {
 <template>
   <BasicPage class="space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
     <template #actions>
-      <AppButton @click="refresh()">刷新</AppButton>
+      <span v-if="updated" class="muted">上次同步 {{ updated }}</span>
+      <AppButton :disabled="refreshing" @click="refresh()">{{refreshing ? "刷新中…" : "刷新"}}</AppButton>
     </template>
 
     <div v-if="error" role="alert" class="error-banner">
@@ -158,7 +175,7 @@ onUnmounted(() => {
       </CardContent>
     </Card>
 
-    <div class="cards grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div v-if="hasData" class="cards grid gap-3 grid-cols-2 lg:grid-cols-4">
       <Card class="gap-2 py-4 shadow-sm">
         <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
           <CardTitle class="text-sm font-medium">工作流</CardTitle>
@@ -203,15 +220,46 @@ onUnmounted(() => {
       </Card>
     </div>
 
-    <!-- 待审批收件箱：有等待项才占屏；卡片可直接裁决，也可跳 run 详情 -->
-    <section v-if="pendingApprovals.length > 0" class="section">
+    <div class="overview">
+      <Card class="gap-3 p-5">
+        <div class="flex flex-wrap justify-between gap-2">
+          <CardTitle>运行趋势</CardTitle>
+          <span class="muted">最近 24 个小时段 · 含当前小时</span>
+        </div>
+        <template v-if="peak">
+          <div class="bars" role="group" aria-label="每小时启动次数">
+            <div
+v-for="([time,count],index) in hours" :key="time" tabindex="0"
+              :aria-label="fmtTime(time)+' 起 '+count+' 次'" :style="{ '--height': count/peak*100+'%' }">
+              <span>{{ hourLabel(time) }} · {{count}} 次</span>
+              <small v-if="index%6===0 || index===hours.length-1">{{ hourLabel(time) }}</small>
+            </div>
+          </div>
+        </template>
+        <p v-else class="muted">{{ !loaded ? "加载中…" : hours.length ? "最近 24 个小时段没有运行" : "暂无小时统计" }}</p>
+      </Card>
+      <Card class="gap-2 p-5">
+        <CardTitle>待处理</CardTitle>
+        <RouterLink to="/runs?status=failed" class="attention">
+          <CircleX class="text-destructive"/>运行失败 · 累计<b>{{hasData ? (stats.by_status.failed ?? 0) : "—"}}</b><ChevronRight/>
+        </RouterLink>
+        <AppButton class="attention" variant="ghost" :disabled="!pendingApprovals.length || !!approvalError" @click="inbox?.focus()">
+          <Clock3 class="text-[var(--warn)]"/>等待审批<b>{{approvalUpdated && !approvalError ? pendingApprovals.length : "—"}}</b><ChevronRight/>
+        </AppButton>
+        <p v-if="approvalError" role="alert" class="text-destructive">审批同步失败 · {{approvalError}}
+          <AppButton variant="link" :disabled="approvalsLoading" @click="refreshApprovals">重试</AppButton>
+        </p>
+      </Card>
+    </div>
+    <section v-if="pendingApprovals.length > 0" ref="inbox" tabindex="-1" class="section">
       <div class="approval-head-row">
         <h3>待审批（{{ pendingApprovals.length }}）</h3>
         <AppButton :disabled="approvalsLoading" @click="refreshApprovals()">
           {{ approvalsLoading ? "刷新中…" : "刷新" }}
         </AppButton>
       </div>
-      <div class="approval-cards">
+      <div v-if="approvalError" class="muted">上次同步 {{ approvalUpdated }}，请刷新后操作。</div>
+      <div v-else class="approval-cards">
         <div
           v-for="a in pendingApprovals"
           :key="`${a.run_id}:${a.operation_id}`"
@@ -236,30 +284,30 @@ onUnmounted(() => {
 
     <Card class="gap-4 py-4 shadow-sm">
       <CardHeader class="px-6">
-        <CardTitle>最近运行</CardTitle>
-        <CardDescription>最近 10 次运行，不是全量统计。</CardDescription>
+        <div class="flex justify-between"><CardTitle>最近运行</CardTitle>
+          <RouterLink class="link" :to="status ? '/runs?status='+status : '/runs'">全部记录 →</RouterLink></div>
+        <CardDescription>仅筛选最近 10 次运行。</CardDescription>
+        <div class="flex flex-wrap gap-1">
+          <AppButton
+v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
+            :aria-pressed="status===opt.value" @click="status=opt.value">{{ opt.label }}</AppButton>
+        </div>
       </CardHeader>
       <CardContent class="px-0">
-        <div class="table-shell mx-6">
+        <div class="table-shell mx-6 recent">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Run</th>
                 <th>工作流</th>
                 <th>状态</th>
-                <th>开始时间</th>
+                <th>来源</th><th>开始时间</th><th>耗时</th><th>Run</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="r in runs" :key="r.id">
-                <td>
-                  <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
-                    {{ r.id.slice(0, 8) }}…
-                  </button>
-                </td>
+              <tr v-for="r in recent" :key="r.id">
                 <td class="wf-cell">
-                  {{ workflowNames.get(r.workflow_id) ?? r.workflow_id }}
+                  <RunPreview :run="r" :name="workflowNames.get(r.workflow_id) ?? r.workflow_id" />
                   <span class="muted">v{{ r.workflow_version }}</span>
                 </td>
                 <td>
@@ -267,7 +315,14 @@ onUnmounted(() => {
                     {{ runStatusLabel(r.status) }}
                   </span>
                 </td>
+                <td>{{ sourceLabel(r.source) }}</td>
                 <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
+                <td>{{ runDuration(r.started_at,r.ended_at) }}</td>
+                <td>
+                  <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
+                    {{ r.id.slice(0, 8) }}…
+                  </button>
+                </td>
                 <td class="actions">
                   <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>
                 </td>
@@ -276,7 +331,7 @@ onUnmounted(() => {
           </table>
         </div>
         <p v-if="!loaded" class="wf-empty px-6">加载中…</p>
-        <p v-else-if="!error && runs.length === 0" class="wf-empty px-6">暂无运行记录</p>
+        <p v-else-if="!error && !recent.length" class="wf-empty px-6">{{status ? "最近记录中没有匹配项" : "暂无运行记录"}}</p>
       </CardContent>
     </Card>
 
@@ -318,6 +373,31 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.overview {display:grid; grid-template-columns:1.8fr minmax(270px,1fr);gap:16px;}
+.overview > * {min-width:0}
+.attention { display:flex; align-items:center; gap:10px; height:auto; padding:12px 4px; color:var(--text); font-size:14px; }
+.attention b {margin-left:auto; font-size:18px}
+.attention svg {width:18px; height:18px}
+.attention:hover, button[aria-pressed=true] { background:var(--sidebar-accent); color:var(--signal); }
+.bars { display:flex; gap:1%; height:94px; margin:12px 0 20px; background:repeating-linear-gradient(to top,var(--border) 0 1px, transparent 1px 33.33%) }
+.bars > div {flex:1;display:flex; position:relative; align-items:end}
+.bars > div::before {content:"";width:100%;height:var(--height);border-radius:4px 4px 0 0;background:color-mix(in srgb,var(--primary) 76%,var(--card))}
+.bars > div:is(:focus,:hover)::before {background:var(--signal)}
+.bars span {display:none;position:absolute;bottom:100%;white-space:nowrap;background:var(--text);color:var(--card);padding:4px 8px;border-radius:6px;z-index:1}
+.bars > div:is(:focus,:hover) span {display:block}
+.bars small {position:absolute;top:105%;color:var(--text2);font-size:12px}
+.bars > div:nth-last-child(-n+10) span,.bars > div:last-child small {right:0}
+@container (max-width: 760px) {
+  .cards [data-slot=card] {padding-block:10px;gap:2px;box-shadow:none}
+  .cards :is([data-slot=card-header],[data-slot=card-content]) { padding-inline:12px; }
+  .cards [data-slot=card-content] > div { font-size:20px; line-height:1.35; }
+  .overview {grid-template-columns:minmax(0,1fr)}
+  .overview > [data-slot=card] {padding:14px;gap:4px}
+  .attention {padding-block:6px}
+  .bars > div:nth-child(19) small {display:none}
+  .recent {margin-inline:10px}
+}
+
 .first-run-cta {
   font-weight: 600;
 }
@@ -359,7 +439,7 @@ onUnmounted(() => {
   margin: 4px 0 6px;
   font-size: 11px;
   color: var(--text2);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -380,7 +460,7 @@ onUnmounted(() => {
 
 /* 名称缺失时回退渲染 36 字符 workflow_id，允许折行避免撑破表格 */
 .wf-cell {
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 </style>
 

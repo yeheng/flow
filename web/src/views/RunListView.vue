@@ -23,6 +23,7 @@ import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { RunRecord } from "../types";
 import AppButton from "../components/AppButton.vue";
+import RunPreview from "../components/RunPreview.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
 import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
 import DataTable from "../components/data-table/DataTable.vue";
@@ -39,6 +40,11 @@ const runs = ref<RunRecord[]>([]);
 const initialFilters = parseRunFilters(route.query);
 const statusFilter = ref(initialFilters.status);
 const sourceFilter = ref(initialFilters.source);
+const search = ref(typeof route.query.q === "string" ? route.query.q : "");
+const results = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  return q ? runs.value.filter(r => [r.id, r.workflow_id, workflowNames.value.get(r.workflow_id)].some(s => s?.toLowerCase().includes(q))) : runs.value;
+});
 const hasMore = ref(false);
 const loadingMore = ref(false);
 /** 首次拉取完成后置 true；过滤条件变化时保持 true，表区直接展示新结果而不闪空态 */
@@ -193,21 +199,26 @@ async function copyRunId(id: string): Promise<void> {
 }
 
 /** 筛选变化 → 同步路由 query（空值不入 URL），再回到第一页 */
-function onFiltersChanged(): void {
+function syncQuery(): void {
   const query = serializeRunFilters({ status: statusFilter.value, source: sourceFilter.value });
+  if (search.value) query.q = search.value;
   const current = route.query;
-  if ((current.status ?? "") !== (query.status ?? "") || (current.source ?? "") !== (query.source ?? "")) {
+  if ((current.q ?? "") !== search.value || (current.status ?? "") !== (query.status ?? "") || (current.source ?? "") !== (query.source ?? "")) {
     void router.replace({ query });
   }
-  resetAndRefresh();
 }
 
-watch([statusFilter, sourceFilter], onFiltersChanged);
+watch(search, syncQuery);
+watch([statusFilter, sourceFilter], () => {
+  syncQuery();
+  resetAndRefresh();
+});
 
 // 后退/前进改路由 query：同步回筛选（值未变不触发，避免与 onFiltersChanged 打乒乓）
 watch(
-  () => [route.query.status, route.query.source],
-  ([status, source]) => {
+  () => [route.query.status, route.query.source, route.query.q],
+  ([status, source, q]) => {
+    search.value = typeof q === "string" ? q : "";
     const next = parseRunFilters({ status, source });
     if (next.status !== statusFilter.value || next.source !== sourceFilter.value) {
       statusFilter.value = next.status;
@@ -227,7 +238,7 @@ watch(() => props.workflowId, resetAndRefresh);
 </script>
 
 <template>
-  <BasicPage description="按状态和来源查看运行。取消只对未结束的运行生效。">
+  <BasicPage class="run-page" description="按状态和来源查看运行。取消只对未结束的运行生效。">
     <template #title>
       <h2>
         运行记录
@@ -238,11 +249,14 @@ watch(() => props.workflowId, resetAndRefresh);
       <WorkflowSubnav v-if="workflowId" :workflow-id="workflowId" />
     </template>
     <DataTable
+      v-model:search="search"
+      search-label="搜索已加载的运行"
+      search-placeholder="在已加载记录中搜索名称 / ID"
       :loading="!loaded && runs.length === 0"
-      :error="loadError && runs.length === 0 ? `加载运行记录失败：${loadError}` : ''"
-      empty-text="暂无运行记录"
-      :total="runs.length"
-      @retry="resetAndRefresh"
+      :error="loadError ? (runs.length ? '刷新失败，显示上次同步的记录 · ' : '加载运行记录失败：') + loadError : ''"
+      :empty-text="search ? '已加载记录中无匹配项' : '暂无运行记录'"
+      :total="results.length"
+      @retry="refresh"
     >
       <template #filters>
         <select v-model="sourceFilter" class="status-filter" aria-label="来源筛选">
@@ -258,23 +272,17 @@ watch(() => props.workflowId, resetAndRefresh);
       </template>
       <template #head>
         <tr>
-          <th>Run</th>
           <th v-if="!workflowId">工作流</th>
           <th>状态</th>
           <th>来源</th>
           <th>开始时间</th>
           <th>耗时</th>
-          <th>操作</th>
+          <th>Run</th><th>操作</th>
         </tr>
       </template>
-        <tr v-for="r in runs" :key="r.id">
-          <td>
-            <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
-              {{ r.id.slice(0, 8) }}…
-            </button>
-          </td>
+        <tr v-for="r in results" :key="r.id">
           <td v-if="!workflowId" class="wf-cell">
-            {{ workflowNames.get(r.workflow_id) ?? r.workflow_id }}
+            <RunPreview :run="r" :name="workflowNames.get(r.workflow_id) ?? r.workflow_id" />
             <span class="muted">v{{ r.workflow_version }}</span>
           </td>
           <td>
@@ -295,6 +303,11 @@ watch(() => props.workflowId, resetAndRefresh);
           </td>
           <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
           <td>{{ runDuration(r.started_at, r.ended_at) }}</td>
+          <td>
+            <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
+              {{ r.id.slice(0, 8) }}…
+            </button>
+          </td>
           <td class="actions">
             <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>
             <!-- 非终态即可取消（含挂起等续跑的 awaiting_resume；服务端对终态 no-op） -->
@@ -355,6 +368,6 @@ watch(() => props.workflowId, resetAndRefresh);
 
 /* 名称缺失时回退渲染 36 字符 workflow_id，允许折行避免撑破表格 */
 .wf-cell {
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { onBeforeRouteLeave } from "vue-router";
+import { useRouter, useRoute, onBeforeRouteLeave } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
 import { isDesktop } from "../platform";
@@ -33,15 +33,25 @@ import TwoCol from "../components/layout/TwoCol.vue";
 const connectionRpc = ref(rpcUrl());
 const connectionHttp = ref(httpUrl());
 const connectionError = ref("");
-const connectionToken = ref(apiToken());
+const connectionToken = ref("");
+const clearToken = ref(false);
+const hasBrowserToken = localStorage.getItem("flow.token") !== null;
 function saveConnection(): void {
+  const rpc = connectionRpc.value.trim();
+  const http = connectionHttp.value.trim();
+  const token = clearToken.value ? "" : connectionToken.value.trim();
+  const reset = !rpc && !http;
+  if (!reset && (rpc !== rpcUrl() || http !== httpUrl()) && apiToken() && !token) {
+    connectionError.value = "更换服务地址时，请重新填写目标服务的令牌。";
+    return;
+  }
   try {
-    setServerUrls(connectionRpc.value, connectionHttp.value);
+    setServerUrls(rpc, http);
+    if (clearToken.value || token || reset) setApiToken(token);
   } catch (error) {
     connectionError.value = errText(error);
     return;
   }
-  setApiToken(connectionToken.value.trim());
   window.location.reload();
 }
 
@@ -62,20 +72,26 @@ const model = computed(
 );
 
 const tabs = [
-  { id: "service", label: "服务", icon: Server },
-  { id: "execution", label: "执行器", icon: Cpu },
-  { id: "harness", label: "Harness", icon: Bot },
   { id: "environments", label: "运行环境", icon: Layers },
   { id: "variables", label: "环境变量", icon: Variable },
-  { id: "secrets", label: "密钥", icon: KeyRound },
+  { id: "secrets", label: "密码与密钥", icon: KeyRound },
+  { id: "service", label: "服务与连接", icon: Server },
+  { id: "execution", label: "执行器", icon: Cpu },
+  { id: "harness", label: "Harness", icon: Bot },
   { id: "custom-nodes", label: "自定义节点与服务", icon: Puzzle },
 ] as const;
 type SettingsTab = (typeof tabs)[number]["id"];
 const visibleTabs = tabs.filter((tab) => tab.id !== "service" || !isDesktop());
 const tabKey = "flow.settings-tab";
-const savedTab = sessionStorage.getItem(tabKey);
+const route = useRoute();
+const router = useRouter();
+const savedTab = route?.query.tab ?? sessionStorage.getItem(tabKey);
+watch(() => route?.query.tab, (id) => {
+  const tab = visibleTabs.find((item) => item.id === id);
+  if (tab) selectTab(tab.id);
+});
 const activeTab = ref<SettingsTab>(
-  visibleTabs.find((tab) => tab.id === (savedTab === "plugins" ? "custom-nodes" : savedTab))?.id ?? visibleTabs[0].id,
+  visibleTabs.find((tab) => tab.id === (savedTab === "plugins" ? "custom-nodes" : savedTab))?.id ?? (isDesktop() ? "execution" : "service"),
 );
 const configTab = computed(
   () =>
@@ -90,6 +106,7 @@ const catalogTab = computed(() => {
 
 function selectTab(id: SettingsTab): void {
   activeTab.value = id;
+  if (route && route.query.tab !== id) void router.replace({query:{...route.query,tab:id}});
   sessionStorage.setItem(tabKey, id);
 }
 
@@ -368,6 +385,9 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
 watch(
   activeTab,
   (tab) => {
+    connectionToken.value = "";
+    clearToken.value = false;
+    connectionError.value = "";
     if (tab === "custom-nodes") void loadCustomNodes();
   },
   { immediate: true },
@@ -428,7 +448,7 @@ async function onReset(): Promise<void> {
 </script>
 
 <template>
-  <BasicPage title="设置" description="连接、执行器、环境和密钥。配置修改重启后生效。">
+  <BasicPage title="设置" description="管理环境与凭据，配置服务和执行器。">
     <template #actions>
       <span v-if="configTab && configPath" class="config-path" :title="configPath">{{
         configPath
@@ -448,11 +468,14 @@ async function onReset(): Promise<void> {
     <Separator class="mb-4" />
     <TwoCol>
       <template #aside>
-        <div class="settings-tabs" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
+        <select class="settings-picker" aria-label="设置分区" :value="activeTab" @change="selectTab(($event.target as HTMLSelectElement).value as SettingsTab)">
+          <option v-for="tab in visibleTabs" :key="tab.id" :value="tab.id">{{ tab.label }}</option>
+        </select>
+        <div class="settings-tabs" aria-orientation="vertical" role="tablist" aria-label="设置分区" @keydown="navigateTabs">
+          <template v-for="(tab,index) in visibleTabs" :key="tab.id">
+          <span v-if="index===0 || index===3" class="group-title">{{ index ? "系统配置" : "环境与凭据" }}</span>
           <AppButton
-            v-for="tab in visibleTabs"
             :id="`settings-tab-${tab.id}`"
-            :key="tab.id"
             class="settings-tab"
             variant="ghost"
             role="tab"
@@ -464,6 +487,7 @@ async function onReset(): Promise<void> {
             <component :is="tab.icon" class="size-4" />
             {{ tab.label }}
           </AppButton>
+          </template>
         </div>
       </template>
     <div
@@ -476,12 +500,13 @@ async function onReset(): Promise<void> {
         v-if="catalogTab"
         :mode="catalogTab"
         :overrides="envOverrides"
+        @open="selectTab"
         @manage-environments="selectTab('environments')"
       />
       <template v-if="configTab">
         <section v-if="activeTab === 'service'" class="card">
           <div class="card-head">
-            <h3>服务连接</h3>
+            <h3>服务连接</h3><span class="env-tag">仅当前浏览器</span>
             <code>{{ rpcUrl() }}</code>
           </div>
           <div class="field">
@@ -502,7 +527,7 @@ async function onReset(): Promise<void> {
               spellcheck="false"
             />
             <div class="help">
-              服务可独立运行；地址保存在当前浏览器，保存后刷新连接。清空地址恢复部署默认值。
+              服务可独立运行；地址保存在当前浏览器，保存后刷新连接。同时清空两个地址且不填令牌，会恢复部署默认连接与令牌。
             </div>
           </div>
           <div v-if="connectionError" role="alert">{{ connectionError }}</div>
@@ -511,11 +536,15 @@ async function onReset(): Promise<void> {
             <input
               id="connection-token"
               v-model="connectionToken"
+              :disabled="clearToken"
+              :placeholder="apiToken() ? '已设置，留空保留' : '输入 API 令牌'"
               type="password"
               autocomplete="off"
               spellcheck="false"
             />
-            <div class="help">填写 FLOW_JOURNAL_TOKEN，保存在当前浏览器。</div>
+            <div class="help">FLOW_JOURNAL_TOKEN 仅保存在当前浏览器。
+              <label v-if="hasBrowserToken" class="switch"><input v-model="clearToken" type="checkbox" />清除本机令牌，恢复部署默认值</label>
+            </div>
           </div>
           <AppButton @click="saveConnection">保存并连接</AppButton>
         </section>
@@ -533,28 +562,28 @@ async function onReset(): Promise<void> {
         <template v-else>
           <section v-for="s in visibleSections" :key="s.sect" class="card">
             <div class="card-head">
-              <h3>{{ s.label }}</h3>
+              <h3>{{ s.label }}</h3><span class="env-tag">重启后生效</span>
               <span v-if="isOverridden(s.sect)" class="env-tag">有环境变量覆盖</span>
             </div>
             <div v-for="f in s.fields" :key="f.key" class="field">
-              <label>{{ f.label }}</label>
-              <select v-if="f.type === 'enum'" v-model="model[s.sect][f.key]">
+              <label :for="`cfg-${s.sect}-${f.key}`">{{ f.label }}</label>
+              <select v-if="f.type === 'enum'" :id="`cfg-${s.sect}-${f.key}`" v-model="model[s.sect][f.key]">
                 <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
               </select>
               <label v-else-if="f.type === 'bool'" class="switch">
-                <input v-model="model[s.sect][f.key]" type="checkbox" />
+                <input :id="`cfg-${s.sect}-${f.key}`" v-model="model[s.sect][f.key]" type="checkbox" />
                 <span>{{ model[s.sect][f.key] ? "开启" : "关闭" }}</span>
               </label>
               <input
                 v-else-if="f.deprecated"
-                class="deprecated"
+                :id="`cfg-${s.sect}-${f.key}`" class="deprecated"
                 :value="str(model[s.sect][f.key])"
                 disabled
                 spellcheck="false"
               />
               <input
                 v-else
-                v-model="model[s.sect][f.key]"
+                :id="`cfg-${s.sect}-${f.key}`" v-model="model[s.sect][f.key]"
                 :type="f.type === 'number' ? 'number' : f.type === 'password' ? 'password' : 'text'"
                 :placeholder="f.type === 'password' ? '已设置（不回显）' : ''"
                 spellcheck="false"
@@ -566,8 +595,8 @@ async function onReset(): Promise<void> {
             <template v-if="s.sect === 'execution'">
               <template v-if="remoteCfg">
                 <div class="field">
-                  <label>WSS 接入地址</label>
-                  <input v-model="remoteCfg.wss_addr" placeholder="缺省关闭" spellcheck="false" />
+                  <label for="remote-wss">WSS 接入地址</label>
+                  <input id="remote-wss" v-model="remoteCfg.wss_addr" placeholder="缺省关闭" spellcheck="false" />
                   <div class="help">
                     代理终止 TLS 场景的附加承载（execution.remote.wss_addr），与下方 agent
                     凭据成对配置
@@ -577,8 +606,8 @@ async function onReset(): Promise<void> {
                   <label>WSS agent 凭据</label>
                   <div class="agents">
                     <div v-for="(a, i) in remoteCfg.agents ?? []" :key="i" class="agent-row">
-                      <input v-model="a.id" placeholder="agent id" spellcheck="false" />
-                      <input v-model="a.token" placeholder="token" spellcheck="false" />
+                      <input v-model="a.id" aria-label="Agent ID" placeholder="Agent ID" spellcheck="false" />
+                      <input v-model="a.token" type="password" autocomplete="new-password" aria-label="Agent 令牌" placeholder="Agent 令牌" spellcheck="false" />
                       <AppButton variant="link-danger" @click="removeAgent(i)">删除</AppButton>
                     </div>
                     <AppButton @click="addAgent">添加凭据</AppButton>
@@ -588,9 +617,9 @@ async function onReset(): Promise<void> {
                   </div>
                 </div>
                 <div class="field">
-                  <label>data 地址</label>
+                  <label for="remote-data">data 地址</label>
                   <input
-                    class="deprecated"
+                    id="remote-data" class="deprecated"
                     :value="str(remoteCfg.data_addr)"
                     disabled
                     spellcheck="false"
@@ -605,10 +634,11 @@ async function onReset(): Promise<void> {
             </template>
             <!-- harness.agent 嵌套块：base_url/model 成对启用；api_key 不在这里（节点参数引用密钥名） -->
             <template v-if="s.sect === 'harness'">
+              <p class="muted">模型密钥由节点按名称引用。<AppButton variant="link" @click="selectTab('secrets')">管理密码与密钥</AppButton></p>
               <div class="field">
-                <label>base_url</label>
+                <label for="harness-base_url">base_url</label>
                 <input
-                  v-model="harnessAgent.base_url"
+                  id="harness-base_url" v-model="harnessAgent.base_url"
                   placeholder="https://api.deepseek.com/v1"
                   spellcheck="false"
                 />
@@ -617,16 +647,16 @@ async function onReset(): Promise<void> {
                 </div>
               </div>
               <div class="field">
-                <label>model</label>
+                <label for="harness-model">model</label>
                 <input
-                  v-model="harnessAgent.model"
+                  id="harness-model" v-model="harnessAgent.model"
                   placeholder="deepseek-chat"
                   spellcheck="false"
                 />
               </div>
               <div class="field">
-                <label>api</label>
-                <select v-model="harnessAgent.api">
+                <label for="harness-api">api</label>
+                <select id="harness-api" v-model="harnessAgent.api">
                   <option :value="null">openai（默认）</option>
                   <option value="openai">openai</option>
                   <option value="anthropic">anthropic</option>
@@ -634,9 +664,9 @@ async function onReset(): Promise<void> {
                 <div class="help">openai = OpenAI 兼容端点；anthropic = Anthropic 端点</div>
               </div>
               <div class="field">
-                <label>proxy</label>
+                <label for="harness-proxy">proxy</label>
                 <input
-                  v-model="harnessAgent.proxy"
+                  id="harness-proxy" v-model="harnessAgent.proxy"
                   placeholder="http://127.0.0.1:7890"
                   spellcheck="false"
                 />
@@ -645,26 +675,26 @@ async function onReset(): Promise<void> {
                 </div>
               </div>
               <div class="field">
-                <label>max_turns</label>
+                <label for="harness-max_turns">max_turns</label>
                 <input
-                  v-model.number="harnessAgent.max_turns"
+                  id="harness-max_turns" v-model.number="harnessAgent.max_turns"
                   type="number"
                   placeholder="50（1..=200）"
                 />
               </div>
               <div class="field">
-                <label>max_tool_calls_per_turn</label>
+                <label for="harness-max_tool_calls_per_turn">max_tool_calls_per_turn</label>
                 <input
-                  v-model.number="harnessAgent.max_tool_calls_per_turn"
+                  id="harness-max_tool_calls_per_turn" v-model.number="harnessAgent.max_tool_calls_per_turn"
                   type="number"
                   placeholder="conga 默认（1..=100）"
                 />
               </div>
               <p class="help">输出长度由模型 API 决定，不发送 max_tokens 限制。</p>
               <div class="field">
-                <label>tool_timeout_secs</label>
+                <label for="harness-tool_timeout_secs">tool_timeout_secs</label>
                 <input
-                  v-model.number="harnessAgent.tool_timeout_secs"
+                  id="harness-tool_timeout_secs" v-model.number="harnessAgent.tool_timeout_secs"
                   type="number"
                   placeholder="无引擎级工具超时（取消/超时由 executor 杀进程组）"
                 />
@@ -849,7 +879,7 @@ async function onReset(): Promise<void> {
 
 .config-path {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -862,7 +892,7 @@ async function onReset(): Promise<void> {
   border: 1px solid var(--warn);
   border-radius: 8px;
   background: color-mix(in srgb, var(--warn) 12%, transparent);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .env-banner code {
@@ -886,11 +916,11 @@ async function onReset(): Promise<void> {
 
 .card-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .env-tag {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text3);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -899,15 +929,15 @@ async function onReset(): Promise<void> {
 
 .field {
   display: grid;
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: minmax(135px, 24%) minmax(0,1fr);
   align-items: center;
   gap: 10px;
-  padding: 5px 0;
+  padding: 9px 0;
 }
 
 .field label {
   color: var(--text2);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .field input[type="text"],
@@ -918,25 +948,26 @@ async function onReset(): Promise<void> {
   border: 1px solid var(--border);
   border-radius: 7px;
   color: var(--text);
-  padding: 6px 9px;
-  font-size: 12px;
+  padding: 9px 12px;
+  font-size: 13px;
   font-family: var(--mono);
   width: 100%;
 }
 
 .field input:focus,
 .field select:focus {
-  outline: none;
+  outline: 2px solid var(--signal);
   border-color: var(--signal);
 }
 
 .field .help {
   grid-column: 2;
   color: var(--text3);
-  font-size: 11px;
+  font-size: 13px;
   margin-top: -4px;
 }
 
+.switch input[type="checkbox"] {width:18px; height:18px; min-height:0; accent-color:var(--primary);}
 .switch {
   display: flex;
   align-items: center;
@@ -969,7 +1000,7 @@ async function onReset(): Promise<void> {
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .table th {
@@ -987,13 +1018,31 @@ async function onReset(): Promise<void> {
 
 .help {
   color: var(--text3);
-  font-size: 11px;
+  font-size: 13px;
   margin: 8px 0 0;
 }
 
 .empty {
   color: var(--text3);
-  font-size: 12px;
+  font-size: 13px;
   padding: 8px 0;
+}
+
+.group-title { color: var(--text2); font-size: 13px; margin: 8px 10px; }
+.group-title:not(:first-child) { margin-top: 24px; }
+.settings-tab { height: 42px; font-size: 14px; }
+.settings-picker { display: none; }
+.card-head { flex-wrap: wrap; overflow-wrap: anywhere; }
+.card { min-width: 0; overflow-x: auto; }
+.field > * { min-width: 0; overflow-wrap: anywhere; }
+@media(max-width: 1023px) {
+  .settings-tabs { display: none; }
+  .settings-picker { display: block; width: 100%; min-height: 44px; }
+}
+@media(max-width: 767px) {
+  .card { padding: 16px; }
+  .field, .agent-row { grid-template-columns: minmax(0,1fr); gap: 6px; }
+  .field .help { grid-column: 1; margin-top: 0; }
+  .field input:not([type=checkbox]), .field select { font-size: 16px; min-height: 44px; }
 }
 </style>

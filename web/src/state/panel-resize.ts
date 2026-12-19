@@ -16,13 +16,31 @@ function readSize(key: string, fallback: number): number {
   try {
     const v = Number(window.localStorage.getItem(key));
     return Number.isFinite(v) && v > 0 ? v : fallback;
-  } catch { return fallback; }
+  } catch {
+    return fallback;
+  }
 }
 
 /** 面板拖拽 resize：拖动中只改 size ref，松手才写 localStorage；active 供调用方关掉过渡动画 */
 export function usePanelResize(opts: PanelResizeOptions) {
   const size = ref(readSize(opts.storageKey, opts.fallback));
   const active = ref(false);
+
+  function persist() {
+    try {
+      window.localStorage.setItem(opts.storageKey, String(size.value));
+    } catch {
+      /* Private storage is optional. */
+    }
+  }
+
+  function adjust(delta: number) {
+    size.value = Math.min(
+      Math.max(delta ? size.value + delta : opts.fallback, opts.min),
+      opts.max(),
+    );
+    persist();
+  }
 
   function onDragStart(e: PointerEvent): void {
     const el = opts.target.value;
@@ -37,11 +55,11 @@ export function usePanelResize(opts: PanelResizeOptions) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       active.value = false;
-      try { window.localStorage.setItem(opts.storageKey, String(size.value)); } catch { /* Private storage is optional. */ }
+      persist();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
-  return { size, active, onDragStart };
+  return { size, active, onDragStart, adjust };
 }

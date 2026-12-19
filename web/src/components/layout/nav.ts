@@ -27,14 +27,14 @@ export const navGroups: NavGroupData[] = [
     title: "工作",
     items: [
       { title: "仪表盘", url: "/", icon: LayoutDashboard },
+      { title: "运行记录", url: "/runs", icon: ListTree },
       { title: "工作流", url: "/workflows", icon: Workflow },
       { title: "Agent 节点", url: "/agents", icon: Server },
     ],
   },
   {
-    title: "记录与系统",
+    title: "审计与系统",
     items: [
-      { title: "运行记录", url: "/runs", icon: ListTree },
       { title: "事件审计", url: "/journal", icon: ScrollText },
       { title: "设置", url: "/settings", icon: Settings },
     ],

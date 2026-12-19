@@ -17,9 +17,9 @@ describe("command menu", () => {
     const items = commandItems([{ workflow_id: "wf_1", name: "订单流程" }], "");
     expect(items.map((item) => item.title)).toEqual([
       "仪表盘",
+      "运行记录",
       "工作流",
       "Agent 节点",
-      "运行记录",
       "事件审计",
       "设置",
       "订单流程",

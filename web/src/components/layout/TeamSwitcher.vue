@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ChevronsUpDown, Command, Plus } from "@lucide/vue";
+import { ChevronsUpDown, Workflow, Plus } from "@lucide/vue";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,7 +40,7 @@ function choose(id: string): void {
             <div
               class="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground"
             >
-              <Command class="size-4" />
+              <Workflow class="size-4" />
             </div>
             <div class="grid flex-1 text-start text-sm leading-tight">
               <span class="truncate font-semibold">Flow</span>
@@ -63,13 +63,13 @@ function choose(id: string): void {
             @click="choose(item.id)"
           >
             <div class="flex size-6 items-center justify-center rounded-sm border">
-              <Command class="size-4 shrink-0" />
+              <Workflow class="size-4 shrink-0" />
             </div>
             {{ item.name }}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem as-child>
-            <RouterLink to="/settings" class="gap-2 p-2">
+            <RouterLink to="/settings?tab=environments" class="gap-2 p-2">
               <div class="flex size-6 items-center justify-center rounded-md border bg-background">
                 <Plus class="size-4" />
               </div>

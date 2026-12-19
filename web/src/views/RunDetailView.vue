@@ -32,6 +32,8 @@ import { usePanelResize } from "../state/panel-resize";
 const props = defineProps<{ runId: string }>();
 
 const router = useRouter();
+const previous = router.options.history.state.back;
+const returnTo = typeof previous === "string" && /^\/(?:workflows\/[^/?#]+\/)?runs(?:\?|$)/.test(previous) ? previous : "/runs";
 
 const record = ref<RunRecord | null>(null);
 const live = ref(false);
@@ -319,7 +321,7 @@ async function load(runId: string): Promise<void> {
     } catch (e2) {
       loadingDefinition.value = false;
       toast.error(`加载 run 失败：${errText(e2)}`);
-      void router.replace("/runs");
+      void router.replace(returnTo);
       return;
     }
   }
@@ -385,7 +387,7 @@ onUnmounted(() => {
     <div v-if="record" class="run-header">
       <div class="run-header-row">
         <SidebarTrigger class="-ms-1" />
-        <RouterLink class="link run-back" to="/runs">← 运行记录</RouterLink>
+        <RouterLink class="link run-back" :to="returnTo">← 运行记录</RouterLink>
         <span class="badge" :class="runBadgeClass(currentStatus)">
           {{ runStatusLabel(currentStatus) }}
         </span>
@@ -433,6 +435,10 @@ onUnmounted(() => {
         </span>
         <NavUser class="ms-auto" />
       </div>
+      <details v-if="record.error" class="failure-summary">
+        <summary>失败原因 · {{record.error.slice(0,90)}}</summary>
+        <pre>{{record.error}}</pre>
+      </details>
       <div class="run-header-row run-header-meta">
         <span>开始 {{ fmtTime(record.started_at) }}</span>
         <span>结束 {{ fmtTime(record.ended_at) }}</span>
@@ -481,7 +487,7 @@ onUnmounted(() => {
       <ResizeHandle
         orientation="horizontal"
         class="edge-top"
-        @dragstart="bottomResize.onDragStart"
+        label="运行面板" reverse @adjust="bottomResize.adjust" @dragstart="bottomResize.onDragStart"
       />
       <div class="io-panel">
         <template v-if="record">
@@ -563,7 +569,7 @@ onUnmounted(() => {
         <ResizeHandle
           orientation="vertical"
           class="edge-left"
-          @dragstart="asideResize.onDragStart"
+          label="运行监控" reverse @adjust="asideResize.adjust" @dragstart="asideResize.onDragStart"
         />
         <template v-if="liteMode">
           <p class="run-hint run-lite-hint">
@@ -861,4 +867,8 @@ onUnmounted(() => {
   display: flex;
   gap: 8px;
 }
+.failure-summary {color:var(--danger); overflow-wrap:anywhere; max-height:20vh; overflow:auto}
+.failure-summary summary {cursor:pointer}
+.failure-summary pre {white-space:pre-wrap}
+@media(max-width:767px){ .run-header {max-height:32vh; overflow:auto} .run-header-links { flex-wrap:wrap } }
 </style>

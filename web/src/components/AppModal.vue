@@ -49,6 +49,9 @@ watch(
         okEl.value?.focus();
       }
     } else {
+      fields.value = {};
+      text.value = "";
+      error.value = "";
       const el = prevFocus.value;
       prevFocus.value = null;
       el?.focus();
@@ -151,7 +154,7 @@ onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
   border: 1px solid var(--border2);
   border-radius: var(--radius);
   box-shadow: 0 8px 32px var(--shadow-hover);
-  padding: 16px;
+  padding: 22px;
 }
 
 .form-error {
@@ -159,7 +162,10 @@ onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
 }
 
 .modal-message {
-  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap:anywhere;
+  margin: 0 0 16px;
 }
 
 .modal-actions {

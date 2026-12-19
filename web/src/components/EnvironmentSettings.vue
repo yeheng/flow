@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { Braces, ChevronRight, KeyRound, Layers, LockKeyhole } from "@lucide/vue";
 import * as api from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { refreshSecrets } from "../state/editor";
@@ -22,9 +23,13 @@ const props = withDefaults(
   }>(),
   { overrides: () => [] },
 );
-defineEmits<{ "manage-environments": [] }>();
+const emit = defineEmits<{ "manage-environments": []; open: [mode: "variables" | "secrets"] }>();
 
 const scope = ref("default");
+function openScope(id: string, mode: "variables" | "secrets") {
+  scope.value = id;
+  emit("open", mode);
+}
 const environment = computed(() => environments.value.find((item) => item.id === scope.value));
 const defaultSecrets = ref<SecretInfo[]>([]);
 const defaultScope = computed(() => props.mode === "secrets" && scope.value === "default");
@@ -62,7 +67,7 @@ const heading = computed(
     ({
       environments: "运行环境",
       variables: "环境变量",
-      secrets: "密钥",
+      secrets: "密码与密钥",
     })[props.mode],
 );
 
@@ -175,7 +180,7 @@ async function editEnvironment(source?: Environment, duplicate = false): Promise
 }
 
 async function removeEnvironment(item: Environment): Promise<void> {
-  if (!(await confirmDialog(`删除环境「${item.name}」及其中的配置和密钥？`, { danger: true })))
+  if (!(await confirmDialog(`删除环境「${item.name}」及其中的 ${Object.keys(item.config).length} 个变量和 ${item.secrets.length} 个密钥？`, { danger: true })))
     return;
   await mutate(async () => {
     await client.call("environments.delete", { id: item.id, revision: item.revision });
@@ -198,7 +203,7 @@ async function editVariable(key?: string): Promise<void> {
   const item = environment.value;
   if (!item) return;
   const values = await formDialog(
-    key === undefined ? "新增环境变量" : `编辑变量「${key}」`,
+    (key === undefined ? "新增环境变量" : `编辑变量「${key}」`) + " · " + item.name,
     [
       ...(key === undefined
         ? [{ key: "name", label: "变量名称", type: "string", required: true }]
@@ -241,7 +246,7 @@ async function editVariable(key?: string): Promise<void> {
 
 async function removeVariable(key: string): Promise<void> {
   const item = environment.value;
-  if (!item || !(await confirmDialog(`删除变量「${key}」？`, { danger: true }))) return;
+  if (!item || !(await confirmDialog(`删除${item.name}中的变量「${key}」？`, { danger: true }))) return;
   const config = { ...item.config };
   delete config[key];
   await mutate(
@@ -285,7 +290,7 @@ async function editSecret(existing?: SecretInfo): Promise<void> {
   const item = environment.value;
   if (!item && !defaultScope.value) return;
   const values = await formDialog(
-    existing ? `更新密钥「${existing.name}」` : "新增密钥",
+    (existing ? `更新密钥「${existing.name}」` : "新增密钥") + " · " + (item?.name ?? "默认环境"),
     [
       ...(!existing ? [{ key: "name", label: "密钥名称", type: "string", required: true }] : []),
       { key: "value", label: "新密钥值", type: "string", secret: true, required: true },
@@ -310,7 +315,7 @@ async function editSecret(existing?: SecretInfo): Promise<void> {
 
 async function removeSecret(row: SecretInfo): Promise<void> {
   const item = environment.value;
-  if (!editableSecret(row) || !(await confirmDialog(`删除密钥「${row.name}」？`, { danger: true })))
+  if (!editableSecret(row) || !(await confirmDialog(`删除${item?.name ?? "默认环境"}中的密钥「${row.name}」？依赖它的新运行可能失败。`, { danger: true })))
     return;
   await mutate(() => writeSecret(item, row.name, null), "密钥已删除");
 }
@@ -323,9 +328,9 @@ async function removeSecret(row: SecretInfo): Promise<void> {
         <h3>{{ heading }}</h3>
         <p v-if="mode === 'environments'">运行启动时绑定环境版本。复制环境仅复制变量配置。</p>
         <p v-else-if="mode === 'variables'">
-          通过 <code>${config.变量名}</code> 引用。修改供此环境的新运行使用。
+          通过 <code>${config.变量名}</code> 引用。供新运行使用。密码和令牌请存入密钥。
         </p>
-        <p v-else>工作流按名称引用密钥。更新密钥时填写新值。</p>
+        <p v-else>工作流按名称引用。已保存的密码和密钥不可查看，只能替换。</p>
       </div>
       <div class="actions">
         <AppButton :disabled="busy || loading" @click="refresh">刷新</AppButton>
@@ -375,42 +380,29 @@ async function removeSecret(row: SecretInfo): Promise<void> {
     <p v-else-if="loading" class="empty">加载中…</p>
 
     <template v-else-if="mode === 'environments'">
-      <div v-if="visibleEnvironments.length" class="table-shell">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>环境 ID</th>
-              <th>版本</th>
-              <th>变量</th>
-              <th>密钥</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in visibleEnvironments" :key="item.id">
-              <td>{{ item.name }}</td>
-              <td>
-                <code>{{ item.id }}</code>
-              </td>
-              <td>v{{ item.revision }}</td>
-              <td>{{ Object.keys(item.config).length }}</td>
-              <td>{{ item.secrets.length }}</td>
-              <td class="row-actions">
-                <AppButton variant="link" :disabled="busy" @click="editEnvironment(item)"
-                  >编辑</AppButton
-                >
-                <AppButton variant="link" :disabled="busy" @click="editEnvironment(item, true)"
-                  >复制配置</AppButton
-                >
-                <AppButton variant="link-danger" :disabled="busy" @click="removeEnvironment(item)"
-                  >删除</AppButton
-                >
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <table v-if="visibleEnvironments.length" class="env-list" aria-label="运行环境列表">
+        <tbody>
+          <tr v-for="item in visibleEnvironments" :key="item.id">
+            <th scope="row">
+              <Layers aria-hidden="true" />
+              <span>{{ item.name }}<small>{{ item.id }} · v{{ item.revision }}</small></span>
+            </th>
+            <td class="row-actions">
+              <AppButton variant="link" :disabled="busy" @click="editEnvironment(item)">编辑</AppButton>
+              <AppButton variant="link" :disabled="busy" @click="editEnvironment(item, true)">复制配置</AppButton>
+              <AppButton variant="link-danger" :disabled="busy" @click="removeEnvironment(item)">删除</AppButton>
+            </td>
+            <td class="shortcuts">
+              <AppButton variant="ghost" :disabled="busy" @click="openScope(item.id,'variables')">
+                <Braces />环境变量 {{ Object.keys(item.config).length }}<ChevronRight class="ml-auto"/>
+              </AppButton>
+              <AppButton variant="ghost" :disabled="busy" @click="openScope(item.id,'secrets')">
+                <KeyRound />密码与密钥 {{ item.secrets.length }}<ChevronRight class="ml-auto"/>
+              </AppButton>
+            </td>
+          </tr>
+        </tbody>
+      </table>
       <p v-else class="empty">
         {{ environments.length ? "未找到匹配的环境" : "暂无自定义运行环境" }}
       </p>
@@ -436,6 +428,7 @@ async function removeSecret(row: SecretInfo): Promise<void> {
                 <code>{{ key }}</code>
               </td>
               <td>
+                <small class="kind">{{ value === null ? "空值" : typeof value === "number" ? "数字" : typeof value === "boolean" ? "布尔" : typeof value === "string" ? "文本" : "JSON" }}</small>
                 <code class="variable-value">{{ JSON.stringify(value) }}</code>
               </td>
               <td class="row-actions">
@@ -466,9 +459,9 @@ async function removeSecret(row: SecretInfo): Promise<void> {
           <tbody>
             <tr v-for="row in visibleSecrets" :key="row.name">
               <td>
-                <code>{{ row.name }}</code>
+                <LockKeyhole class="inline size-4 mr-2 text-primary" aria-hidden="true"/><code>{{ row.name }}</code>
               </td>
-              <td>{{ editableSecret(row) ? "加密存储" : "部署环境变量" }}</td>
+              <td>{{ editableSecret(row) ? "•••••••• · 加密存储" : "部署环境变量" }}</td>
               <td v-if="editableSecret(row)" class="row-actions">
                 <AppButton variant="link" :disabled="busy" @click="editSecret(row)"
                   >更新值</AppButton
@@ -502,10 +495,7 @@ async function removeSecret(row: SecretInfo): Promise<void> {
 
 <style scoped>
 .catalog {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
+  min-width: 0;
 }
 .catalog + .catalog {
   margin-top: 14px;
@@ -517,30 +507,30 @@ async function removeSecret(row: SecretInfo): Promise<void> {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 12px 0;
 }
 .catalog-header h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 20px;
 }
 .catalog-header p {
   color: var(--text2);
   margin: 5px 0 0;
-  font-size: 12px;
+  font-size: 13px;
 }
 .catalog-filters {
-  border-top: 1px solid var(--border);
-  justify-content: flex-start;
+  margin-bottom: 6px;
 }
 .catalog-filters label,
 .actions,
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
 }
 .catalog-filters input {
   width: min(240px, 100%);
+  margin-left: auto;
 }
 .table-scroll {
   overflow-x: auto;
@@ -558,7 +548,7 @@ td {
 }
 th {
   color: var(--text2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   background: var(--surface2);
 }
@@ -572,7 +562,7 @@ th {
 .empty,
 .error {
   margin: 0;
-  padding: 14px 16px;
+  padding: 12px 0;
   font-size: 13px;
 }
 .empty {
@@ -591,5 +581,29 @@ th {
   margin: 0;
   padding: 0 16px 14px;
   list-style: none;
+}
+
+.catalog-filters :is(input,select) { min-height: 38px; background: var(--card); border: 1px solid var(--border); padding: 8px 12px; border-radius: 8px; }
+.catalog-filters label { flex-wrap: wrap; min-width: 0; }
+.catalog-filters select { max-width: 100%; }
+.env-list, .env-list tbody { display: grid; min-width: 0; gap: 14px; }
+.env-list tr, .table-scroll { border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.env-list tr { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; padding: 18px 20px 10px; gap: 14px; }
+.env-list :is(th,td) { padding: 0; border: none; background: none; }
+.env-list th { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.env-list th svg { flex: none; color: var(--signal); padding: 10px; width: 42px; height: 42px; border-radius: 10px; background: var(--sidebar-accent); }
+.env-list small { display:block; font-weight: 400; color: var(--text2); font-size: 13px; }
+.env-list .shortcuts { grid-column: 1/-1; display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--border); padding-top: 8px; }
+.shortcuts button { min-height: 38px; color: var(--text2); }
+.kind { color: var(--text2); margin-right: 10px; font-size: 13px; }
+td code { overflow-wrap: anywhere; }
+@container (max-width: 680px) {
+  .env-list tr { grid-template-columns: 1fr; padding: 12px; gap: 8px; }
+  .env-list .row-actions { justify-content: flex-end; }
+  .shortcuts button { padding-inline: 3px; gap: 4px; font-size: 13px; }
+  .catalog-filters input { width: 100%; }
+  .catalog :is(.table-shell,.table-scroll) thead { position:absolute; clip-path:inset(100%); }
+  .catalog :is(.table-shell,.table-scroll) tr { display:grid; padding: 12px; border-bottom:1px solid var(--border); }
+  .catalog :is(.table-shell,.table-scroll) td { padding: 4px; border: none; }
 }
 </style>

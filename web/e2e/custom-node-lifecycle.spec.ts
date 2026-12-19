@@ -9,7 +9,7 @@ test("设置页：安装常驻服务包，停止并卸载后撤下服务与页�
   const id = "resident-install-test";
   const source = path.join(state.dir, "install-source");
   const repo = path.resolve(process.cwd(), "..");
-  cpSync(path.join(repo, "examples/resident-echo"), source, { recursive: true });
+  cpSync(path.join(repo, "web/e2e/fixtures/resident-echo"), source, { recursive: true });
   mkdirSync(path.join(source, "bin"), { recursive: true });
   cpSync(path.join(repo, "target/debug/examples/resident_echo"), path.join(source, "bin/resident_echo"));
   const manifest = readFileSync(path.join(source, "custom-node.toml"), "utf8").replace('id = "resident-echo"', `id = "${id}"`);

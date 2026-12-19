@@ -412,6 +412,7 @@ pub async fn run_stats(backend: &JournalBackend, workflow_id: Option<&str>) -> R
         total: 0,
         by_status: BTreeMap::new(),
         by_workflow: Vec::new(),
+        hourly: Vec::new(),
     };
     let mut grouped: BTreeMap<String, WorkflowRunStats> = BTreeMap::new();
     for (workflow, status, count) in backend
@@ -433,6 +434,34 @@ pub async fn run_stats(backend: &JournalBackend, workflow_id: Option<&str>) -> R
         }
     }
     stats.by_workflow = grouped.into_values().collect();
+    if workflow_id.is_none() {
+        use chrono::{SecondsFormat, Timelike};
+        let now = Utc::now();
+        let start = now
+            .date_naive()
+            .and_hms_opt(now.hour(), 0, 0)
+            .unwrap()
+            .and_utc()
+            - chrono::Duration::hours(23);
+        let counts: BTreeMap<_, _> = backend
+            .store
+            .hourly_runs(
+                &start.to_rfc3339_opts(SecondsFormat::Nanos, true),
+                &now.to_rfc3339_opts(SecondsFormat::Nanos, true),
+            )
+            .await
+            .map_err(storage)?
+            .into_iter()
+            .collect();
+        for hour in 0..24 {
+            let time = start + chrono::Duration::hours(hour);
+            let count = counts
+                .get(&time.format("%Y-%m-%dT%H").to_string())
+                .copied()
+                .unwrap_or(0);
+            stats.hourly.push((time, count));
+        }
+    }
     Ok(stats)
 }
 

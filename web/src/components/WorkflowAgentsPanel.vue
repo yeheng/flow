@@ -56,6 +56,7 @@ const loaded = ref(false);
 const registryUnavailable = ref(false);
 /** 拉取失败：表格区展示错误条 + 重试 */
 const loadError = ref("");
+const operationsError = ref("");
 
 // ---- 列表：搜索 + 分页（与工作流列表同一套 DataTable 行为） ----
 const search = ref("");
@@ -118,9 +119,9 @@ async function refresh(): Promise<void> {
   try {
     const pending = await client.call<{ operations: Operation[] }>("agents.operations", {});
     operations.value = pending.operations;
+    operationsError.value = "";
   } catch (reason) {
-    // 待审批拉取失败不影响注册表列表
-    toast.error(errText(reason));
+    operationsError.value = errText(reason);
   }
   loaded.value = true;
 }
@@ -310,7 +311,8 @@ usePolling(poll, 3000);
 
 <template>
   <section class="agent-panel">
-    <p class="overview">在线 <strong>{{ overview.online }}/{{ overview.total }}</strong> · 有效槽位 <strong>{{ overview.slots }}</strong> · 待审批 <strong>{{ overview.pending }}</strong></p>
+    <p class="overview">在线 <strong>{{ overview.online }}/{{ overview.total }}</strong> · 有效槽位 <strong>{{ overview.slots }}</strong> · 待审批 <strong>{{ operationsError || !loaded ? "—" : overview.pending }}</strong></p>
+    <p v-if="operationsError" role="alert" class="error-banner">审批同步失败 · {{operationsError}}<Button variant="outline" @click="refresh">重试</Button></p>
     <p v-if="registryUnavailable && !loadError" role="status" class="muted">
       无法刷新 Agent 列表{{ loaded ? "，正在显示上次读取的状态" : "" }}。
     </p>
@@ -419,7 +421,7 @@ usePolling(poll, 3000);
       </CardContent>
     </Card>
 
-    <Card v-if="operations.length">
+    <Card v-if="operations.length && !operationsError">
       <CardHeader>
         <CardTitle>待审批操作</CardTitle>
         <CardDescription>外部操作结果不明时需要人工裁决。</CardDescription>

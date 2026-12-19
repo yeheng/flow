@@ -1,10 +1,32 @@
 <script setup lang="ts">
-defineProps<{ orientation: "vertical" | "horizontal" }>();
-const emit = defineEmits<{ dragstart: [PointerEvent] }>();
+const props = defineProps<{
+  orientation: "vertical" | "horizontal";
+  label: string;
+  reverse?: boolean;
+}>();
+const emit = defineEmits<{ dragstart: [PointerEvent]; adjust: [delta: number] }>();
+function resize(e: KeyboardEvent) {
+  const keys =
+    props.orientation === "vertical" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  if (!keys.includes(e.key) && e.key !== "Enter") return;
+  e.preventDefault();
+  e.stopPropagation();
+  const step = props.reverse ? -24 : 24;
+  emit("adjust", e.key === "Enter" ? 0 : e.key === keys[0] ? -step : step);
+}
 </script>
 
 <template>
-  <div class="resize-handle" :class="orientation" @pointerdown="emit('dragstart', $event)" />
+  <div
+    role="separator"
+    tabindex="0"
+    :aria-orientation="orientation"
+    :aria-label="label + '，方向键调整，回车恢复默认'"
+    class="resize-handle"
+    :class="orientation"
+    @keydown="resize"
+    @pointerdown="emit('dragstart', $event)"
+  />
 </template>
 
 <style scoped>
@@ -17,18 +39,19 @@ const emit = defineEmits<{ dragstart: [PointerEvent] }>();
 .resize-handle.vertical {
   top: 0;
   bottom: 0;
-  width: 5px;
+  width: 8px;
   cursor: col-resize;
 }
 
 .resize-handle.horizontal {
   left: 0;
   right: 0;
-  height: 5px;
+  height: 8px;
   cursor: row-resize;
 }
 
+.resize-handle:focus-visible,
 .resize-handle:hover {
-  background: rgba(15, 111, 98, 0.45);
+  background: var(--signal);
 }
 </style>

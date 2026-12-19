@@ -17,7 +17,7 @@ test.beforeAll(() => {
   const REPO_ROOT = path.resolve(process.cwd(), "..");
   for (const id of ["resident-echo", "resident-target"]) {
     const pluginDir = path.join(dir, "custom-nodes", id);
-    cpSync(path.join(REPO_ROOT, "examples/resident-echo"), pluginDir, { recursive: true });
+    cpSync(path.join(REPO_ROOT, "web/e2e/fixtures/resident-echo"), pluginDir, { recursive: true });
     mkdirSync(path.join(pluginDir, "bin"), { recursive: true });
     cpSync(
       path.join(REPO_ROOT, "target/debug/examples/resident_echo"),

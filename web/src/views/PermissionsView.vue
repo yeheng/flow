@@ -128,7 +128,7 @@ watch(
     <p v-if="error" class="load-error" role="alert">{{ error }}</p>
     <section v-if="effective" class="section">
       <div class="section-header">
-        <h3>工作流能力</h3>
+        <h3>工作流能力 · {{effective.workflow.length}} 项</h3>
         <RouterLink class="link" :to="editRoute">编辑工作流权限</RouterLink>
       </div>
       <p v-if="effective.legacy" class="muted">
@@ -147,7 +147,7 @@ watch(
         <h3>版本诊断（v{{ version }}）</h3>
       </div>
       <p class="muted eff-meta">
-        策略摘要 <code class="mono">{{ effective.policy_digest.slice(0, 12) }}…</code>
+        {{effective.nodes.filter(n=>n.side_effect).length}} 个节点有副作用 · {{effective.diagnostics.length}} 条诊断 · 策略摘要 <code class="mono">{{ effective.policy_digest.slice(0, 12) }}…</code>
         · 模式 {{ effective.mode }}
         <template v-if="effective.start_gate"> · 启动门 {{ effective.start_gate }}</template>
         <template v-if="effective.legacy"> · <span class="eff-legacy">legacy</span></template>

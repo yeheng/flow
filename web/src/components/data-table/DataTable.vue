@@ -39,7 +39,7 @@ const showPager = computed(() => !props.loading && props.total > 0 && !slots.foo
 
 <template>
   <div class="space-y-4">
-    <div class="flex flex-1 flex-col items-start gap-2 md:flex-row md:items-center">
+    <div class="flex flex-1 flex-wrap items-center gap-2">
       <Input
         v-if="searchLabel"
         :model-value="search"
@@ -73,7 +73,7 @@ const showPager = computed(() => !props.loading && props.total > 0 && !slots.foo
     </div>
 
     <slot name="footer">
-      <div v-if="showPager" class="flex items-center justify-end gap-6 px-2">
+      <div v-if="showPager" class="flex items-center flex-wrap justify-end gap-3 px-2">
         <p class="text-sm font-medium">第 {{ page }} / {{ pageCount }} 页</p>
         <div class="flex items-center gap-2">
           <Button variant="outline" size="icon" type="button" class="size-8" aria-label="第一页" :disabled="page <= 1" @click="emit('update:page', 1)">

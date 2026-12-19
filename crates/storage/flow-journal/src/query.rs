@@ -582,6 +582,18 @@ impl Store {
         ))
     }
 
+    /// UTC 固定精度的 created_order 可直接使用创建时间索引，按小时截取前缀。
+    pub async fn hourly_runs(&self, since: &str, until: &str) -> Result<Vec<(String, i64)>, Error> {
+        Ok(sqlx::query_as(
+            "SELECT substr(created_order,1,13), COUNT(*) FROM current_entities
+             WHERE kind='run' AND created_order BETWEEN ? AND ? GROUP BY 1 ORDER BY 1",
+        )
+        .bind(since)
+        .bind(until)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// 按工作流与状态统计运行数量。
     ///
     /// 直接在库上 `GROUP BY`，而不是取回全部运行在内存里计数：

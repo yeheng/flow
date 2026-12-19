@@ -128,7 +128,7 @@ async function onFileChange(event: Event): Promise<void> {
 </script>
 
 <template>
-  <BasicPage title="工作流" description="新建、导入，或打开已有流程。">
+  <BasicPage class="workflow-page" title="工作流" description="新建、导入，或打开已有流程。">
     <template #actions>
       <Button variant="outline" type="button" :disabled="importing" @click="onPickFile">
         {{ importing ? "导入中…" : "导入" }}
@@ -158,7 +158,7 @@ async function onFileChange(event: Event): Promise<void> {
         <tr>
           <th>名称</th>
           <th>最新版本</th>
-          <th>已发布版本</th>
+          <th>已发布版本</th><th>发布状态</th>
           <th class="w-12"></th>
         </tr>
       </template>
@@ -170,6 +170,11 @@ async function onFileChange(event: Event): Promise<void> {
         <td>
           <span v-if="w.published_version" class="published">v{{ w.published_version }}</span>
           <span v-else class="muted">—</span>
+        </td>
+        <td>
+          <span v-if="!w.published_version" class="badge">从未发布</span>
+          <RouterLink v-else-if="w.latest_version !== w.published_version" class="badge run-awaiting" :to="`/workflows/${w.workflow_id}/versions`">有未发布修改</RouterLink>
+          <span v-else class="badge run-succeeded">已同步</span>
         </td>
         <td class="text-right">
           <RowActions>
@@ -206,6 +211,6 @@ async function onFileChange(event: Event): Promise<void> {
 
 /* 长名称可能没有空白/为中文，允许折行避免横向撑破表格 */
 .wf-cell {
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 </style>

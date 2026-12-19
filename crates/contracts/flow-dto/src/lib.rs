@@ -250,6 +250,9 @@ pub struct RunStats {
     pub by_status: std::collections::BTreeMap<String, i64>,
     /// 仅在不带 workflow_id 过滤时返回（否则为空数组）
     pub by_workflow: Vec<WorkflowRunStats>,
+    /// 全局最近 24 个小时段的起点和启动次数，最后一段截至查询时刻。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hourly: Vec<(DateTime<Utc>, i64)>,
 }
 
 /// 单个工作流维度的运行统计。
