@@ -252,7 +252,7 @@ mod tests {
 
     use super::*;
 
-    /// 子进程侧 helper：接管通道，读 4 字节，按约定回 4 字节。
+    /// 子进程侧 helper：接管通道，读 5 字节，按约定回 5 字节。
     ///
     /// 回 `CLEAN` 表示没继承到宿主的环境变量、也没继承到宿主的 fd；
     /// 回 `LEAK` 表示泄漏了。被父进程以 `--exact` 拉起时才干活；作为
@@ -273,6 +273,8 @@ mod tests {
         channel.read_exact(&mut buf).await.expect("read request");
         let reply: &[u8; 5] = if leaked() { b"LEAK!" } else { b"CLEAN" };
         channel.write_all(reply).await.expect("write reply");
+        // 等待父进程 shutdown，避免正常退出与 kill_tree 竞争。
+        let _ = channel.read(&mut buf).await;
     }
 
     /// 子进程侧 helper：检查宿主给的探针 fd 号不在自己的 fd 表里。
@@ -311,7 +313,7 @@ mod tests {
         assert_eq!(&buf, b"CLEAN", "子进程不得继承宿主环境变量");
 
         let status = session.shutdown().await.expect("reap child");
-        assert!(!status.success(), "helper exits after the channel closes");
+        assert!(!status.success(), "shutdown must terminate the live helper");
     }
 
     /// 父进程侧：宿主环境不泄漏给子进程。

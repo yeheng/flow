@@ -17,7 +17,7 @@ export FLOW_JOURNAL_DATA_DIR=./data/journal
 cargo build -p flow-node-runtime --bin flow-executor   # 执行器：服务端按同目录/环境变量找它
 cargo run -p flow-rpc --bin flow-journal-server           # 默认 ws://127.0.0.1:9802
 
-# 2. 导入并发布（同名工作流 = 追加新版本）
+# 2. 导入并发布（同名工作流内容变化时追加新版本）
 flow-cli workflow import my-flow.workflow.json
 # 或：flow-cli workflow import my.json --name other-name --no-publish
 
@@ -481,7 +481,7 @@ const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
 
 ## 版本与执行语义
 
-- 定义以**不可变版本快照**保存。同名工作流重复导入 = 追加新版本，已在跑的 run 仍钉死旧版本。
+- 定义以**不可变版本快照**保存。同名工作流导入时，内容相同复用最新版本，内容变化追加新版本，已在跑的 run 仍钉死旧版本。
 - checksum 在**归一化后**的定义上计算（服务端会先补 `semantics: 2`）：归一化后逐字节一致时**复用版本号**，不产生新版本——重复保存不会刷版本号。
 - **只有 published 版本可以执行**。`run start` 省略 `--version` 时取最新已发布版本。
 - 输入在 `run` 创建前按 `input_schema` 校验，不通过则拒绝创建；输出在收口时按 `output_schema` 校验，不通过则 run 失败。

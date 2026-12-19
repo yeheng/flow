@@ -67,7 +67,7 @@ pub struct SecretFileStore {
 impl SecretFileStore {
     /// 打开（或初始化）`<dir>` 下的密钥存储：secret.key + secrets.json。
     ///
-    /// 主密钥缺失时随机生成并落盘：每个密钥条目用独立随机 nonce 加密，
+    /// 仅首次初始化时随机生成主密钥并落盘：每个密钥条目用独立随机 nonce 加密，
     /// 密钥与密文分属两个文件，单文件泄露无法还原真值（整目录泄露
     /// 不在此防护范围，见模块声明）。
     ///
@@ -78,22 +78,6 @@ impl SecretFileStore {
     pub fn open(dir: &Path) -> Result<SecretFileStore, String> {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("创建密钥目录 {} 失败：{e}", dir.display()))?;
-        let key_path = dir.join("secret.key");
-        let key: [u8; 32] = match std::fs::read(&key_path) {
-            // 长度必须正好 32 字节（AES-256）：截断或超长都说明文件被改过。
-            Ok(bytes) => bytes
-                .try_into()
-                .map_err(|_| format!("密钥主文件 {} 长度非法（须 32 字节）", key_path.display()))?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // 首次初始化：随机主密钥，0600 落盘（unix）。
-                let mut key = [0u8; 32];
-                use aes_gcm::aead::rand_core::RngCore;
-                OsRng.fill_bytes(&mut key);
-                write_private(&key_path, &key)?;
-                key
-            }
-            Err(err) => return Err(format!("读取 {} 失败：{err}", key_path.display())),
-        };
         let path = dir.join("secrets.json");
         let inner = match std::fs::read(&path) {
             Ok(bytes) => {
@@ -104,6 +88,29 @@ impl SecretFileStore {
             // 首次启动还没有密钥文件：空清单起步。
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(err) => return Err(format!("读取 {} 失败：{err}", path.display())),
+        };
+        let key_path = dir.join("secret.key");
+        let key: [u8; 32] = match std::fs::read(&key_path) {
+            // 长度必须正好 32 字节（AES-256）：截断或超长都说明文件被改过。
+            Ok(bytes) => bytes
+                .try_into()
+                .map_err(|_| format!("密钥主文件 {} 长度非法（须 32 字节）", key_path.display()))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !inner.is_empty() {
+                    return Err(format!(
+                        "已有密文但缺少 {}，请恢复原主密钥",
+                        key_path.display()
+                    ));
+                }
+                // 首次初始化：随机主密钥，0600 落盘（unix）。
+                let mut key = [0u8; 32];
+                use aes_gcm::aead::rand_core::RngCore;
+                OsRng.fill_bytes(&mut key);
+                write_private(&key_path, &key)?;
+                sync_parent(&key_path)?;
+                key
+            }
+            Err(err) => return Err(format!("读取 {} 失败：{err}", key_path.display())),
         };
         Ok(SecretFileStore {
             path,
@@ -145,6 +152,19 @@ impl SecretFileStore {
         String::from_utf8(plaintext).ok()
     }
 
+    pub(super) fn write_revision(&self, path: &Path, value: &str) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&self.encrypt(value)?).map_err(|e| e.to_string())?;
+        write_private(path, &bytes)?;
+        sync_parent(path)
+    }
+
+    pub(super) fn read_revision(&self, path: &Path) -> Result<String, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let entry = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        self.decrypt(&entry)
+            .ok_or_else(|| "cannot decrypt environment revision".into())
+    }
+
     /// 把整份密钥表原子落盘。
     fn persist(&self, secrets: &BTreeMap<String, Entry>) -> Result<(), String> {
         let body = FileBody {
@@ -158,8 +178,17 @@ impl SecretFileStore {
 
     /// 写入（或覆盖）一个密钥。值不出本进程。
     ///
-    /// 写入对内存与文件是「全成或全不成」：落盘失败即回滚内存状态。
+    /// 替换前失败回滚内存，替换后同步失败则保留已经生效的值。
     pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.set_and_commit(name, value, || {})
+    }
+
+    pub(super) fn set_and_commit(
+        &self,
+        name: &str,
+        value: &str,
+        committed: impl FnOnce(),
+    ) -> Result<(), String> {
         let entry = self.encrypt(value)?;
         let mut secrets = self.inner.lock().unwrap();
         let previous = secrets.insert(name.to_string(), entry);
@@ -171,8 +200,10 @@ impl SecretFileStore {
             } else {
                 secrets.remove(name);
             }
+            return result;
         }
-        result
+        committed();
+        sync_parent(&self.path)
     }
 
     /// 删除一个密钥；返回是否真的删了（env 来源的名字不在这里，返回 false）。
@@ -188,7 +219,9 @@ impl SecretFileStore {
         if result.is_err() {
             secrets.insert(name.to_string(), removed);
         }
-        result.map(|()| true)
+        result?;
+        sync_parent(&self.path)?;
+        Ok(true)
     }
 }
 
@@ -205,6 +238,27 @@ impl SecretSource for SecretFileStore {
     }
 }
 
+#[cfg(test)]
+thread_local! { static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+fn sync_parent(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_SYNC.replace(false) {
+        return Err("injected directory sync failure".into());
+    }
+    #[cfg(unix)]
+    {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| format!("{} 已替换，目录同步失败，持久性未确认：{e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// 0600 写入（unix；其他平台尽力而为）。tmp + rename 原子落盘。
 ///
 /// tmp + rename 是为了避免「写一半的密钥文件」：崩溃留下的半文件会被
@@ -214,68 +268,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    // 临时文件名带唯一后缀：并发写不会互相覆盖临时文件。
-    let tmp = parent.join(format!(
-        ".flow-secret-{}.tmp",
-        flow_dispatcher::execution_protocol::transport::fresh_boot_id()
-    ));
-    let result = (|| {
-        {
-            // create_new：绝不覆盖已存在的临时文件，避免写到别人的中间态。
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode_0600()
-                .open(&tmp)
-                .map_err(|e| format!("写入 {} 失败：{e}", tmp.display()))?;
-            file.write_all(bytes)
-                .map_err(|e| format!("写入 {} 失败：{e}", tmp.display()))?;
-            // 先 fsync 再 rename：rename 只保证目录项原子，数据未落盘时
-            // 崩溃仍会得到空文件。
-            file.sync_all()
-                .map_err(|e| format!("同步 {} 失败：{e}", tmp.display()))?;
-        }
-        std::fs::rename(&tmp, path).map_err(|e| format!("落盘 {} 失败：{e}", path.display()))?;
-        #[cfg(unix)]
-        // 同步目录：rename 的目录项本身也要落盘，否则崩溃后可能看不到新文件。
-        std::fs::File::open(parent)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| format!("同步目录 {} 失败：{e}", parent.display()))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        // 失败清理临时文件：否则目录里会堆满半写的密钥碎片。
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// unix 下的 0600 打开选项。
-#[cfg(unix)]
-trait Mode0600 {
-    /// 把文件权限设为 0600（仅属主可读写）。
-    fn mode_0600(&mut self) -> &mut Self;
-}
-#[cfg(unix)]
-impl Mode0600 for std::fs::OpenOptions {
-    /// 设置 POSIX mode 0600（仅属主可读写）。
-    fn mode_0600(&mut self) -> &mut Self {
-        use std::os::unix::fs::OpenOptionsExt;
-        self.mode(0o600)
-    }
-}
-/// 非 unix 平台的占位实现：权限语义由平台默认策略承担。
-#[cfg(not(unix))]
-trait Mode0600 {
-    /// 不做任何权限设置（平台不支持 POSIX mode）。
-    fn mode_0600(&mut self) -> &mut Self;
-}
-#[cfg(not(unix))]
-impl Mode0600 for std::fs::OpenOptions {
-    /// 不设置权限：非 unix 平台没有 POSIX mode。
-    fn mode_0600(&mut self) -> &mut Self {
-        self
-    }
+    let failed = |e: std::io::Error| format!("写入 {} 失败：{e}", path.display());
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+    tmp.write_all(bytes).map_err(failed)?;
+    tmp.as_file().sync_all().map_err(failed)?;
+    tmp.persist(path).map_err(|e| failed(e.error))?;
+    Ok(())
 }
 
 /// 加密存储的落盘一致性测试。
@@ -292,6 +290,68 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn missing_key_never_replaces_existing_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretFileStore::open(dir.path()).unwrap();
+        store.set("K", "saved").unwrap();
+        let key = dir.path().join("secret.key");
+        #[cfg(unix)]
+        for path in [&key, &dir.path().join("secrets.json")] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        std::fs::rename(&key, dir.path().join("backup")).unwrap();
+        assert!(SecretFileStore::open(dir.path()).is_err());
+        assert!(!key.exists());
+    }
+
+    #[test]
+    fn interrupted_environment_migration_can_retry_from_legacy_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let legacy = r#"{"environments":{"dev":[{"name":"Dev","config":{},"secrets":{}}]}}"#;
+        SecretFileStore::open(path)
+            .unwrap()
+            .set("ENVIRONMENTS", legacy)
+            .unwrap();
+        FAIL_SYNC.set(true);
+        assert!(crate::environments::EnvironmentStore::open(path).is_err());
+        assert_eq!(
+            SecretFileStore::open(path)
+                .unwrap()
+                .get("ENVIRONMENTS")
+                .as_deref(),
+            Some(legacy)
+        );
+        let store = crate::environments::EnvironmentStore::open(path).unwrap();
+        assert_eq!(store.bind("dev").unwrap().revision, 1);
+    }
+
+    #[test]
+    fn sync_failure_keeps_installed_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretFileStore::open(dir.path()).unwrap();
+        store.set("K", "old").unwrap();
+        FAIL_SYNC.set(true);
+        assert!(store.set("K", "new").is_err());
+        assert_eq!(store.get("K").as_deref(), Some("new"));
+        assert_eq!(
+            store.get("K"),
+            SecretFileStore::open(dir.path()).unwrap().get("K")
+        );
+        FAIL_SYNC.set(true);
+        assert!(store.delete("K").is_err());
+        assert_eq!(store.get("K"), None);
+        assert_eq!(
+            store.get("K"),
+            SecretFileStore::open(dir.path()).unwrap().get("K")
+        );
     }
 
     /// 落盘失败必须回滚内存：界面不能显示「已保存」而重启后消失。

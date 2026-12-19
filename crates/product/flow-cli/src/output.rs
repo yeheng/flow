@@ -66,15 +66,22 @@ pub fn load_json_arg(value: &str, what: &str) -> Result<Value, CliError> {
 pub fn write_document(target: Option<&str>, content: &str) -> Result<(), CliError> {
     match target {
         Some(path) => {
-            if let Some(parent) = Path::new(path).parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(|err| {
-                        io_err(&format!("创建目录失败 {}", parent.display()), err)
-                    })?;
-                }
-            }
-            std::fs::write(path, content)
-                .map_err(|err| io_err(&format!("写入文件失败 {path}"), err))?;
+            let target = Path::new(path);
+            let parent = target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_err(&format!("创建目录失败 {}", parent.display()), err))?;
+            let failed = |err| io_err(&format!("写入文件失败 {path}"), err);
+            let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+            tmp.write_all(content.as_bytes()).map_err(failed)?;
+            tmp.as_file().sync_all().map_err(failed)?;
+            tmp.persist(target).map_err(|err| failed(err.error))?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|err| io_err("文件已替换，目录同步失败", err))?;
             note(format!("已写入 {path}"));
             Ok(())
         }
@@ -210,6 +217,18 @@ pub fn confirm(prompt: &str) -> Result<bool, CliError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn export_replaces_the_file_without_truncating_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("export.json");
+        let backup = dir.path().join("backup.json");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::hard_link(&target, &backup).unwrap();
+        write_document(target.to_str(), "new").unwrap();
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "old");
+    }
 
     #[test]
     fn json_arg_forms_are_documented() {

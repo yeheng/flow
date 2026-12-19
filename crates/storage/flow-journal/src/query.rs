@@ -45,6 +45,11 @@ pub struct Store {
 // 悄悄退化成全表扫。
 const ACTIVE_RUNS_SQL:&str="SELECT key FROM current_entities INDEXED BY entity_active_runs WHERE kind='run' AND status IN ('running','awaiting_resume') AND key>? ORDER BY key LIMIT 256";
 
+const ENVIRONMENT_IN_USE_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM current_entities INDEXED BY entity_run_environment
+            WHERE kind='run' AND coalesce(json_extract(body,'$.environment.id'),
+                json_extract(body,'$.execution.environment.id'))=?)";
+
 pub use crate::sqlite::EntityChange;
 
 /// 列表类接口的单次响应字节上限（4 MiB）。
@@ -409,6 +414,14 @@ impl Store {
             .map_err(Error::from)
     }
 
+    pub async fn environment_in_use(&self, id: &str) -> Result<bool, Error> {
+        sqlx::query_scalar(ENVIRONMENT_IN_USE_SQL)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Error::from)
+    }
+
     /// 按 key 顺序分页列出实体，返回游标与本页内容。
     pub async fn list(
         &self,
@@ -619,6 +632,27 @@ mod tests {
             .join(" ");
         assert!(plan.contains("entity_active_runs"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        writer.close().await.unwrap();
+    }
+    #[tokio::test]
+    async fn environment_check_seeks_instead_of_scanning_history() {
+        let dir = flow_test_support::io::TempDir::new("env-query-plan");
+        let writer = crate::Journal::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let conn = crate::sqlite::read_connection(dir.path()).unwrap();
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {ENVIRONMENT_IN_USE_SQL}"))
+            .unwrap()
+            .query_map(["dev"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            plan.contains("SEARCH") && plan.contains("entity_run_environment"),
+            "{plan}"
+        );
         writer.close().await.unwrap();
     }
     #[tokio::test]

@@ -8,6 +8,7 @@ interface PendingCall {
   reject: (e: unknown) => void;
   /** 该请求是订阅建立请求：响应 result 是服务端 subscription id */
   localSub?: number;
+  unsubscribeMethod?: string;
   /** 调用超时计时器：悬挂时间有上界，触发时 reject 并清理 pending */
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -114,7 +115,7 @@ export class WebSocketClient {
     onEvent: (event: unknown) => void,
   ): Promise<() => Promise<void>> {
     const local = this.nextLocalSub++;
-    const sub: Subscription = { method, params, onEvent, active: false };
+    const sub: Subscription = { method, params: { ...params }, onEvent, active: false };
     this.subs.set(local, sub);
     try {
       await this.sendSubscribe(local, sub);
@@ -152,9 +153,17 @@ export class WebSocketClient {
         reject(new RpcError(-32001, `RPC 订阅超时：${sub.method}`));
         this.ws?.close(); // Also dispose a late server subscription with an unknown id.
       }, DEFAULT_CALL_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, localSub: local, timer });
+      this.pending.set(id, {
+        resolve, reject, localSub: local, timer,
+        unsubscribeMethod: sub.method.replace(/subscribe$/, "unsubscribe"),
+      });
       void this.waitOpen().then(() => {
-        if (this.pending.has(id) && this.subs.get(local) === sub) {
+        if (!this.pending.has(id)) return;
+        if (this.subs.get(local) !== sub) {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          resolve();
+        } else {
           this.ws!.send(JSON.stringify({ jsonrpc: "2.0", id, method: sub.method, params: sub.params }));
         }
       }).catch((error) => {
@@ -190,7 +199,12 @@ export class WebSocketClient {
         if (![...this.pending.values()].some((pending) => pending.localSub === local)) sub.active = false;
       }
       for (const [local, sub] of this.subs) {
-        void this.sendSubscribe(local, sub).catch(() => {});
+        void this.sendSubscribe(local, sub).catch((error) => {
+          if (this.ws === ws && this.subs.has(local) && sub.method === "services.subscribe"
+            && error instanceof RpcError && error.code !== -32000 && error.code !== -32001) {
+            sub.onEvent({ type: "resync_required" });
+          }
+        });
       }
       if (reconnected) this.reconnectCbs.forEach((cb) => cb());
     };
@@ -252,7 +266,13 @@ export class WebSocketClient {
     }
     if (msg.method) {
       const local = this.serverToLocal.get(msg.params?.subscription);
-      if (local !== undefined) this.subs.get(local)?.onEvent(msg.params?.result);
+      const sub = local === undefined ? undefined : this.subs.get(local);
+      const event = msg.params?.result;
+      if (sub?.method === "services.subscribe" && event && typeof event === "object"
+        && "sequence" in event && typeof event.sequence === "string") {
+        sub.params.after = event.sequence;
+      }
+      sub?.onEvent(event);
       return;
     }
     const p = this.pending.get(msg.id ?? -1);
@@ -264,7 +284,11 @@ export class WebSocketClient {
       return;
     }
     if (p.localSub !== undefined) {
-      this.serverToLocal.set(msg.result, p.localSub);
+      if (this.subs.has(p.localSub)) {
+        this.serverToLocal.set(msg.result, p.localSub);
+      } else if (p.unsubscribeMethod) {
+        void this.call(p.unsubscribeMethod, [msg.result]).catch(() => {});
+      }
       p.resolve(undefined as never);
       return;
     }

@@ -166,3 +166,49 @@ it("subscribes once before opening and re-establishes after reconnect", async ()
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["cancel", "expired", "before-send"])("resumes service cursor and handles %s", async (mode) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", MockWebSocket);
+  const client = freshClient();
+  try {
+    const onEvent = vi.fn();
+    const pending = client.subscribe("services.subscribe", { after: "0" }, onEvent);
+    const first = MockWebSocket.instances[0]!;
+    first.open();
+    await Promise.resolve();
+    first.receive({ id: first.lastSent().id, result: "old" });
+    const stop = await pending;
+    const sequence = "9007199254740993";
+    first.receive({ method: "services.event", params: { subscription: "old", result: { sequence } } });
+    first.close();
+    await vi.advanceTimersByTimeAsync(500);
+    const second = MockWebSocket.instances[1]!;
+    second.open();
+    if (mode === "before-send") {
+      await stop();
+      expect(second.sent).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(DEFAULT_CALL_TIMEOUT_MS);
+      expect(client.connected.value).toBe(true);
+      return;
+    }
+    await Promise.resolve();
+    const { id, params } = second.lastSent();
+    expect(params).toEqual({ after: sequence });
+    if (mode === "expired") {
+      second.receive({ id, error: { code: -32602, message: "resync_required" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onEvent).toHaveBeenLastCalledWith({ type: "resync_required" });
+    } else {
+      await stop();
+      second.receive({ id, result: "late" });
+      await Promise.resolve();
+      expect(second.lastSent()).toMatchObject({ method: "services.unsubscribe", params: ["late"] });
+      second.receive({ id: second.lastSent().id, result: true });
+    }
+  } finally {
+    client.close();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

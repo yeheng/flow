@@ -85,18 +85,24 @@ pub async fn dispatch(
 /// -32011 做最终裁决——CLI 不预判存在性，避免两套「不存在」语义。
 pub async fn resolve_workflow_id(client: &WsClient, name_or_id: &str) -> Result<String, CliError> {
     let listed = call(client, "workflow.list.view", object(vec![])).await?;
-    let matched = listed["workflows"]
+    let rows = listed["workflows"]
         .as_array()
         .map(Vec::as_slice)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Ok(workflow_id_from_rows(rows, name_or_id).to_owned())
+}
+
+fn workflow_id_from_rows<'a>(rows: &'a [Value], key: &'a str) -> &'a str {
+    if rows
         .iter()
-        .find(|workflow| {
-            workflow["workflow_id"].as_str() == Some(name_or_id)
-                || workflow["name"].as_str() == Some(name_or_id)
-        })
-        .and_then(|workflow| workflow["workflow_id"].as_str())
-        .map(str::to_string);
-    Ok(matched.unwrap_or_else(|| name_or_id.to_string()))
+        .any(|row| row["workflow_id"].as_str() == Some(key))
+    {
+        return key;
+    }
+    rows.iter()
+        .find(|row| row["name"].as_str() == Some(key))
+        .and_then(|row| row["workflow_id"].as_str())
+        .unwrap_or(key)
 }
 
 /// 列出全部工作流（人类模式打表格，`--json` 打原始结果）。
@@ -311,7 +317,7 @@ async fn delete(
     Ok(())
 }
 
-/// 导入：按 name upsert（同名 = 追加新版本，Definition 是不可变快照），默认发布。
+/// 导入：按 name upsert（定义变化时追加版本，相同时复用最新版本），默认发布。
 async fn import(
     client: &WsClient,
     json: bool,
@@ -367,7 +373,7 @@ async fn export(
     if let Some(version) = version {
         params.push(("version", json!(version)));
     }
-    let detail = call(client, "workflow.get.view", object(params)).await?;
+    let mut detail = call(client, "workflow.get.view", object(params)).await?;
 
     // workflow.get 不返回 name；从 list 反查（RPC 面没有 by-id 单查），
     // 查不到（并发删除）时退回用 id 当 name，导出不因此失败。
@@ -383,6 +389,7 @@ async fn export(
         .to_string();
 
     let document = if json {
+        detail["name"] = json!(name);
         detail
     } else {
         json!({
@@ -493,6 +500,19 @@ fn file_stem(file: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn id_wins_over_a_conflicting_name() {
+        let mut rows = [
+            json!({"workflow_id":"a","name":"b"}),
+            json!({"workflow_id":"b","name":"other"}),
+        ];
+        for _ in 0..2 {
+            assert_eq!(workflow_id_from_rows(&rows, "b"), "b");
+            assert_eq!(workflow_id_from_rows(&rows, "other"), "b");
+            rows.reverse();
+        }
+    }
 
     fn definition() -> Value {
         json!({

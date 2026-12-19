@@ -176,7 +176,7 @@ async fn preflight() -> StatusCode {
 ///
 /// 缺失或格式不符一律返回空串——调用方拿空串去比对，失败路径与「token
 /// 不符」完全一致，不泄露「头是否存在」这一信息。
-fn bearer(headers: &HeaderMap) -> &str {
+pub(crate) fn bearer(headers: &HeaderMap) -> &str {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -185,7 +185,7 @@ fn bearer(headers: &HeaderMap) -> &str {
 }
 
 /// 常时字符串相等（不按首个差异字节提前返回）。
-fn equal(a: &str, b: &str) -> bool {
+pub(crate) fn equal(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
@@ -261,12 +261,7 @@ async fn invoke(
     let hash = flow_facts::codec::digest(key.as_bytes());
     // 匹配 hook 配置里保存的密钥摘要：服务端不保存明文业务密钥，
     // 泄露配置不等于泄露可用的调用凭据。
-    let config = state
-        .backend
-        .trigger_configs("webhook")
-        .await
-        .into_iter()
-        .find(|c| c["token"] == id);
+    let config = state.backend.webhook_config(&id).await;
     // 密钥长度下限与摘要比对都要满足：短密钥即便摘要对上也说明配置有问题。
     if key.len() < 32
         || !config.as_ref().is_some_and(|c| {
@@ -481,11 +476,7 @@ async fn hook(
     if !equal(bearer(&headers), &state.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(request) = headers
-        .get("idempotency-key")
-        .and_then(|h| h.to_str().ok())
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-    else {
+    let Some(request) = request_key(&headers) else {
         return (StatusCode::BAD_REQUEST, "Idempotency-Key required").into_response();
     };
     let input = if body.is_empty() {

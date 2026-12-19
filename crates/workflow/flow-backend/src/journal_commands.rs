@@ -440,7 +440,7 @@ impl JournalBackend {
         key_hash: &str,
     ) -> Result<CommandReceipt> {
         let config = self
-            .inspect(|s| s.webhooks.get(hook).cloned())
+            .webhook_config(hook)
             .await
             .ok_or_else(|| flow_journal::Error::NotFound("webhook not found".into()))?;
         let workflow = config["workflow_id"]
@@ -506,6 +506,10 @@ impl JournalBackend {
             product_decision(state, &command)
         })
         .await
+    }
+
+    pub async fn webhook_config(&self, hook: &str) -> Option<Value> {
+        self.inspect(|s| s.webhooks.get(hook).cloned()).await
     }
 
     /// 列出某类触发器（schedule / webhook）的配置快照。

@@ -269,45 +269,15 @@ impl JournalBackend {
             )
             .into());
         }
-        let mut before: Option<String> = None;
-        loop {
-            let (_, rows) = self
-                .store
-                .runs_page(flow_journal::query::RunsQuery {
-                    before_run_id: before.as_deref(),
-                    limit: 100,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| JournalError::Storage(e.to_string()))?;
-            if rows.is_empty() {
-                break;
-            }
-            for row in &rows {
-                let run_id = row["run_id"]
-                    .as_str()
-                    .or_else(|| row["id"].as_str())
-                    .ok_or_else(|| flow_journal::Error::Invalid("run identity missing".into()))?;
-                if let (_, Some(value)) = self
-                    .store
-                    .get_execution(run_id)
-                    .await
-                    .map_err(|e| JournalError::Storage(e.to_string()))?
-                {
-                    if value
-                        .pointer("/environment/id")
-                        .or_else(|| value.pointer("/execution/environment/id"))
-                        .and_then(Value::as_str)
-                        == Some(id)
-                    {
-                        return Err(flow_journal::Error::Invalid(
-                            "environment is referenced by a run".into(),
-                        )
-                        .into());
-                    }
-                }
-                before = Some(run_id.to_owned());
-            }
+        if self
+            .store
+            .environment_in_use(id)
+            .await
+            .map_err(|e| JournalError::Storage(e.to_string()))?
+        {
+            return Err(
+                flow_journal::Error::Invalid("environment is referenced by a run".into()).into(),
+            );
         }
         self.environments
             .get()

@@ -160,7 +160,7 @@ async fn import_then_run_then_export_roundtrip() {
     assert!(stdout.contains("cli-demo"), "{stdout}");
     assert!(stdout.contains(&workflow_id), "{stdout}");
 
-    // 同名再次 import：追加版本而非新建（run 钉死旧版本不受影响）
+    // 同名同内容复用版本
     let (code, stdout, _) = cli(
         &server,
         &["workflow", "import", file.to_str().unwrap(), "--json"],
@@ -199,30 +199,37 @@ async fn import_then_run_then_export_roundtrip() {
 
     // export → 文件；再 import 该文件（信封格式自洽）
     let exported = scratch.path().join("exported.json");
-    let (code, _, stderr) = cli(
-        &server,
-        &[
+    for json_mode in [false, true] {
+        let mut args = vec![
             "workflow",
             "export",
             "cli-demo",
             "-o",
             exported.to_str().unwrap(),
-        ],
-    )
-    .await;
-    assert_eq!(code, 0, "{stderr}");
-    let envelope = stdout_json(&std::fs::read_to_string(&exported).unwrap());
-    assert_eq!(envelope["name"], json!("cli-demo"));
-    assert_eq!(envelope["definition"]["nodes"][1]["id"], json!("shape"));
+        ];
+        if json_mode {
+            args.push("--json");
+        }
+        let (code, _, stderr) = cli(&server, &args).await;
+        assert_eq!(code, 0, "{stderr}");
+        let mut envelope = stdout_json(&std::fs::read_to_string(&exported).unwrap());
+        assert_eq!(envelope["name"], json!("cli-demo"));
+        assert_eq!(envelope["definition"]["nodes"][1]["id"], json!("shape"));
 
-    let (code, _, stderr) = cli(
-        &server,
-        &["workflow", "import", exported.to_str().unwrap(), "--json"],
-    )
-    .await;
-    assert_eq!(code, 0, "{stderr}");
-    let reimported = stdout_json(&std::fs::read_to_string(&exported).unwrap());
-    assert_eq!(reimported["workflow_id"], json!(workflow_id));
+        if json_mode {
+            envelope["definition"]["nodes"][1]["name"] = json!("修改");
+            write_json(scratch.path(), "exported.json", &envelope);
+        }
+        let (code, stdout, stderr) = cli(
+            &server,
+            &["workflow", "import", exported.to_str().unwrap(), "--json"],
+        )
+        .await;
+        assert_eq!(code, 0, "{stderr}");
+        let reimported = stdout_json(&stdout);
+        assert_eq!(reimported["workflow_id"], json!(workflow_id));
+        assert_eq!(reimported["version"], json!(if json_mode { 2 } else { 1 }));
+    }
 }
 
 #[tokio::test]

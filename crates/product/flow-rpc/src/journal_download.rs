@@ -85,19 +85,8 @@ async fn download(
     Path((run_id, output_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let supplied = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("");
-    // 常时比较：不在第一个差异字节就返回，避免用响应时间探测 token。
-    if supplied.len() != state.token.len()
-        || supplied
-            .bytes()
-            .zip(state.token.bytes())
-            .fold(0u8, |d, (a, b)| d | (a ^ b))
-            != 0
-    {
+    use crate::journal_triggers::{bearer, equal};
+    if !equal(bearer(&headers), &state.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     download_authorized(&state.backend, &state.slots, run_id, output_id).await

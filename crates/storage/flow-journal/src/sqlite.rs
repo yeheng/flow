@@ -513,6 +513,10 @@ impl Disk {
             tx.commit().map_err(db)?;
             sync_dir(root)?;
         }
+        // Existing format-5 databases acquire the same lookup index as new databases.
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS entity_run_environment ON current_entities(
+            coalesce(json_extract(body,'$.environment.id'),json_extract(body,'$.execution.environment.id'))
+        ) WHERE kind='run'").map_err(db)?;
         let (id, last_lsn) = metadata(&conn)?;
         // 水位必须与实际最大 LSN 一致：否则说明存在落在水位之外的事务行，
         // 读回路径会把它当成永远不可见的事实。
