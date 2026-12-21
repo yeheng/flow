@@ -52,9 +52,7 @@ pub const TIMEOUT_MAX_MS: u64 = 600_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 /// 脚本长度上限（字节；与 custom-node.toml `script` 的 max_len 对齐）。
 pub const SCRIPT_MAX_BYTES: usize = 262_144;
-/// 输出捕获上限：与 runtime `plugin_node` 的 `store_value` 预算（8 MiB）
-/// 同值。跨进程契约值：两侧各自声明，改动必须双侧同步。
-pub const OUTPUT_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub use flow_custom_node_sdk::NODE_OUTPUT_MAX_BYTES as OUTPUT_MAX_BYTES;
 /// logs 截断预算（字节）：result 深度受限时优先保 result，logs 先削。
 pub const LOGS_MAX_BYTES: usize = 64 * 1024;
 /// stderr 诊断尾巴（进错误 message，帮排障）：只带最后一截。
@@ -658,33 +656,9 @@ mod tests {
         assert_eq!(envelope["result"], "ok");
     }
 
-    /// 契约钉子（review 问题 3）：`OUTPUT_MAX_BYTES` 是跨进程契约值，
-    /// 必须与 runtime `plugin_node` 的 `store_value` 预算同值。runtime 侧
-    /// 是裸字面量（无具名常量可引），这里读它的源码断言——两处分叉时
-    /// 第一时间红，而不是等到 run 在 journal 写入时才炸。
     #[test]
-    fn output_budget_matches_runtime_store_value_budget() {
-        let runtime_src =
-            include_str!("../../../../crates/execution/flow-node-runtime/src/task/custom_nodes.rs");
-        // plugin_node 的输出落账行：`store_value(audit, &self.journal_id, &output_value, <budget>)`
-        // runtime 侧预算是裸字面量 `8 * 1024 * 1024`（无具名常量可引）。
-        // 这里把它按字面写死并断言两处同值：任一侧改了，这个测试就红，
-        // 而不是等到 run 在 journal 写入时才炸。
-        const RUNTIME_LITERAL: &str = "8 * 1024 * 1024";
-        assert_eq!(
-            OUTPUT_MAX_BYTES,
-            8 * 1024 * 1024,
-            "自定义节点包侧 OUTPUT_MAX_BYTES 与本测试钉的 runtime 字面量分叉"
-        );
-        let line = runtime_src
-            .lines()
-            .find(|line| line.contains("store_value(audit, &self.journal_id, &output_value"))
-            .expect("runtime plugin_node 的 store_value 行必须存在");
-        let normalized: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            normalized.contains(&format!(", {RUNTIME_LITERAL})")),
-            "plugin_node 输出预算变了（不再是 {RUNTIME_LITERAL}）：自定义节点包侧 OUTPUT_MAX_BYTES 必须同改。行：{line}"
-        );
+    fn output_budget_matches_wire_contract() {
+        assert_eq!(OUTPUT_MAX_BYTES, 8 * 1024 * 1024);
     }
 
     /// 真 node 上跑一个临时 wrapper 的 fixture。本机无 node 时返回 None

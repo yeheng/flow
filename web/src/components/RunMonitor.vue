@@ -43,6 +43,14 @@ const inspected = computed(() =>
     : undefined,
 );
 const inspectField = ref<"input" | "output">("output");
+const timelineLimit = ref(100);
+watch(
+  () => monitor.runId,
+  () => {
+    timelineLimit.value = 100;
+  },
+);
+const visibleNodes = computed(() => monitor.nodes.slice(0, timelineLimit.value));
 const bars = computed(() => {
   const spans = monitor.nodes.flatMap((n) => {
     const start = Date.parse(n.started_at ?? "");
@@ -550,7 +558,7 @@ const legacyBlocked = computed(() => {
           </thead>
           <tbody>
             <tr
-              v-for="n in monitor.nodes"
+              v-for="n in visibleNodes"
               :key="n.id"
               :class="{ highlighted: editor.highlightNodeId === n.id || inspected?.id === n.id }"
               tabindex="0"
@@ -602,6 +610,9 @@ const legacyBlocked = computed(() => {
             </tr>
           </tbody>
         </table>
+        <AppButton v-if="monitor.nodes.length > timelineLimit" @click="timelineLimit += 100"
+          >显示更多节点（{{ timelineLimit }} / {{ monitor.nodes.length }}）</AppButton
+        >
       </div>
       <LogConsole v-else class="monitor-log-console" @select-node="onRowClick" />
     </div>

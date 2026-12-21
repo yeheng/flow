@@ -30,6 +30,7 @@ pub struct RegisteredCustomNode {
     pub binary: PathBuf,
     /// plugin-proto 协议版本（快筛值；握手权威）。
     pub protocol: u32,
+    pub requires_master_permit: bool,
     /// Content identity of the installed or embedded manifest and its entry.
     pub content_hash: String,
     /// UI 投影（未来 run 快照冻结物；R1 先解析携带）。
@@ -108,6 +109,7 @@ impl CustomNodeRegistry {
                         binary,
                         protocol: flow_custom_node_sdk::protocol::PROTOCOL_VERSION,
                         content_hash,
+                        requires_master_permit: true,
                         ui: None,
                         source: RegistrationSource::Default,
                     },
@@ -190,6 +192,9 @@ impl CustomNodeRegistry {
                 binary: plugin.entry(),
                 protocol: plugin.manifest.package.protocol,
                 content_hash: plugin.content_hash,
+                requires_master_permit: matches!(&plugin.manifest.permissions,
+                    custom_node_manifest::ManifestPermissions::Declared(d)
+                        if d.required_features.iter().any(|f| f == "master-permit-v1")),
                 ui: Some(plugin.manifest.ui_projection()),
                 source: RegistrationSource::Manifest(manifest_path),
             };
@@ -390,6 +395,7 @@ invoke = "agent/runTurn"
                 invoke_method: "agent/runTurn".into(),
                 binary: PathBuf::from("/nonexistent-default"),
                 protocol: 1,
+                requires_master_permit: true,
                 content_hash: String::new(),
                 ui: None,
                 source: RegistrationSource::Default,

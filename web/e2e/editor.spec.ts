@@ -365,3 +365,62 @@ test("窄屏编辑器保留发布与运行，次要工具可展开", async ({pag
   await page.getByRole("button", { name: "更多", exact: true }).click();
   await expect(page.getByRole("button", { name: "自动布局" })).toBeInViewport();
 });
+
+test("本地暂存允许恢复未完成的 JSON，明确保存后清除", async ({ page }) => {
+  const wf = await seedWorkflow(uniq("e2e-恢复"), "return 1;");
+  await page.goto("/workflows/" + wf.id);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  expect(
+    await page.evaluate(() =>
+      performance.getEntriesByType("resource").some((r) => r.name.includes("/src/monaco.ts")),
+    ),
+  ).toBe(false);
+  await page.getByRole("button", { name: "Raw JSON" }).click();
+  const code = page.locator(".json-pane .monaco-editor");
+  await code.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText('{"nodes":');
+  await expect(page.getByText("本地已暂存")).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.reload();
+  await page.getByRole("button", { name: "恢复到 JSON" }).click();
+  await expect(page.locator(".json-pane [role=alert]")).toBeVisible();
+  await code.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.insertText(
+    JSON.stringify({
+      nodes: [
+        { id: "s", type: "start", name: "recovered" },
+        { id: "e", type: "end" },
+      ],
+      edges: [{ from: "s", to: "e" }],
+    }),
+  );
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.locator(".toast-success")).toContainText("已保存");
+  await page.reload();
+  await expect(page.locator(".vue-flow__node")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "恢复到 JSON" })).toHaveCount(0);
+});
+
+test("画布草稿仅恢复到编辑区，不覆盖服务端版本", async ({ page }) => {
+  const wf = await seedWorkflow(uniq("e2e-画布恢复"), "return 1;");
+  await page.goto("/workflows/" + wf.id);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await page.locator(".vue-flow__node").nth(1).click();
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".vue-flow__node")).toHaveCount(2);
+  await expect(page.getByText("本地已暂存")).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.reload();
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await page.getByRole("button", { name: "恢复到 JSON" }).click();
+  await expect(page.locator(".raw-toolbar").last()).toContainText("2 个节点");
+  const stored = await rpc<{ version: number; definition: { nodes: unknown[] } }>(
+    "workflow.get.view",
+    { workflow_id: wf.id },
+  );
+  expect(stored.version).toBe(1);
+  expect(stored.definition.nodes).toHaveLength(3);
+});

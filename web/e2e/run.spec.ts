@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { rpc, seedWorkflow, uniq, waitTerminal } from "./helpers";
+import { rpc, seedWorkflow, uniq, waitTerminal, startRun } from "./helpers";
 import { E2E_TOKEN } from "./config";
 
 test("运行链路：点运行 → RunPanel 终态 → 列表来源=手动 → 详情页时间线", async ({ page }) => {
@@ -176,4 +176,32 @@ test("可观察性：运行中收到的 node_completed 也走展示脱敏", asyn
   await expect(inspector).toContainText("ok");
   await expect(inspector).not.toContainText("sk-live-secret");
   await expect(inspector).toContainText("***");
+});
+
+test("失败运行进入编辑器诊断，比较上次成功运行，不自动调用模型", async ({ page }) => {
+  const wf = await seedWorkflow(uniq("e2e-诊断"), "return 7;");
+  expect(await waitTerminal(await startRun(wf.id))).toBe("succeeded");
+  const { version } = await rpc<{ version: number }>("workflow.update", {
+    workflow_id: wf.id,
+    definition: {
+      nodes: [
+        { id: "s", type: "start" },
+        { id: "n", type: "script", params: { code: "throw new Error('timeout private-data');" } },
+        { id: "e", type: "end" },
+      ],
+      edges: [
+        { from: "s", to: "n" },
+        { from: "n", to: "e" },
+      ],
+    },
+  });
+  await rpc("workflow.publish", { workflow_id: wf.id, version });
+  const failed = await startRun(wf.id);
+  expect(await waitTerminal(failed)).toBe("failed");
+  await page.goto("/runs/" + failed);
+  await page.getByRole("link", { name: "AI 诊断与修复" }).click();
+  await expect(page.locator(".diagnosis")).toContainText("对比上次成功版本 v1");
+  await expect(page.locator(".diagnosis")).toContainText("超时");
+  await expect(page.locator(".diagnosis")).not.toContainText("private-data");
+  await expect(page.locator(".chat-pane textarea")).toHaveValue(/运行摘要/);
 });

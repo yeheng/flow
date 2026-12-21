@@ -17,6 +17,7 @@ import type {
   RemoteExecutionConfig,
 } from "../types";
 import { Bot, Cpu, KeyRound, Layers, Puzzle, Server, Variable } from "@lucide/vue";
+import CustomNodeGrant from "../components/CustomNodeGrant.vue";
 import ResidentServicesPanel from "../components/ResidentServicesPanel.vue";
 import EnvironmentSettings from "../components/EnvironmentSettings.vue";
 import AppButton from "../components/AppButton.vue";
@@ -707,6 +708,7 @@ async function onReset(): Promise<void> {
         <section class="card">
           <div class="card-head">
             <h3>自定义节点</h3>
+            <AppButton variant="ghost" :disabled="customNodeBusy" @click="loadCustomNodes">刷新清单</AppButton>
             <AppButton variant="ghost" @click="recheckCustomNodes">重校验发布定义</AppButton>
           </div>
           <form class="field" @submit.prevent="installCustomNode">
@@ -773,13 +775,23 @@ async function onReset(): Promise<void> {
                         : "已加载"
                   }}{{ p.running ? " · 运行中" : "" }}{{ p.draining ? " · 排空中" : "" }}
                   <div v-if="p.load_error">{{ p.load_error }}</div>
-                  <div v-if="p.grant_state">授予：{{ p.grant_state }}</div>
+                  <div v-if="p.service && !p.node_types?.length">仅常驻服务 · 管理员启动</div>
+                  <div v-else-if="p.load_state === 'loaded'">
+                    {{ p.grant_state === "granted" ? "已授权" : p.grant_state === "hash_changed" ? "内容已变化 · 待重新授权" : "待授权" }}
+                  </div>
                   <div v-if="p.entry_contained === false">入口位于包目录外</div>
                   <div v-if="p.entry_symlink">入口是符号链接</div>
                   <div v-if="p.entry_oversize">入口超过 256 MiB</div>
                 </td>
                 <td>{{ (p.config_fields ?? []).map((f) => f.key).join(", ") || "—" }}</td>
                 <td>
+                  <CustomNodeGrant
+                    v-if="p.can_grant && p.load_state === 'loaded' && p.node_types?.length && p.permissions && p.content_hash"
+                    :key="p.content_hash"
+                    :pkg="p"
+                    :disabled="!!customNodePending"
+                    @refresh="loadCustomNodes"
+                  />
                   <AppButton
                     variant="ghost"
                     :disabled="!!customNodePending || p.id_matches_directory === false"

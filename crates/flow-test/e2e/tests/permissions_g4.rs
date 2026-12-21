@@ -358,3 +358,209 @@ async fn plugin_content_change_after_grant_requires_regrant() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn managed_echo_grants_replay_and_deadline() {
+    let (_keep, root) = deploy_echo_plugin(true);
+    let manifest = std::path::Path::new(&root).join("echo-plugin/plugin.toml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        original.replace("required = true", "required = false"),
+    )
+    .unwrap();
+    run_case_with_env(
+        flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", &root), ("FLOW_X_MAX", "1")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                for extra in [
+                    json!({"content_hash":"stale","capability_ids":[]}),
+                    json!({"capability_ids":["unknown"]}),
+                ] {
+                    let mut params = extra;
+                    params["plugin_id"] = json!("echo-plugin");
+                    call_err(&client, "permissions.grant", params).await;
+                }
+                let grant: Value = call_json(
+                    &client,
+                    "permissions.grant",
+                    json!({"plugin_id":"echo-plugin","capability_ids":[]}),
+                )
+                .await;
+                assert_eq!(grant["capabilities"], json!([]));
+                drop(client);
+                ctx.restart().await;
+                let client = ctx.client().await;
+                let rows = call_json(&client, "custom_nodes.list", json!({})).await;
+                let echo = rows["plugins"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["id"] == "echo-plugin")
+                    .unwrap();
+                assert_eq!(echo["grant"]["capabilities"], json!([]));
+                assert_eq!(echo["grant"]["legacy_confirmed"], false);
+                let definition = |params: Value| {
+                    let mut d = echo_definition(json!({"version":1,"mode":"execute","allow":[]}));
+                    d["nodes"][1]["params"] = params;
+                    d
+                };
+                for (name, params) in [
+                    ("null", json!({"explicit_output":null})),
+                    ("false", json!({"explicit_output":false})),
+                    ("zero", json!({"explicit_output":0})),
+                    ("empty-list", json!({"explicit_output":[]})),
+                    ("empty-object", json!({"explicit_output":{}})),
+                    (
+                        "plugin-error",
+                        json!({"explicit_output":{"_flow_plugin_error":"business data"}}),
+                    ),
+                    ("body-raw", json!({"explicit_output":{"body_raw":"value"}})),
+                    ("large", json!({"text":"echo","times":16000})),
+                    ("normal", json!({"text":"ok"})),
+                ] {
+                    let expected = params.get("explicit_output").cloned();
+                    let (id, _) = publish_legacy_workflow(&client, name, definition(params)).await;
+                    let run_id = start_run(&client, &id, json!({})).await;
+                    let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+                    assert_eq!(run["run"]["status"], "succeeded", "{}", run["run"]["error"]);
+                    let replay: Value =
+                        call_json(&client, "run.regress", json!({"baseline":run_id})).await;
+                    let replay =
+                        wait_run_terminal(&client, replay["run_id"].as_str().unwrap(), TIMEOUT)
+                            .await;
+                    assert_eq!(
+                        replay["run"]["status"], "succeeded",
+                        "{}",
+                        replay["run"]["error"]
+                    );
+                    assert_eq!(run["run"]["output"], replay["run"]["output"]);
+                    if let Some(expected) = expected {
+                        assert_eq!(run["run"]["output"], expected);
+                    }
+                    if name == "large" {
+                        assert!(run["run"]["output"]["echo"].as_str().unwrap().len() > 65536);
+                    }
+                    if name == "normal" {
+                        let (changed, _) = publish_legacy_workflow(
+                            &client,
+                            "changed",
+                            definition(json!({"text":"changed"})),
+                        )
+                        .await;
+                        let candidate: Value = call_json(
+                            &client,
+                            "run.regress",
+                            json!({"baseline":run_id,"workflow_id":changed}),
+                        )
+                        .await;
+                        let failed = wait_run_terminal(
+                            &client,
+                            candidate["run_id"].as_str().unwrap(),
+                            TIMEOUT,
+                        )
+                        .await;
+                        assert_eq!(failed["run"]["status"], "failed");
+                    }
+                }
+                for (name, params) in [
+                    ("missing-output", json!({"omit_output":true})),
+                    ("slow", json!({"timeout_ms":50,"delay_ms":450})),
+                ] {
+                    let (id, _) = publish_legacy_workflow(&client, name, definition(params)).await;
+                    let run_id = start_run(&client, &id, json!({})).await;
+                    flow_test_support::client::wait_run_status(
+                        &client,
+                        &run_id,
+                        "awaiting_resume",
+                        std::time::Duration::from_secs(6),
+                    )
+                    .await;
+                }
+                let (cancel, _) = publish_legacy_workflow(
+                    &client,
+                    "cancel",
+                    definition(json!({"delay_ms":30000})),
+                )
+                .await;
+                let cancel_id = start_run(&client, &cancel, json!({})).await;
+                tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                    loop {
+                        let timeline =
+                            call_json(&client, "run.timeline", json!({"run_id":cancel_id})).await;
+                        if timeline["nodes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|n| n["id"] == "n" && n["operation_id"].is_string())
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                call_json(&client, "run.cancel", json!({"run_id":cancel_id})).await;
+                let (fast, _) = publish_legacy_workflow(
+                    &client,
+                    "after-timeout",
+                    definition(json!({"text":"still running"})),
+                )
+                .await;
+                let run = wait_run_terminal(
+                    &client,
+                    &start_run(&client, &fast, json!({})).await,
+                    std::time::Duration::from_secs(8),
+                )
+                .await;
+                assert_eq!(run["run"]["status"], "succeeded");
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn required_capabilities_checked_at_grant_and_handshake() {
+    let (home, root) = deploy_echo_plugin(true);
+    let entry = home.path().join("plugins/echo-plugin/bin/echo-node");
+    let wrapper = std::fs::read_to_string(&entry).unwrap();
+    std::fs::write(&entry, format!("{} --legacy\n", wrapper.trim_end())).unwrap();
+    run_case_with_env(
+        flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", &root)],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let missing = call_err(
+                    &client,
+                    "permissions.grant",
+                    json!({"plugin_id":"echo-plugin","capability_ids":[]}),
+                )
+                .await;
+                assert!(missing.message().contains("echo-secret"));
+                let id =
+                    publish_governed_echo(&client, "old-peer", workflow_permissions("auto")).await;
+                let run_id = start_run(&client, &id, json!({})).await;
+                let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+                assert_eq!(run["run"]["status"], "failed");
+                let timeline = call_json(&client, "run.timeline", json!({"run_id":run_id})).await;
+                assert!(
+                    timeline["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|n| n["error"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("master_permit_v1")),
+                    "{timeline}"
+                );
+            })
+        },
+    )
+    .await;
+}

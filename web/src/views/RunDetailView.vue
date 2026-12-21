@@ -402,6 +402,12 @@ onUnmounted(() => {
             {{ workflowName }}
           </RouterLink>
           <span class="muted">v{{ record.workflow_version }}</span>
+          <RouterLink
+            v-if="currentStatus === 'failed'"
+            class="link"
+            :to="{ path: '/workflows/' + record.workflow_id, query: { diagnose: record.id } }"
+            >AI 诊断与修复</RouterLink
+          >
           <span class="muted"
             >环境：{{ environment?.id ?? "default"
             }}<template v-if="environment"> · v{{ environment.revision }}</template></span

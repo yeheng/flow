@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { monaco } from "../monaco";
+import type { monaco } from "../monaco";
 
 /**
  * Monaco 包装：v-model 字符串双向绑定。json 语言自带校验标红与格式化；
@@ -12,6 +12,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 
+const fallback = ref(false);
 const host = ref<HTMLElement>();
 let editor: monaco.editor.IStandaloneCodeEditor | undefined;
 
@@ -19,7 +20,16 @@ function theme() {
   return document.documentElement.classList.contains("dark") ? "flow-dark" : "vs";
 }
 const themeObserver = new MutationObserver(() => editor?.updateOptions({ theme: theme() }));
-onMounted(() => {
+onMounted(async () => {
+  let module: typeof import("../monaco");
+  try {
+    module = await import("../monaco");
+  } catch {
+    fallback.value = true;
+    return;
+  }
+  if (!host.value) return;
+  const { monaco } = module;
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   editor = monaco.editor.create(host.value!, {
     value: props.modelValue,
@@ -56,7 +66,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="host" class="code-editor" :style="{ height }" />
+  <textarea
+    v-if="fallback"
+    aria-label="源码（基础编辑模式）"
+    class="code-editor"
+    :style="{ height }"
+    :value="modelValue"
+    @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
+  />
+  <div v-else ref="host" class="code-editor" :style="{ height }" />
 </template>
 
 <style scoped>

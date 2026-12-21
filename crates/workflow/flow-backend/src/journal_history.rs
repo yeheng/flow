@@ -8,7 +8,7 @@
 //! 需要它，是因为权威库既要保存全部事实，又要能被快速读取；把两者的
 //! 翻译规则收在一处，才能保证「事实 → 状态」永远只有一种解释。
 use crate::journal::{audit_rows, project_rows, JournalBackend, JournalError};
-use flow_domain::journal_state::{Run, State};
+use flow_domain::journal_state::{PluginGrant, Run, State};
 use flow_journal::query::{EntityChange, Store};
 use flow_journal::{EventKind, StoredValue, Transaction, ValueRef};
 use serde_json::{json, Value};
@@ -49,6 +49,7 @@ pub(crate) async fn load(index: &Store, identity: &str, upper: u64) -> Result<St
         "legacy",
         "schedule_fire",
         "run_workflow",
+        "plugin_grant",
     ] {
         // 分页遍历当前行：实体数量无上界，必须游标分页而不是一次全取。
         let mut after = String::new();
@@ -118,6 +119,15 @@ pub(crate) async fn load(index: &Store, identity: &str, upper: u64) -> Result<St
                         state
                             .schedule_fires
                             .insert(key.clone(), serde_json::from_value(value)?);
+                    }
+                    "plugin_grant" => {
+                        let grant: PluginGrant = serde_json::from_value(value)?;
+                        if PluginGrant::key(&grant.plugin_id, &grant.content_hash) != *key {
+                            return Err(JournalError::Storage(
+                                "plugin grant identity mismatch".into(),
+                            ));
+                        }
+                        state.plugin_grants.insert(key.clone(), grant);
                     }
                     "run_workflow" => {
                         state.run_workflows.insert(key.clone());
@@ -358,6 +368,18 @@ pub(crate) fn index_rows(
                     value: Some(serde_json::to_value(record)?),
                 });
             }
+        }
+        // Older releases did not persist a current row and could auto-grant
+        // a directory override. Do not reactivate unmarked historical grants.
+        if event.kind == EventKind::PluginGrantUpserted
+            && event.payload.get("grant_origin").is_some()
+        {
+            let grant: PluginGrant = serde_json::from_value(event.payload.clone())?;
+            rows.push(EntityChange {
+                kind: flow_journal::sqlite::EntityKind::PluginGrant,
+                key: PluginGrant::key(&grant.plugin_id, &grant.content_hash),
+                value: Some(serde_json::to_value(grant)?),
+            });
         }
         if event.kind == EventKind::MasterEpochStarted {
             rows.push(EntityChange {

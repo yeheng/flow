@@ -8,6 +8,9 @@ import * as api from "../api/flow";
 vi.mock("../api/flow", () => ({
   validateWorkflow: vi.fn(),
   createWorkflow: vi.fn(),
+  getConfig: vi.fn(async () => ({
+    config: { harness: { agent: { model: "model-a", base_url: "https://api.example.com/v1/" } } },
+  })),
   updateWorkflow: vi.fn(),
   publishWorkflow: vi.fn(),
   startRun: vi.fn(),
@@ -116,6 +119,20 @@ it("publishes a dedicated harness workflow and passes literal JSON through run i
   expect(definition.nodes.map((n) => n.type)).toEqual(["start", "harness", "end"]);
   expect(definition.nodes[1]!.params.prompt).toBe("${input.prompt}");
   expect(definition.edges).toHaveLength(2);
+  expect(definition.permissions).toEqual({
+    version: 1,
+    mode: "execute",
+    allow: [
+      {
+        id: "assistant-model",
+        action: "llm_call",
+        models: ["model-a"],
+        providers: ["https://api.example.com/v1"],
+        approval: "auto",
+      },
+      { id: "assistant-secret", action: "secret", names: ["KEY"], approval: "auto" },
+    ],
+  });
   expect(api.publishWorkflow).toHaveBeenCalledWith("helper", 1);
   expect(api.startRun).toHaveBeenCalledWith(
     "helper",
@@ -133,5 +150,11 @@ it("publishes a dedicated harness workflow and passes literal JSON through run i
     expect.stringContaining('"semantics": 2'),
   );
   expect(editor.nodes).toEqual([]);
+  await w.get(".chat-pane textarea").setValue("继续");
+  await send.trigger("click");
+  await flushPromises();
+  expect(api.startRun).toHaveBeenCalledTimes(2);
+  expect(api.updateWorkflow).toHaveBeenCalledTimes(1);
+  expect(api.publishWorkflow).toHaveBeenCalledTimes(1);
   w.unmount();
 });

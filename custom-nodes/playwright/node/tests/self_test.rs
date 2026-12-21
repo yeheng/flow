@@ -136,7 +136,7 @@ async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
         .expect("spawn plugin");
     let params = InitializeParams {
         protocol_version: PROTOCOL_VERSION,
-        capabilities: vec![Capability::BinaryBlocks],
+        capabilities: vec![Capability::BinaryBlocks, Capability::MasterPermitV1],
         client_info: json!({"name": "self-test"}),
     };
     let initialize = Message::Request(initialize_request(Id::Number(1), &params));

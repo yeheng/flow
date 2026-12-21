@@ -83,7 +83,9 @@ pub(super) async fn run_agent_turn(
         on_request,
     } = request;
     let request_permission = permission;
-    let mut session = custom_node_session::open(plugin, false).await?;
+    let mut session =
+        custom_node_session::open(plugin, &[flow_custom_node_sdk::Capability::ReverseRequests])
+            .await?;
 
     let params = RunTurnParams {
         spec: TurnSpec {

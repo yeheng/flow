@@ -44,8 +44,8 @@ def main() -> int:
         if request.get("method") != "initialize":
             raise ProtocolError("first message must be initialize")
         result = {
-            "protocol_version": 1,
-            "capabilities": [],
+            "protocol_version": 2,
+            "capabilities": [] if "--legacy" in sys.argv else ["master_permit_v1"],
             "server_info": {"name": "echo-plugin", "version": "0.1.0"},
         }
         if token is not None:
@@ -64,6 +64,9 @@ def main() -> int:
             method = message.get("method")
             if method == INVOKE:
                 params = (message.get("params") or {}).get("params") or {}
+                if "delay_ms" in params:
+                    import time
+                    time.sleep(params["delay_ms"] / 1000)
                 text = str(params.get("text", ""))
                 times = int(params.get("times", 1))
                 mode = str(params.get("mode", "upper"))
@@ -74,7 +77,9 @@ def main() -> int:
                 reply = {
                     "jsonrpc": "2.0",
                     "id": message["id"],
-                    "result": {"output": output},
+                    "result": {} if params.get("omit_output") else {
+                        "output": params.get("explicit_output", output)
+                    },
                 }
             else:
                 reply = {

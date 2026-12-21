@@ -70,6 +70,7 @@ pub enum EntityKind {
     Engine,
     ScheduleFire,
     RunWorkflow,
+    PluginGrant,
 }
 impl EntityKind {
     /// 返回写入存储的分类名。
@@ -94,6 +95,7 @@ impl EntityKind {
             Self::Engine => "engine",
             Self::ScheduleFire => "schedule_fire",
             Self::RunWorkflow => "run_workflow",
+            Self::PluginGrant => "plugin_grant",
         }
     }
     /// 从存储里的名字反向解析分类。
@@ -119,6 +121,7 @@ impl EntityKind {
             "engine" => Ok(Self::Engine),
             "schedule_fire" => Ok(Self::ScheduleFire),
             "run_workflow" => Ok(Self::RunWorkflow),
+            "plugin_grant" => Ok(Self::PluginGrant),
             _ => Err(invalid(format!("unknown entity kind: {name}"))),
         }
     }

@@ -396,7 +396,7 @@ pub(crate) struct DispatchRunner {
     idle_strikes: u32,
     /// Parent-side lifecycle bound, retained across remote reconnects. Heartbeats
     /// cannot extend it. The operation request replaces the preparation bound.
-    agent_deadline: Option<tokio::time::Instant>,
+    execution_deadline: Option<tokio::time::Instant>,
     /// G3 审批挂起中的操作（09 §6）：执行器原地等待 Permit/Denied，runner 在
     /// 提交通知上观察裁决、按绝对 deadline 执行 TTL；期间暂停 agent 生命周期
     /// 与远程空闲判定（人工等待不消耗执行预算）。
@@ -420,24 +420,20 @@ struct PendingApproval {
 impl DispatchRunner {
     /// 新建一次派发的编排状态。
     ///
-    /// 唯一的隐含状态是 harness agent 的生命周期上限：harness 节点可能
-    /// 长时间运行，但主进程不能无限期地等它——上限之外必须主动排空，
-    /// 否则一个不响应的 agent 会一直占着全局派发槽位。
+    /// Heartbeats do not reset the lifecycle bound of a plugin process.
     fn new(
         attempt: Attempt,
         node: Node,
         predecessors: BTreeMap<String, StoredValue>,
         observations: Option<ObservationStore>,
     ) -> Self {
-        // 生命周期上限 = harness 自身最大超时 + 两倍持久等待超时：多出的
-        // 两倍留给「准备已提交、等待授权/等待持久 ACK」的正常空档。心跳
-        // 不能延长它（见 agent_deadline 字段说明），否则 agent 只要一直
-        // 发心跳就能永久占住槽位。
-        let agent_deadline = node.is_harness_agent().then(|| {
-            tokio::time::Instant::now()
-                + Duration::from_millis(
-                    flow_engine::exec::HARNESS_TIMEOUT_MAX_MS + 2 * DURABLE_WAIT_TIMEOUT_MS,
-                )
+        let execution_deadline = match node.execution_slot() {
+            flow_domain::ExecutionSlot::Agent => Some(flow_engine::exec::HARNESS_TIMEOUT_MAX_MS),
+            flow_domain::ExecutionSlot::Plugin => Some(flow_engine::exec::HTTP_TIMEOUT_MAX_MS),
+            _ => None,
+        }
+        .map(|max| {
+            tokio::time::Instant::now() + Duration::from_millis(max + 2 * DURABLE_WAIT_TIMEOUT_MS)
         });
         Self {
             prepared_job: None,
@@ -456,7 +452,7 @@ impl DispatchRunner {
             task_attempt: 1,
             remote_replay: false,
             idle_strikes: 0,
-            agent_deadline,
+            execution_deadline,
             pending_approval: None,
             last_tool_reply: None,
             parked: false,
@@ -796,12 +792,12 @@ impl DispatchRunner {
                         // 人工审批等待暂停 agent 生命周期预算（批准后从授权时刻
                         // 重新起算，见 handle_request_operation）。
                         let deadline_exceeded = self.pending_approval.is_none()
-                            && self.agent_deadline
+                            && self.execution_deadline
                                 .is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
                         if terminal || deadline_exceeded {
                             if deadline_exceeded {
                                 tracing::warn!(dispatch = %self.attempt.dispatch_id,
-                                    "agent lifecycle deadline reached; draining executor");
+                                    "execution deadline reached; draining executor");
                             }
                             self.cancel_sent = true;
                             self.cancel_sent_at = Some(tokio::time::Instant::now());
@@ -1258,6 +1254,12 @@ impl DispatchRunner {
                 error,
                 uncertain_operation,
             } => {
+                // Retire the shared process group on an interrupted plugin invocation.
+                if uncertain_operation
+                    && self.node.execution_slot() == flow_domain::ExecutionSlot::Plugin
+                {
+                    self.session_healthy = false;
+                }
                 // 与一期 journal_driver 错误包装同构的失败终态。
                 let snapshot = self.snapshot().await?;
                 let record = &snapshot.nodes[&self.attempt.node_id];
@@ -1751,12 +1753,22 @@ impl DispatchRunner {
             }
             NodeAuthorization::Allowed(_) => {
                 fault::checkpoint("auth_persist:after").await;
-                if self.node.is_harness_agent() {
+                if self.node.execution_slot() == flow_domain::ExecutionSlot::Plugin {
+                    // The executor enforces the actual invoke timeout. Leave room for
+                    // setup, journal ACKs and shutdown even after a long approval.
+                    self.execution_deadline = Some(
+                        tokio::time::Instant::now()
+                            + Duration::from_millis(
+                                flow_engine::exec::HTTP_TIMEOUT_MAX_MS
+                                    + 2 * DURABLE_WAIT_TIMEOUT_MS,
+                            ),
+                    );
+                } else if self.node.is_harness_agent() {
                     let timeout = request_value["timeout_ms"]
                         .as_u64()
                         .unwrap_or(flow_engine::exec::DEFAULT_HARNESS_TIMEOUT_MS)
                         .clamp(1, flow_engine::exec::HARNESS_TIMEOUT_MAX_MS);
-                    self.agent_deadline = Some(
+                    self.execution_deadline = Some(
                         tokio::time::Instant::now()
                             + Duration::from_millis(
                                 timeout

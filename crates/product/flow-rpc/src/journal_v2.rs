@@ -1052,7 +1052,7 @@ async fn dispatch_admitted(
                 .map_err(plugin_failure);
         }
         Method::CustomNodesList => {
-            return Ok(json!({"plugins": b.custom_nodes_view().await}));
+            return Ok(json!({"plugins": b.custom_nodes_view().await, "can_grant": caller.permission_admin}));
         }
         Method::CustomNodesDeployment => {
             if !caller.permission_admin {
@@ -1090,6 +1090,9 @@ async fn dispatch_admitted(
             .await
         }
         Method::PermissionsGrant => {
+            if !caller.permission_admin {
+                return Err(invalid("plugin grants require admin"));
+            }
             let capability_ids = match p.get("capability_ids") {
                 None | Some(Value::Null) => None,
                 Some(Value::Array(items)) => Some(
@@ -1104,13 +1107,14 @@ async fn dispatch_admitted(
                 ),
                 Some(_) => return Err(invalid("capability_ids must be an array")),
             };
-            b.plugin_grant(
+            b.plugin_grant_checked(
                 text(&p, "plugin_id")?,
                 capability_ids,
                 p.get("legacy_confirm")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 request.ok_or_else(|| invalid("request_id required"))?,
+                p.get("content_hash").map(|_| text(&p, "content_hash")).transpose()?,
             )
             .await
         }

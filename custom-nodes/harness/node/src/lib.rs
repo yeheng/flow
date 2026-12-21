@@ -263,7 +263,10 @@ pub fn initialize_result(
         protocol_version: PROTOCOL_VERSION,
         // 09 §8：受管工具协议。宿主按此协商 `permission/request` 反向通道；
         // 旧宿主忽略能力名，自定义节点包侧未收到受管回合时按本地 fail-closed 装配。
-        capabilities: vec![flow_custom_node_sdk::protocol::handshake::Capability::MasterPermitV1],
+        capabilities: vec![
+            flow_custom_node_sdk::Capability::MasterPermitV1,
+            flow_custom_node_sdk::Capability::ReverseRequests,
+        ],
         server_info: serde_json::json!({"name": "flow-harness-node", "version": "0.1.0"}),
         session_token: token,
     }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { nextTick, computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import {
   autoLayout,
@@ -26,6 +26,8 @@ import { confirmDialog, promptDialog } from "../state/modal";
 import { cancelRunStart, monitor, startRun } from "../state/monitor";
 import { openOverlay, topOverlay } from "../state/overlays";
 import { saveWorkflowAsNodeTemplate } from "../state/templates";
+import { useDrafts } from "../state/drafts";
+import { selectedEnvironment } from "../state/environments";
 import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
 import AppButton from "../components/AppButton.vue";
@@ -64,6 +66,29 @@ watch(
 );
 function assistantSource() {
   return rawEditor.value?.source() ?? canvasSource();
+}
+const {
+  status: draftStatus,
+  recovery,
+  forget,
+  take,
+  discard,
+} = useDrafts(assistantSource, () =>
+  rawPending.value ? (rawEditor.value?.source() ?? null) : null,
+);
+async function recover() {
+  const draft = recovery.value[0];
+  if (!draft || dirty.value || rawPending.value) return;
+  rawMode.value = true;
+  await nextTick();
+  if (!rawEditor.value || recovery.value[0] !== draft || dirty.value || rawPending.value) return;
+  rawEditor.value.replaceDraft(draft.source);
+  await take(draft);
+}
+async function discardRecovery() {
+  const draft = recovery.value[0];
+  if (draft && (await confirmDialog("永久删除这份本地草稿？", { danger: true })))
+    await forget(draft);
 }
 async function acceptSuggestion(base: string, next: string) {
   if (applyingDraft.value || saving.value || publishing.value)
@@ -104,13 +129,27 @@ async function setRawMode(next: boolean): Promise<void> {
   rawMode.value = next;
 }
 async function confirmEditorDiscard(): Promise<boolean> {
-  return rawPending.value
+  const ok = rawPending.value
     ? await confirmDialog("离开此工作流并放弃未保存的修改？")
     : await confirmDiscardIfDirty();
+  if (ok) discard();
+  return ok;
 }
 
 const route = useRoute();
 const router = useRouter();
+const diagnoseRun = computed(() =>
+  route.params.id === editor.workflowId && typeof route.query.diagnose === "string"
+    ? route.query.diagnose
+    : null,
+);
+watch(
+  diagnoseRun,
+  (id) => {
+    if (id) chatOpen.value = true;
+  },
+  { immediate: true },
+);
 
 const PALETTE_KEY = "flow.palette-collapsed";
 const toolsExpanded = ref(false);
@@ -392,6 +431,7 @@ const legacyPermissions = computed(
         </span>
         <span v-if="dirty" class="wf-dirty">（未保存）</span>
       </span>
+      <small v-if="draftStatus" title="工作流草稿仅保存在当前浏览器">{{ draftStatus }}</small>
       <WorkflowSubnav v-if="editor.workflowId" :workflow-id="editor.workflowId" />
       <NavUser class="ms-auto" />
     </div>
@@ -501,6 +541,15 @@ const legacyPermissions = computed(
       工作流未声明权限（legacy）：含副作用节点的旧工作流不能启动新 run。
       <AppButton :disabled="applyingDraft" @click="openPermissions()">创建工作流权限</AppButton>
     </div>
+    <div v-if="recovery.length" class="legacy-banner">
+      发现基于 v{{ recovery[0].version }} 的本地草稿 ·
+      {{ new Date(recovery[0].time).toLocaleString() }}
+      <strong v-if="editor.version !== recovery[0].version">当前版本不同，请先核对</strong>
+      <AppButton :disabled="dirty || rawPending || applyingDraft" @click="recover"
+        >恢复到 JSON</AppButton
+      >
+      <AppButton variant="ghost" @click="discardRecovery">删除草稿</AppButton>
+    </div>
     <div class="studio">
       <main class="editor-main" :class="`console-${effectiveConsoleMode}`">
         <RawWorkflowEditor
@@ -553,7 +602,11 @@ const legacyPermissions = computed(
       </main>
       <WorkflowAssistant
         v-show="chatOpen"
-        :key="editor.workflowId ?? 'empty'"
+        :key="JSON.stringify([editor.workflowId, selectedEnvironment])"
+        :diagnostic-run="
+          diagnoseRun || (monitor.workflowId === editor.workflowId ? monitor.runId : null)
+        "
+        :auto-diagnose="!!diagnoseRun"
         :source="assistantSource"
         :accept="acceptSuggestion"
         :raw-mode="rawMode"

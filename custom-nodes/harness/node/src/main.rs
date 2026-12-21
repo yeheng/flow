@@ -105,9 +105,8 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
             error.message.clone(),
         ))
     })?;
-    if let Err(message) =
-        flow_custom_node_sdk::protocol::handshake::check_version(params.protocol_version)
-    {
+    use flow_custom_node_sdk::Capability::*;
+    if let Err(message) = params.check_host(&[MasterPermitV1, ReverseRequests]) {
         // 版本不等：回 -32001（含双方主版本）再退出，不降级（wire.md §3）。
         let response = flow_custom_node_sdk::protocol::jsonrpc::Response {
             jsonrpc: "2.0",

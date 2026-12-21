@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { dirty, editor, markSaved, publish, save, selectWorkflow } from "./editor";
+import { dirty, editor, markSaved, publish, save, selectWorkflow, validateNow } from "./editor";
 import * as api from "../api/flow";
 import { RpcError } from "../rpc/client";
 
@@ -152,4 +152,24 @@ it("reverting edits to saved row content clears dirty without another save", () 
   editor.nodes[0]!.data.name = "start";
   delete editor.edges[0]!.targetHandle;
   expect(dirty.value).toBe(false);
+});
+
+it("reuses field checks through drags and invalidates changed parameters and topology", () => {
+  const read = vi.fn(() => "ok");
+  const source = editor.nodes[0];
+  source.data.nodeType.params_schema.required = ["required"];
+  source.data.params = {
+    get required() {
+      return read();
+    },
+  };
+  expect(validateNow()).toEqual([]);
+  read.mockClear();
+  source.position.x += 20;
+  editor.nodes[1].data.params.foo = 2;
+  editor.edges[0].target = "unknown";
+  expect(validateNow().some((e) => e.message.includes("终点不存在"))).toBe(true);
+  expect(read).not.toHaveBeenCalled();
+  source.data.params = { required: "" };
+  expect(validateNow().some((e) => e.message.includes("必填参数"))).toBe(true);
 });

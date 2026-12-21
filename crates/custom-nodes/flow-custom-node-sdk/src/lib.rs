@@ -20,3 +20,6 @@ pub use protocol::{
 };
 
 pub mod duplex;
+
+/// Maximum JSON output stored for a generic node invocation, before IPC framing.
+pub const NODE_OUTPUT_MAX_BYTES: usize = 8 * 1024 * 1024;

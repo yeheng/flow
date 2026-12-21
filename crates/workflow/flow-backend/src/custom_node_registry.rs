@@ -436,7 +436,14 @@ pub fn bundled_or_discovered_with_plugins(
             capabilities,
         });
     }
-    // 内置兜底：嵌入 manifest 文本 + 入口二进制（env 或同目录兄弟文件）。
+    bundled_identity(plugin_id, ManifestPermissionsSource::Discovered)
+}
+
+/// Automatic grants use the embedded manifest and distribution binary only.
+pub(crate) fn bundled_identity(
+    plugin_id: &str,
+    source: ManifestPermissionsSource,
+) -> Option<CustomNodeIdentity> {
     let route = BUNDLED_ROUTES
         .iter()
         .find(|route| route.plugin_id == plugin_id)?;
@@ -444,25 +451,28 @@ pub fn bundled_or_discovered_with_plugins(
     // 部署布局是同目录。cargo test 的最终 bin 在 target/[<triple>/]debug/。
     // Cargo 1.100 把测试二进制放在 build/<pkg>/<hash>/out/，固定上溯两级
     // 会停在 hash 目录。
-    let entry = route
-        .binary_override(|name| std::env::var_os(name))
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe().ok().and_then(|exe| {
-                for dir in exe.ancestors().skip(1) {
-                    if let Some(candidate) = route.sibling_binary(dir) {
-                        return Some(candidate);
-                    }
-                    if matches!(
-                        dir.file_name().and_then(|part| part.to_str()),
-                        Some("debug" | "release")
-                    ) {
-                        break;
-                    }
-                }
-                None
-            })
-        })?;
+    let override_path = match source {
+        ManifestPermissionsSource::Bundled => None,
+        ManifestPermissionsSource::Discovered => {
+            route.binary_override(|name| std::env::var_os(name))
+        }
+    };
+    let entry = override_path.map(std::path::PathBuf::from).or_else(|| {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let sibling = route.sibling_binary(dir);
+        // Cargo integration tests live under target/<profile>/{deps,build}/...
+        if sibling.is_some() || !cfg!(debug_assertions) {
+            return sibling;
+        }
+        let profile = dir
+            .ancestors()
+            .find(|p| p.ends_with("debug") || p.ends_with("release"))?;
+        route.sibling_binary(profile)
+    })?;
+    if matches!(source, ManifestPermissionsSource::Bundled) && entry.is_symlink() {
+        return None;
+    }
     let manifest_text = route.manifest_for_binary(&entry);
     let manifest = match parse(manifest_text) {
         Ok(manifest) => manifest,

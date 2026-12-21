@@ -178,7 +178,9 @@ host                          node process
 | --- | --- |
 | `reverse_requests` | 宿主愿意接受自定义节点包发来的 **request**（反向调用） |
 | `binary_blocks` | 本侧接受 `kind=0x02` 帧 |
-| `master_permit_v1` | 宿主提供 master 权限裁决（`permission/request` 反向方法；09 §8）。受管自定义节点包必须协商此能力；未协商的自定义节点包在受管（声明了权限的工作流）中拒绝执行，握手缺少该能力即拒 |
+| `master_permit_v1` | 宿主提供 master 权限裁决。通用 invoke 在宿主侧预授权，节点发起反向请求还需协商 `reverse_requests` |
+
+内置工作流节点和清单 `[permissions].required_features` 包含 `master-permit-v1` 的包必须协商 `master_permit_v1`。LLM 还需要 `binary_blocks`，Harness Agent 还需要 `reverse_requests`。缺少任一必需能力时在 invoke 前拒绝执行。未声明该要求的旧通用包可以沿用原握手，安装授权仍需单独审核。
 
 - 能力名是**闭集**：未知名字在握手时按 `-32602` 拒绝（闭集让「双方对
   同一个名字的理解」永远一致；新增能力名 = bump 次版本）。

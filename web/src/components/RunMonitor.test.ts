@@ -299,6 +299,19 @@ describe("RunMonitor：键盘可达（时间线行 / 活动卡片）", () => {
     w.unmount();
   });
 
+  it("按需渲染长时间线，切换运行后重置",async()=>{
+    monitor.nodes=Array.from({length:105},(_,id)=>node({id:String(id)}));
+    const w=mountMonitor();
+    await w.findAll(".run-tab").find(b=>b.text()==="时间线")!.trigger("click");
+    expect(w.findAll("table.timeline tbody tr")).toHaveLength(100);
+    await w.get(".timeline-wrap > button").trigger("click");
+    expect(w.findAll("table.timeline tbody tr")).toHaveLength(105);
+    monitor.runId="B";
+    await nextTick();
+    expect(w.findAll("table.timeline tbody tr")).toHaveLength(100);
+    w.unmount();
+  });
+
   it("时间线行 tabindex + Enter/Space 与点击一致（选中画布节点）", async () => {
     const w = mountMonitor();
     await w

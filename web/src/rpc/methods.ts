@@ -1,4 +1,5 @@
 export const WRITE_METHODS = new Set([
+  "permissions.grant",
   "custom_nodes.install",
   "custom_nodes.uninstall",
   "agents.invite",

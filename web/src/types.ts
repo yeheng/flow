@@ -88,7 +88,11 @@ export interface NodeTypeDesc {
 
 /** custom_nodes.list 条目：已部署自定义节点包的 manifest 投影 */
 export interface CustomNodePackageInfo {
+  can_grant?: boolean;
   grant_state?: string;
+  content_hash?: string;
+  permissions?: { legacy?: boolean; capabilities?: (Capability & { required: boolean })[] };
+  grant?: { capabilities: Capability[]; legacy_confirmed: boolean } | null;
   load_state?: 'loaded' | 'broken' | 'conflict';
   load_error?: string | null;
   directory_name?: string;

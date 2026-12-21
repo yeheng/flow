@@ -26,7 +26,7 @@ function edgeKey(e: DefinitionEdge): string {
 }
 
 /** JSON 值深比较（键序无关） */
-function jsonEqual(a: unknown, b: unknown): boolean {
+export function jsonEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;

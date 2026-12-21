@@ -95,6 +95,10 @@ async fn manifest_discovered_plugin_routes_harness_dispatch() {
         .await
         .unwrap();
 
+    backend.ensure_bundled_grants().await;
+    let rows = backend.custom_nodes_view().await;
+    let installed = rows.iter().find(|p| p["id"] == "harness-agent").unwrap();
+    assert_ne!(installed["grant_state"], "granted");
     backend
         .plugin_grant("harness-agent", None, true, "manifest-fixture-grant")
         .await

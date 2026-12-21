@@ -16,7 +16,45 @@ export interface ValidationError {
  * 另加两项前端元数据可做的检查：max_instances 上限与 params_schema required 非空。
  * 服务端 validate 仍是最终裁决。
  */
+export function validateNode(node: EditorNode): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const desc = node.data.nodeType;
+  // 节点级权限（restrict）：能力条目本地校验（服务端 validate 仍是最终裁决）
+  const nodePerms = node.data?.permissions;
+  if (nodePerms?.mode === "restrict") {
+    for (const msg of validateCapabilities(nodePerms.allow)) {
+      errors.push({ nodeId: node.id, permission: true, message: `节点「${node.id}」权限：${msg}` });
+    }
+  }
+  // condition 的必填有两种写法（多分支 cases / 旧版单条件 expr）：按它自己的规则校验
+  if (desc.type === "condition") {
+    const problem = conditionCasesError(node.data.params);
+    if (problem) errors.push({ nodeId: node.id, message: `节点「${node.id}」${problem}` });
+  } else {
+    // required 参数非空（undefined / null / 空串视为缺失）
+    for (const key of desc.params_schema.required ?? []) {
+      const v = node.data.params[key];
+      if (v === undefined || v === null || v === "") {
+        const label = desc.params_schema.properties?.[key]?.["x-label"] ?? key;
+        errors.push({ nodeId: node.id, message: `节点「${node.id}」缺少必填参数 ${label}` });
+      }
+    }
+  }
+  return errors;
+}
+
 export function validateDefinition(
+  nodes: EditorNode[],
+  edges: EditorEdge[],
+  nodeTypes: NodeTypeDesc[],
+) {
+  return [
+    ...validateTopology(nodes, edges, nodeTypes),
+    ...nodes.flatMap((n) => (n.data?.nodeType ? validateNode(n) : [])),
+  ];
+}
+
+export function validateTopology(
   nodes: EditorNode[],
   edges: EditorEdge[],
   nodeTypes: NodeTypeDesc[],
@@ -44,27 +82,6 @@ export function validateDefinition(
     if (!desc || !typeOf.has(desc.type)) {
       errors.push({ nodeId: node.id, message: `节点 ${node.id} 的类型未知` });
       continue;
-    }
-    // 节点级权限（restrict）：能力条目本地校验（服务端 validate 仍是最终裁决）
-    const nodePerms = node.data?.permissions;
-    if (nodePerms?.mode === "restrict") {
-      for (const msg of validateCapabilities(nodePerms.allow)) {
-        errors.push({ nodeId: node.id, permission: true, message: `节点「${node.id}」权限：${msg}` });
-      }
-    }
-    // condition 的必填有两种写法（多分支 cases / 旧版单条件 expr）：按它自己的规则校验
-    if (desc.type === "condition") {
-      const problem = conditionCasesError(node.data.params);
-      if (problem) errors.push({ nodeId: node.id, message: `节点「${node.id}」${problem}` });
-    } else {
-      // required 参数非空（undefined / null / 空串视为缺失）
-      for (const key of desc.params_schema.required ?? []) {
-        const v = node.data.params[key];
-        if (v === undefined || v === null || v === "") {
-          const label = desc.params_schema.properties?.[key]?.["x-label"] ?? key;
-          errors.push({ nodeId: node.id, message: `节点「${node.id}」缺少必填参数 ${label}` });
-        }
-      }
     }
   }
   // max_instances 上限
@@ -119,8 +136,10 @@ export function validateDefinition(
         });
       }
     }
-    incoming.set(e.target, [...(incoming.get(e.target) ?? []), e]);
-    outgoing.set(e.source, [...(outgoing.get(e.source) ?? []), e]);
+    if (!incoming.has(e.target)) incoming.set(e.target, []);
+    if (!outgoing.has(e.source)) outgoing.set(e.source, []);
+    incoming.get(e.target)!.push(e);
+    outgoing.get(e.source)!.push(e);
   }
 
   for (const node of nodes) {
@@ -141,9 +160,8 @@ export function validateDefinition(
   );
   const queue = nodes.filter((n) => indegree.get(n.id) === 0).map((n) => n.id);
   let sorted = 0;
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    sorted++;
+  while (sorted < queue.length) {
+    const id = queue[sorted++];
     for (const e of outgoing.get(id) ?? []) {
       const d = (indegree.get(e.target) ?? 0) - 1;
       indegree.set(e.target, d);

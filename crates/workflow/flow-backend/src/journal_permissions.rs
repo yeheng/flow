@@ -681,9 +681,8 @@ pub const BUNDLED_PLUGIN_IDS: [&str; 2] = ["harness-agent", "llm"];
 impl JournalBackend {
     /// `permissions.grant`：按当前发现/内置的自定义节点包内容身份写入授予事实。
     ///
-    /// `capability_ids = None` = 全部声明能力；`Some(ids)` = 子集（required
-    /// 缺失时警告由 UI 侧提示，服务端按交集记录）。legacy 自定义节点包用
-    /// `legacy_confirm = true` 记录显式风险确认。
+    /// `capability_ids = None` = 全部声明能力；`Some(ids)` = 子集，必须包含全部必需项且不能包含未知项。
+    /// legacy 自定义节点包用 `legacy_confirm = true` 记录显式风险确认。
     ///
     /// # Errors
     /// 自定义节点包不存在 / 声明非 legacy 却要求 legacy 确认 → `NotFound`/`Invalid`。
@@ -693,6 +692,18 @@ impl JournalBackend {
         capability_ids: Option<Vec<String>>,
         legacy_confirm: bool,
         request_id: &str,
+    ) -> Result<CommandReceipt> {
+        self.plugin_grant_checked(plugin_id, capability_ids, legacy_confirm, request_id, None)
+            .await
+    }
+
+    pub async fn plugin_grant_checked(
+        &self,
+        plugin_id: &str,
+        capability_ids: Option<Vec<String>>,
+        legacy_confirm: bool,
+        request_id: &str,
+        expected_hash: Option<&str>,
     ) -> Result<CommandReceipt> {
         let selected_id = plugin_id.to_owned();
         let defaults = self.custom_node_defaults();
@@ -712,6 +723,22 @@ impl JournalBackend {
                 flow_journal::Error::NotFound(format!("plugin {plugin_id} not deployed")).into(),
             );
         };
+        if expected_hash.is_some_and(|expected| expected != identity.content_hash) {
+            return Err(conflict("自定义节点包内容已变化，请刷新后重新审核").into());
+        }
+        self.record_plugin_grant(identity, capability_ids, legacy_confirm, request_id, false)
+            .await
+    }
+
+    async fn record_plugin_grant(
+        &self,
+        identity: crate::custom_node_registry::CustomNodeIdentity,
+        capability_ids: Option<Vec<String>>,
+        legacy_confirm: bool,
+        request_id: &str,
+        automatic: bool,
+    ) -> Result<CommandReceipt> {
+        let plugin_id = &identity.plugin_id;
         let request = json!({
             "plugin_id": plugin_id,
             "content_hash": identity.content_hash,
@@ -720,12 +747,22 @@ impl JournalBackend {
         });
         let scope = format!("permissions.grant:{plugin_id}");
         self.command(&scope, Some(request_id), &request, move |state| {
-            let grant = build_grant(&identity, &capability_ids, legacy_confirm, state)?;
+            if automatic {
+                let key = flow_domain::journal_state::PluginGrant::key(
+                    &identity.plugin_id,
+                    &identity.content_hash,
+                );
+                if let Some(existing) = state.plugin_grants.get(&key) {
+                    return Ok((vec![], serde_json::to_value(existing)?));
+                }
+            }
+            let mut grant = build_grant(&identity, &capability_ids, legacy_confirm)?;
+            grant.granted_at = crate::journal_commands::now();
             let mut event = Event::new(
                 EventKind::PluginGrantUpserted,
                 serde_json::to_value(&grant)?,
             );
-            event.payload["granted_at"] = json!(crate::journal_commands::now());
+            event.payload["grant_origin"] = json!(if automatic { "bundled" } else { "admin" });
             Ok((vec![event], serde_json::to_value(&grant)?))
         })
         .await
@@ -734,7 +771,11 @@ impl JournalBackend {
     /// 启动期内置自定义节点包自动授予（幂等；不覆盖已有人工授予）。
     pub async fn ensure_bundled_grants(&self) {
         for plugin_id in BUNDLED_PLUGIN_IDS {
-            let Some(identity) = crate::custom_node_registry::bundled_or_discovered(plugin_id)
+            use crate::custom_node_registry::{bundled_identity, ManifestPermissionsSource};
+            let Ok(Some(identity)) = tokio::task::spawn_blocking(move || {
+                bundled_identity(plugin_id, ManifestPermissionsSource::Bundled)
+            })
+            .await
             else {
                 continue;
             };
@@ -746,13 +787,16 @@ impl JournalBackend {
             if already {
                 continue;
             }
-            let request_id = format!("autogrant-{key}");
+            if identity.legacy {
+                continue;
+            }
+            let request_id = format!("bundled-grant-v2-{key}");
             match self
-                .plugin_grant(plugin_id, None, identity.legacy, &request_id)
+                .record_plugin_grant(identity, None, false, &request_id, true)
                 .await
             {
-                Ok(_) => tracing::info!(plugin = plugin_id, hash = %identity.content_hash,
-                    "内置自定义节点包能力已自动授予（升级后哈希变化需重新授予）"),
+                Ok(_) => tracing::info!(plugin = plugin_id, %key,
+                    "内置自定义节点包能力已自动授予"),
                 Err(error) => tracing::warn!(plugin = plugin_id, %error,
                     "内置自定义节点包自动授予失败；权限工作流中该自定义节点包将被拒绝"),
             }
@@ -765,9 +809,13 @@ fn build_grant(
     identity: &crate::custom_node_registry::CustomNodeIdentity,
     capability_ids: &Option<Vec<String>>,
     legacy_confirm: bool,
-    state: &State,
 ) -> flow_journal::Result<flow_domain::journal_state::PluginGrant> {
     if identity.legacy {
+        if capability_ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
+            return Err(flow_journal::Error::Invalid(
+                "旧节点包未声明可授予的能力".into(),
+            ));
+        }
         if !legacy_confirm {
             return Err(flow_journal::Error::Invalid(format!(
                 "自定义节点包 {} 未声明 [permissions]（legacy-unrestricted）：需显式 legacy_confirm",
@@ -792,12 +840,26 @@ fn build_grant(
     let declared = identity.capabilities.clone().unwrap_or_default();
     let selected: Vec<_> = match capability_ids {
         None => declared,
-        Some(ids) => declared
-            .into_iter()
-            .filter(|cap| ids.contains(&cap.capability.id))
-            .collect(),
+        Some(ids) => {
+            for id in ids {
+                if !declared.iter().any(|e| &e.capability.id == id) {
+                    return Err(flow_journal::Error::Invalid(format!("未声明的能力 {id}")));
+                }
+            }
+            for entry in &declared {
+                if entry.required && !ids.contains(&entry.capability.id) {
+                    return Err(flow_journal::Error::Invalid(format!(
+                        "缺少必需能力 {}",
+                        entry.capability.id
+                    )));
+                }
+            }
+            declared
+                .into_iter()
+                .filter(|cap| ids.contains(&cap.capability.id))
+                .collect()
+        }
     };
-    let _ = state;
     // 授予层能力一律记为 auto：授予本身就是上限已批准，是否询问由
     // workflow/node 层决定（层间 AND：任一层 Ask 都会询问）。
     let capabilities = selected

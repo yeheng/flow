@@ -154,9 +154,8 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
             error.message.clone(),
         ))
     })?;
-    if let Err(message) =
-        flow_custom_node_sdk::protocol::handshake::check_version(params.protocol_version)
-    {
+    use flow_custom_node_sdk::Capability::*;
+    if let Err(message) = params.check_host(&[BinaryBlocks, MasterPermitV1]) {
         let response = flow_custom_node_sdk::protocol::jsonrpc::Response {
             jsonrpc: "2.0",
             id: request.id,
@@ -168,7 +167,7 @@ async fn serve(channel: Channel, token: Option<String>) -> Result<(), SessionErr
     }
     let result = flow_custom_node_sdk::protocol::handshake::InitializeResult {
         protocol_version: flow_custom_node_sdk::protocol::PROTOCOL_VERSION,
-        capabilities: vec![Capability::BinaryBlocks],
+        capabilities: vec![Capability::BinaryBlocks, Capability::MasterPermitV1],
         server_info: serde_json::json!({"name": "flow-llm-node", "version": "0.1.0"}),
         session_token: token,
     };

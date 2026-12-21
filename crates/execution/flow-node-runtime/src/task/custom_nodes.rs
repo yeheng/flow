@@ -2,6 +2,7 @@
 //! audit, transfer, and result commitments; these adapters provide node execution.
 
 use super::*;
+use flow_custom_node_sdk::NODE_OUTPUT_MAX_BYTES;
 
 use std::sync::Mutex;
 use tokio::sync::oneshot;
@@ -74,16 +75,11 @@ impl TaskRunner {
             .map_err(TaskError::Business)
     }
 
-    /// llm 自定义节点包会话错误 → TaskError：Setup（环境）按 Invalid——但授权已
-    /// 提交，许可已落 journal，环境失败同样意味着「副作用状态未知」，统一
-    /// Uncertain 是保守正确的方向。
-    fn llm_session_error(error: crate::custom_node_session::CustomNodeSessionError) -> TaskError {
-        match error {
-            crate::custom_node_session::CustomNodeSessionError::Setup(message)
-            | crate::custom_node_session::CustomNodeSessionError::Invoke(message) => {
-                TaskError::Uncertain(format!("llm plugin session failed: {message}"))
-            }
-        }
+    // Once the permit is durable, transport errors must not trigger a blind retry.
+    fn session_error(error: crate::custom_node_session::CustomNodeSessionError) -> TaskError {
+        use crate::custom_node_session::CustomNodeSessionError::{Invoke, Setup};
+        let (Setup(message) | Invoke(message)) = error;
+        TaskError::Uncertain(format!("plugin session failed: {message}"))
     }
 
     /// Send one already-authorized model request through the llm plugin.
@@ -115,9 +111,12 @@ impl TaskRunner {
             "timeout_ms": timeout_ms,
             "credential": credential,
         });
-        let mut session = crate::custom_node_session::open(&plugin, true)
-            .await
-            .map_err(Self::llm_session_error)?;
+        let mut session = crate::custom_node_session::open(
+            &plugin,
+            &[flow_custom_node_sdk::Capability::BinaryBlocks],
+        )
+        .await
+        .map_err(Self::session_error)?;
         let outcome = crate::custom_node_session::invoke(
             &mut session,
             &plugin.invoke_method,
@@ -129,7 +128,7 @@ impl TaskRunner {
             Ok(outcome) => outcome,
             Err(error) => {
                 let _ = session.shutdown().await;
-                return Err(Self::llm_session_error(error));
+                return Err(Self::session_error(error));
             }
         };
         let _ = session.shutdown().await;
@@ -195,18 +194,7 @@ impl TaskRunner {
             .filter(|_| !self.is_regression())
         {
             logger.info("已有捕获的 operation outcome，不重复调用自定义节点包（恢复）");
-            let outcome: StoredValue =
-                serde_json::from_value(outcome_value).map_err(TaskError::from)?;
-            let output = match outcome {
-                StoredValue::Inline(value) => value,
-                StoredValue::Ref(_) => {
-                    return Err(TaskError::Invalid("plugin outcome must be inline".into()))
-                }
-            };
-            return Ok(ResultOutcome::Success {
-                output: StoredValue::Inline(output),
-                branch: None,
-            });
+            return plugin_result(serde_json::from_value(outcome_value).map_err(TaskError::from)?);
         }
         let plugin = match self.plugins.resolve(&node.node_type) {
             Some(plugin) => plugin.clone(),
@@ -242,6 +230,9 @@ impl TaskRunner {
             },
             "params": params,
         });
+        if self.is_regression() {
+            return plugin_result(self.fixture_outcome(&request)?);
+        }
         let credentials = self.authorize_operation(request).await?;
         // Widget::Secret 字段按名取值注入（I37：全部需求获准后才解析）。
         let mut params = params;
@@ -278,30 +269,46 @@ impl TaskRunner {
             .unwrap_or(60_000)
             .clamp(1, flow_engine::exec::HTTP_TIMEOUT_MAX_MS);
         let invoke_params = json!({"params": params});
-        let mut session = crate::custom_node_session::open(&plugin, false)
-            .await
-            .map_err(Self::llm_session_error)?;
-        let outcome = crate::custom_node_session::invoke(
-            &mut session,
-            &plugin.invoke_method,
-            invoke_params,
-            |_| {},
-        )
-        .await;
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                let _ = session.shutdown().await;
-                return Err(Self::llm_session_error(error));
-            }
+        // Approval and process startup have independent deadlines. After sending
+        // invoke, timeout/cancellation cannot prove whether effects happened.
+        let uncertain =
+            |reason: &str| TaskError::Uncertain(format!("plugin {}: {reason}", plugin.plugin_id));
+        let mut session = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return Err(uncertain("cancelled before invoke")),
+            result = crate::custom_node_session::open(&plugin, &[]) => match result {
+                Ok(session) => session,
+                Err(crate::custom_node_session::CustomNodeSessionError::Setup(reason)) => {
+                    return self.commit_plugin_failure(audit, format!("plugin {} setup failed: {reason}", plugin.plugin_id)).await;
+                }
+                Err(error) => return Err(Self::session_error(error)),
+            },
         };
-        let _ = session.shutdown().await;
+        let result = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(uncertain("invoke cancelled")),
+            result = tokio::time::timeout(Duration::from_millis(timeout_ms),
+                crate::custom_node_session::invoke(&mut session, &plugin.invoke_method, invoke_params, |_| {})) =>
+                match result {
+                    Err(_) => Err(uncertain(&format!("invoke timed out after {timeout_ms} ms"))),
+                    Ok(result) => result.map_err(Self::session_error),
+                },
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), session.shutdown()).await;
+        let outcome = result?;
         let result = match outcome.error {
             None => outcome.result,
             // 按码分派：确定类闭集（-32024 环境缺失）→ Business 直接失败；
             // 其余 → Uncertain（授权已提交，副作用状态未知）。见
             // `custom_node_invoke_error`。
-            Some(error) => return Err(custom_node_invoke_error(&plugin.plugin_id, &error)),
+            Some(error) => {
+                return match custom_node_invoke_error(&plugin.plugin_id, &error) {
+                    TaskError::Business(message) => {
+                        self.commit_plugin_failure(audit, message).await
+                    }
+                    other => Err(other),
+                }
+            }
         }
         .ok_or_else(|| {
             TaskError::Uncertain(format!(
@@ -309,23 +316,40 @@ impl TaskRunner {
                 plugin.plugin_id
             ))
         })?;
-        let output_value = result["output"].clone();
-        if output_value.is_null() {
-            return Err(TaskError::Uncertain(
-                "plugin response missing `output`".into(),
-            ));
-        }
+        let output_value = result
+            .get("output")
+            .ok_or_else(|| uncertain("response missing output"))?;
         logger.info(format!(
             "← 自定义节点包 {}（{}ms）",
             plugin.plugin_id,
             started.elapsed().as_millis()
         ));
-        let _ = timeout_ms;
-        let output = store_value(audit, &self.journal_id, &output_value, 8 * 1024 * 1024).await?;
+        // Keep user JSON out of the two reserved inline outcome shapes.
+        let output =
+            if output_value.get("body_raw").is_some() || output_value.get(PLUGIN_ERROR).is_some() {
+                let bytes = flow_facts::codec::bounded_json(output_value, NODE_OUTPUT_MAX_BYTES)?;
+                flow_facts::codec::validate_depth(output_value, 0)?;
+                crate::transfer::store_bytes_ref(audit, &self.journal_id, &bytes, ValueCodec::Json)
+                    .await?
+            } else {
+                store_value(audit, &self.journal_id, output_value, NODE_OUTPUT_MAX_BYTES).await?
+            };
+        let seq = audit.push("operation_outcome", json!({"outcome": output}))?;
+        audit.await_durable(seq, &self.cancel).await?;
         Ok(ResultOutcome::Success {
             output,
             branch: None,
         })
+    }
+
+    async fn commit_plugin_failure(
+        &mut self,
+        audit: &mut AuditStream,
+        message: String,
+    ) -> Result<ResultOutcome, TaskError> {
+        let message = bounded_control_text(message);
+        let outcome = StoredValue::inline(json!({(PLUGIN_ERROR): message}))?;
+        self.commit_operation_failure(outcome, audit, message).await
     }
 
     /// 内联 harness agent。沿用统一授权、Outcome 与回归协议；本次任务
@@ -478,7 +502,7 @@ impl TaskRunner {
                 ),
             }))?;
             return self
-                .commit_agent_failure(
+                .commit_operation_failure(
                     outcome,
                     audit,
                     format!("harness agent credential missing: {}", agent_params.api_key),
@@ -519,7 +543,7 @@ impl TaskRunner {
     /// 超时/取消传播 Uncertain，随后回收整个执行器会话。
     ///
     /// # Errors
-    /// 装配失败以 `Business`（经 `commit_agent_failure` 落 outcome）收口；
+    /// 装配失败以 `Business`（经 `commit_operation_failure` 落 outcome）收口；
     /// 回合失败以 `Uncertain` 收口。
     #[allow(clippy::too_many_arguments)]
     async fn agent_run(
@@ -554,7 +578,7 @@ impl TaskRunner {
                     "harness 自定义节点包未注册：执行器启动时未找到默认二进制或 manifest（见启动日志）"
                 }))?;
                 return self
-                    .commit_agent_failure(
+                    .commit_operation_failure(
                         outcome,
                         audit,
                         "harness plugin registration missing".into(),
@@ -628,7 +652,7 @@ impl TaskRunner {
                 // 再以 Business 收口（重试无意义）。
                 let outcome = StoredValue::inline(json!({ "agent_error": message }))?;
                 return self
-                    .commit_agent_failure(
+                    .commit_operation_failure(
                         outcome,
                         audit,
                         format!("harness agent assembly failed: {message}"),
@@ -742,12 +766,9 @@ impl TaskRunner {
         store_value(audit, &self.journal_id, &output, 8 * 1024 * 1024).await
     }
 
-    /// 落一个封闭失败 outcome（B/C 形状）并以 Business 收口；恢复路径经
-    /// [`Self::agent_output_from_outcome`] 重放同一失败文案。
-    ///
     /// 先落 outcome 再报错：恢复期才能重放出同样的失败，而不是变成
     /// 一次「结果未知」的人工裁决。
-    async fn commit_agent_failure(
+    async fn commit_operation_failure(
         &mut self,
         outcome: StoredValue,
         audit: &mut AuditStream,
@@ -760,6 +781,20 @@ impl TaskRunner {
         audit.await_durable(outcome_seq, &self.cancel).await?;
         Err(TaskError::Business(message))
     }
+}
+
+const PLUGIN_ERROR: &str = "_flow_plugin_error";
+
+fn plugin_result(output: StoredValue) -> Result<ResultOutcome, TaskError> {
+    if let StoredValue::Inline(value) = &output {
+        if let Some(message) = value.get(PLUGIN_ERROR).and_then(Value::as_str) {
+            return Err(TaskError::Business(message.to_owned()));
+        }
+    }
+    Ok(ResultOutcome::Success {
+        output,
+        branch: None,
+    })
 }
 
 /// 控制帧预算预检（postcard 编码长度）。

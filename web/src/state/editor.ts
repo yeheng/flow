@@ -19,8 +19,13 @@ import { confirmDialog } from "./modal";
 import { overlaysOf } from "./overlays";
 import { staleGuard } from "./stale";
 import { toast } from "./toast";
-import { validateDefinition, type ValidationError } from "./validation";
-import { CONDITION_ELSE_PORT, conditionPorts, isLegacyCondition, type ConditionCase } from "./condition";
+import { validateTopology, validateNode, type ValidationError } from "./validation";
+import {
+  CONDITION_ELSE_PORT,
+  conditionPorts,
+  isLegacyCondition,
+  type ConditionCase,
+} from "./condition";
 import { nodeSourcePorts } from "./ports";
 export { nodeSourcePorts, sourcePortsOf } from "./ports";
 
@@ -189,6 +194,18 @@ export const dirty = computed(() => {
     editor.nodes.some((n, i) => rowKey(nodeKeys, n, () => nodeDefinition(n)) !== saved.nodes[i]) ||
     editor.edges.some((e, i) => rowKey(edgeKeys, e, () => edgeDefinition(e)) !== saved.edges[i]);
 });
+
+// Reuse the dirty check's per-row cache. No graph serialization on each pointer move.
+export function watchDefinition(onChange: () => void) {
+  return watch(
+    [
+      () => editor.nodes.map((n) => rowKey(nodeKeys, n, () => nodeDefinition(n))),
+      () => editor.edges.map((e) => rowKey(edgeKeys, e, () => edgeDefinition(e))),
+      definitionOptionsKey,
+    ],
+    onChange,
+  );
+}
 
 /** 把当前画布记为保存点（加载/保存成功后调用；测试也可直接使用） */
 export function markSaved(): void {
@@ -919,29 +936,37 @@ export const validationErrors = ref<ValidationError[]>([]);
 /** 顶部条错误列表 popover 开关（保存被拦时自动展开） */
 export const validationUi = reactive({ open: false });
 
-let validationTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  [() => editor.nodes, () => editor.edges, () => editor.definitionOptions.permissions, () => editor.nodeTypes],
-  () => {
-    if (validationTimer) clearTimeout(validationTimer);
-    validationTimer = setTimeout(() => {
-      validateNow();
-    }, 150);
-  },
-  { deep: true, immediate: true },
-);
-
-/** 同步重算（保存门禁用，不等 debounce） */
-export function validateNow(): ValidationError[] {
-  const errors = validateDefinition(editor.nodes, editor.edges, editor.nodeTypes);
+// Geometry and selection changes do not invalidate topology or parameter checks.
+const topology = computed(() => validateTopology(editor.nodes, editor.edges, editor.nodeTypes));
+const checks = new WeakMap<EditorNode, ComputedRef<ValidationError[]>>();
+const issues = computed(() => {
+  const errors = topology.value.slice();
+  for (const node of editor.nodes) {
+    let check = checks.get(node);
+    if (!check) {
+      check = computed(() => (node.data?.nodeType ? validateNode(node) : []));
+      checks.set(node, check);
+    }
+    errors.push(...check.value);
+  }
   const permissions = editor.definitionOptions.permissions;
   if (permissions) {
     for (const message of validateCapabilities(permissions.allow)) {
       errors.push({ permission: true, message: `工作流权限：${message}` });
     }
   }
-  validationErrors.value = errors;
-  return validationErrors.value;
+  return errors;
+});
+watch(
+  issues,
+  (errors) => {
+    validationErrors.value = errors;
+  },
+  { immediate: true },
+);
+export function validateNow(): ValidationError[] {
+  validationErrors.value = issues.value;
+  return issues.value;
 }
 
 /** 单个节点的首条校验错误（画布标红/角标用） */

@@ -78,6 +78,27 @@ pub struct PermissionRequestResult {
     pub operation_id: String,
 }
 
+impl InitializeParams {
+    /// Reject an incompatible host before accepting an invocation.
+    pub fn check_host(&self, required: &[Capability]) -> Result<(), String> {
+        check_version(self.protocol_version)?;
+        require_capabilities(&self.capabilities, required)
+    }
+}
+
+/// Required features must be present on both peers, regardless of minor version.
+pub fn require_capabilities(offered: &[Capability], required: &[Capability]) -> Result<(), String> {
+    for feature in required {
+        if !offered.contains(feature) {
+            return Err(format!(
+                "missing required capability {}",
+                serde_json::json!(feature)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 一个能力目录：可序列化的能力集合。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilitySet(pub Vec<Capability>);
@@ -214,6 +235,19 @@ mod tests {
     use super::*;
     use crate::protocol::jsonrpc::Message;
     use serde_json::json;
+
+    #[test]
+    fn required_features_are_checked_independently() {
+        use Capability::*;
+        assert!(require_capabilities(&[BinaryBlocks], &[MasterPermitV1])
+            .unwrap_err()
+            .contains("master_permit_v1"));
+        assert!(
+            require_capabilities(&[MasterPermitV1], &[MasterPermitV1, ReverseRequests]).is_err()
+        );
+        assert!(require_capabilities(&[MasterPermitV1, BinaryBlocks], &[MasterPermitV1]).is_ok());
+        assert!(require_capabilities(&[], &[]).is_ok());
+    }
 
     #[test]
     fn initialize_roundtrip_and_version_gate() {

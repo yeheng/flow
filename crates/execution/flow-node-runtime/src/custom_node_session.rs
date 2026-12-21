@@ -68,7 +68,7 @@ pub(super) struct InvokeOutcome {
 /// 握手含版本门 + 令牌回验（wire.md §3）与 `binary_blocks` 能力协商。
 pub(super) async fn open(
     plugin: &RegisteredCustomNode,
-    require_binary_blocks: bool,
+    role_features: &[flow_custom_node_sdk::Capability],
 ) -> Result<Session, CustomNodeSessionError> {
     let root = match &plugin.source {
         crate::custom_node_registry::RegistrationSource::Manifest(path) => path
@@ -126,11 +126,9 @@ pub(super) async fn open(
 
     drop(publication_lease);
 
-    let mut capabilities =
-        vec![flow_custom_node_sdk::protocol::handshake::Capability::MasterPermitV1];
-    if require_binary_blocks {
-        capabilities.push(flow_custom_node_sdk::protocol::handshake::Capability::BinaryBlocks);
-    }
+    use flow_custom_node_sdk::Capability;
+    let mut capabilities = vec![Capability::MasterPermitV1];
+    capabilities.extend_from_slice(role_features);
     let params = InitializeParams {
         protocol_version: PROTOCOL_VERSION,
         capabilities,
@@ -181,15 +179,20 @@ pub(super) async fn open(
     // 双方均无令牌（expected_token = None），直接通过。
     verify_session_token(expected_token.as_deref(), &result)
         .map_err(|error| CustomNodeSessionError::Setup(error.message))?;
-    if require_binary_blocks
-        && !result
-            .capabilities
-            .contains(&flow_custom_node_sdk::protocol::handshake::Capability::BinaryBlocks)
-    {
+    let required = if plugin.requires_master_permit {
+        &params.capabilities[..]
+    } else {
+        role_features
+    };
+    if let Err(reason) = flow_custom_node_sdk::protocol::handshake::require_capabilities(
+        &result.capabilities,
+        required,
+    ) {
         let _ = session.shutdown().await;
-        return Err(CustomNodeSessionError::Setup(
-            "plugin lacks binary_blocks capability required by this invoke".into(),
-        ));
+        return Err(CustomNodeSessionError::Setup(format!(
+            "plugin {}: {reason}",
+            plugin.plugin_id
+        )));
     }
     Ok(session)
 }

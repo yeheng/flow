@@ -1492,7 +1492,8 @@ impl State {
                 let grant: PluginGrant = serde_json::from_value(p.clone())?;
                 if grant.plugin_id.trim().is_empty()
                     || grant.content_hash.len() != 64
-                    || !grant.legacy_confirmed && grant.capabilities.is_empty()
+                    // Empty declared grants permit invocation without extra capabilities.
+                    || grant.legacy_confirmed && !grant.capabilities.is_empty()
                 {
                     return Err(invalid("malformed plugin grant"));
                 }

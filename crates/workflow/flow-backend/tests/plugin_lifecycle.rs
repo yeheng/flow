@@ -272,4 +272,8 @@ async fn managed_install_replace_uninstall_and_replay_preserve_identity_and_gran
         assert_eq!(fs::read(target.join("keep")).unwrap(), b"untouched");
     }
     backend.close().await.unwrap();
+    let report = flow_backend::projection_check::check(&temp.path().join("journal"))
+        .await
+        .unwrap();
+    assert!(report.mismatches.is_empty(), "{report:?}");
 }

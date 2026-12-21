@@ -43,8 +43,8 @@ export async function listNodeTypes(): Promise<NodeTypeDesc[]> {
 
 /** custom_nodes.list：已部署自定义节点包（manifest 发现；id/版本/节点类型/配置面/投影） */
 export async function listCustomNodes(): Promise<CustomNodePackageInfo[]> {
-  const r = await client.call<{ plugins: CustomNodePackageInfo[] }>("custom_nodes.list", {});
-  return r.plugins;
+  const r = await client.call<{ plugins: CustomNodePackageInfo[]; can_grant: boolean }>("custom_nodes.list", {});
+  return r.plugins.map((p) => ({ ...p, can_grant: r.can_grant }));
 }
 
 export interface CustomNodeMutationResult {
@@ -61,6 +61,24 @@ export function installCustomNode(source: string, replace: boolean, requestId: s
 }
 export function uninstallCustomNode(pluginId: string, stopFirst: boolean, requestId: string): Promise<CustomNodeMutationResult> {
   return client.call("custom_nodes.uninstall", { plugin_id: pluginId, stop_first: stopFirst, request_id: requestId });
+}
+
+export async function grantCustomNode(pkg: CustomNodePackageInfo, ids: string[]): Promise<void> {
+  if (!pkg.content_hash || !pkg.permissions) throw new Error("请刷新节点包清单后再审核");
+  await client.call("permissions.grant", {
+    plugin_id: pkg.id,
+    content_hash: pkg.content_hash,
+    ...(pkg.permissions.legacy ? { legacy_confirm: true } : { capability_ids: ids }),
+  });
+}
+
+export function customNodeDeployment(pluginId: string) {
+  return client.call<{
+    content_hash: string;
+    mode: "local" | "remote";
+    draining: boolean;
+    agents: Record<string, string>;
+  }>("custom_nodes.deployment", { plugin_id: pluginId });
 }
 
 /** custom_nodes.recheck：自定义节点包升级后按当前 manifest 重校验全部已发布定义 */
