@@ -121,8 +121,11 @@ impl CustomNodeRegistry {
         }
         for route in BUNDLED_ROUTES {
             if registry.resolve(route.node_type).is_none() {
+                // 打包落点错了（节点二进制不在执行器旁）只在这里有声音。
                 tracing::warn!(
                     node_type = route.node_type,
+                    sibling = route.sibling,
+                    dir = ?executor.as_deref().and_then(|exe| exe.parent()),
                     "plugin unavailable after scanning plugin directory and binary overrides"
                 );
             }
