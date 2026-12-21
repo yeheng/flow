@@ -1352,6 +1352,8 @@ version = "0.1.0"
 dependencies = [
  "flow-domain",
  "flow-facts",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1379,6 +1381,7 @@ dependencies = [
  "flow-facts",
  "flow-journal",
  "flow-policy",
+ "flow-telemetry",
  "fs2",
  "futures",
  "getrandom 0.4.3",
@@ -1600,6 +1603,16 @@ name = "flow-rpc-contract"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "flow-telemetry"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde_json",
+ "sha2 0.11.0",
+ "uuid",
 ]
 
 [[package]]
