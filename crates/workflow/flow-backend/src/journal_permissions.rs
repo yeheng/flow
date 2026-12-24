@@ -772,12 +772,29 @@ impl JournalBackend {
     pub async fn ensure_bundled_grants(&self) {
         for plugin_id in BUNDLED_PLUGIN_IDS {
             use crate::custom_node_registry::{bundled_identity, ManifestPermissionsSource};
-            let Ok(Some(identity)) = tokio::task::spawn_blocking(move || {
+            let identity = match tokio::task::spawn_blocking(move || {
                 bundled_identity(plugin_id, ManifestPermissionsSource::Bundled)
             })
             .await
-            else {
-                continue;
+            {
+                Ok(Some(identity)) => identity,
+                Ok(None) => {
+                    // 打包落点错了（sidecar 不在主程序旁）只在这里有声音：
+                    // 其余表现是用户端「没有这个节点」，日志里什么都查不到。
+                    let dir = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+                    tracing::warn!(
+                        plugin = plugin_id,
+                        ?dir,
+                        "内置自定义节点入口缺失或不可读；既不自动授予，也不会被派发"
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(plugin = plugin_id, %error, "内置自定义节点身份解析失败");
+                    continue;
+                }
             };
             let key =
                 flow_domain::journal_state::PluginGrant::key(plugin_id, &identity.content_hash);

@@ -219,8 +219,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          packages=(-p flow-cli -p flow-perf -p flow-rpc -p flow-e2e -p flow-agent -p flow-node-runtime)
-          bins=(--bin flow-cli --bin flow-perf --bin flow-journal-server --bin flow-journal-server-e2e --bin flow-agent --bin flow-executor)
+          # flow-harness-node / flow-llm-node：随包内置的自定义节点，
+          # 与 flow-executor 同目录才能走内置自动授权。
+          packages=(-p flow-cli -p flow-perf -p flow-rpc -p flow-e2e -p flow-agent -p flow-node-runtime -p flow-harness-node -p flow-llm-node)
+          bins=(--bin flow-cli --bin flow-perf --bin flow-journal-server --bin flow-journal-server-e2e --bin flow-agent --bin flow-executor --bin flow-harness-node --bin flow-llm-node)
           deps=$(cargo tree "${packages[@]}" --locked --target ${{ matrix.target }} --edges normal,build,features --invert flow-backend)
           if grep -F 'flow-backend feature "fault-injection"' <<< "$deps"; then
             exit 1
@@ -237,7 +239,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; else ext=""; fi
-          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e flow-agent flow-executor; do
+          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e flow-agent flow-executor flow-harness-node flow-llm-node; do
             cp "target/${{ matrix.target }}/release/$bin$ext" "dist/$bin$ext"
           done
       # 校验产物架构与目标一致（交叉编译配错 target 时在这里拦住）。

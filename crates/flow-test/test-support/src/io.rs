@@ -394,6 +394,19 @@ impl LocalDeployment {
         self.bin("flow-executor")
     }
 
+    /// 发行目录布局：随包内置的自定义节点与执行器同目录（自动授予只认
+    /// 执行文件的兄弟目录）。显式开关而非 copy_to 默认——多两个二进制会
+    /// 改变启动时的自动授予行为，不该污染其他用例。
+    pub fn copy_bundled_custom_nodes(&self) {
+        for (source, name) in [
+            (agent_plugin_bin(), "flow-harness-node"),
+            (llm_plugin_bin(), "flow-llm-node"),
+        ] {
+            std::fs::copy(&source, self.bin(name))
+                .unwrap_or_else(|error| panic!("copy {name}: {error}"));
+        }
+    }
+
     pub fn command(&self, program: &Path) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new(program);
         cmd.env_clear()

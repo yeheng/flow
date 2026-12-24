@@ -149,6 +149,24 @@ sh scripts/install-custom-nodes.sh
 若只有旧的 `<FLOW_HOME>/plugins`，继续从旧目录加载。常驻服务、远程发布和部署
 兼容细节见[自定义节点包的常驻服务与 Web UI](features/custom-node-services.md)。
 
+### 1.4 随发行包内置的自定义节点
+
+桌面安装包和 `flow-<版本>-<target>.zip` 里，`flow-harness-node` 与
+`flow-llm-node` 和 `flow-executor` **同目录**，清单用编译期嵌入的那份
+（`BUNDLED_ROUTES`）。启动时无需任何人工审核，能力自动授予，内容哈希
+对齐后升级也会自动重授。不需要往 `<FLOW_HOME>/custom-nodes` 拷东西。
+
+- 两个二进制必须与主程序在同一目录：自动授权和执行器路由都只看
+  `current_exe()` 的兄弟文件，`FLOW_HARNESS_NODE_BIN` / `FLOW_LLM_NODE_BIN`
+  不参与内置自动授予。缺件时启动日志有一条 warn，其余表现只是「没有这个节点」。
+- `<FLOW_HOME>/custom-nodes/<包 ID>/` 的显式部署**优先于**内置副本，
+  并且需要管理员逐个审核授予。已经拷过旧副本的机器升级后仍跑旧副本；
+  升级发行包不会清掉它们。
+- Playwright 不随发行包：它需要 Node、`npm install playwright` 和浏览器下载，
+  默认走 `scripts/install-custom-nodes.sh` 或 `custom-nodes install`。
+- 设置页的「自定义节点」只列已部署的包；内置节点不出现在列表里，但它
+  已经在调色板里可用。
+
 ---
 
 ## 2. 配置
