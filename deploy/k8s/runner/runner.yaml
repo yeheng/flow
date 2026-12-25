@@ -6,6 +6,8 @@ spec:
   serviceName: runner
   # 一台 Runner 一份身份和状态，不能靠加副本扩容。
   replicas: 1
+  # 同 workspace/master.yaml：起不来的版本退回之后能自己恢复。
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: runner

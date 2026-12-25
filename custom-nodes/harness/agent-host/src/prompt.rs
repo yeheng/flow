@@ -305,12 +305,20 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_in_git_repo_has_status() {
-        // This test runs inside the conga workspace (a git repo).
-        let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let snap = env_snapshot(cwd).await;
+        // A repo of its own: `git status` over a freshly checked out workspace
+        // can exceed GIT_TIMEOUT on a loaded CI runner.
+        let tmp = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+        std::fs::write(tmp.path().join("new.txt"), "x").unwrap();
+        let snap = env_snapshot(tmp.path()).await;
         assert!(snap.contains("Date (UTC):"));
         assert!(snap.contains("Platform:"));
-        assert!(snap.contains("Git status:"));
+        assert!(snap.contains("Git status:\n?? new.txt"), "{snap}");
     }
 
     #[tokio::test]

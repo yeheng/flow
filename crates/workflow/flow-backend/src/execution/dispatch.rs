@@ -879,8 +879,7 @@ impl DispatchRunner {
     async fn resume_held(&mut self, link: &mut DispatchLink) -> Result<()> {
         let due = self.held.as_ref().is_some_and(|(step, since)| {
             // 停机收尾不会撤回，没授权的请求再试也只会被压回来。
-            let stopping =
-                matches!(step, Held::Request(_)) && self.attempt.backend.draining();
+            let stopping = matches!(step, Held::Request(_)) && self.attempt.backend.draining();
             since.elapsed() >= HELD_RETRY && !stopping
         });
         if !due || !self.leased() {

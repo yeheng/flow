@@ -1,0 +1,9 @@
+# 增删成员改这里，合并后几秒内生效，不重启。其他分区改完要重启才生效。
+# 密钥不要写在这里，用页面上的「密钥」。
+#
+# 给成员生成一把 key：key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
+# [[api_keys]]
+# id = "user:alice"
+# token_hash = "<上面输出的 64 位十六进制>"
+# scopes = ["read", "write", "approve"]   # admin 等于能在容器里执行任意代码
+# expires_at = "2027-12-31T00:00:00Z"

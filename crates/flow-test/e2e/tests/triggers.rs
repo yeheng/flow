@@ -164,7 +164,8 @@ e2e_test!(schedule_crud_and_next_fire_at, |ctx: &mut Ctx| Box::pin(
 ));
 
 // cron 真触发：每分钟表达式 + 默认开着的调度器，一个 tick 内补上火。
-// scheduler tick 20s，等待窗口放到 60s（CI 慢机器冗余）。
+// 刚过整分时创建，要等将近 60s 才到下一个整分，再加一个 20s 的 tick，
+// 所以窗口取 90s：60s 只在运气好时够。
 e2e_test!(schedule_fires_run_with_its_input, |ctx: &mut Ctx| Box::pin(
     async move {
         let client = ctx.client().await;
@@ -182,7 +183,7 @@ e2e_test!(schedule_fires_run_with_its_input, |ctx: &mut Ctx| Box::pin(
         .await;
         assert_eq!(created["enabled"], json!(true));
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
         let run = loop {
             let list: Value = call_json(
                 &client,
@@ -195,7 +196,7 @@ e2e_test!(schedule_fires_run_with_its_input, |ctx: &mut Ctx| Box::pin(
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "60s 内 schedule 没有触发任何 run"
+                "90s 内 schedule 没有触发任何 run"
             );
             tokio::time::sleep(Duration::from_millis(500)).await;
         };

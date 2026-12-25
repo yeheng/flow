@@ -13,24 +13,13 @@ use flow_backend::journal::JournalBackend;
 use flow_dispatcher::execution_protocol::transport::FrameTransport;
 use flow_domain::journal_state::{Run, RunStatus};
 use flow_journal::JournalOptions;
+use flow_test_support::io::free_port;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
 fn temp() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("flow-wss-{}", uuid::Uuid::now_v7()))
-}
-
-fn free_ports(n: usize) -> Vec<u16> {
-    (0..n)
-        .map(|_| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port()
-        })
-        .collect()
 }
 
 fn plain_remote_options() -> flow_backend::execution::remote::RemoteOptions {
@@ -137,7 +126,7 @@ async fn wss_routes_the_exact_frozen_plugin_content() {
         .start_execution_remote_manager(manager.clone(), plain_remote_options())
         .await
         .unwrap();
-    let port = free_ports(1)[0];
+    let port = free_port();
     manager
         .listen_wss(
             format!("127.0.0.1:{port}"),
@@ -254,7 +243,7 @@ async fn wss_agent_end_to_end_business() {
     agent_ready::init();
     let root = temp();
     std::fs::create_dir_all(&root).unwrap();
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&root.join("data"), JournalOptions::default())
         .await
         .unwrap();
@@ -269,7 +258,7 @@ async fn wss_agent_end_to_end_business() {
         .unwrap();
     manager
         .listen_wss(
-            format!("127.0.0.1:{}", ports[0]),
+            format!("127.0.0.1:{}", port),
             vec![flow_backend::execution::remote::AgentCredential {
                 id: "agent-wss-1".into(),
                 token: "wss-secret".into(),
@@ -277,7 +266,7 @@ async fn wss_agent_end_to_end_business() {
         )
         .await
         .unwrap();
-    let mut agent = spawn_agent_wss(ports[0], "agent-wss-1", 2, "wss-secret");
+    let mut agent = spawn_agent_wss(port, "agent-wss-1", 2, "wss-secret");
     // 等会话注册（真实进程 TLS/WS 握手）。
     agent_ready::wait("agent-wss-1").await;
 
@@ -316,7 +305,7 @@ async fn wss_agent_end_to_end_business() {
 async fn wss_identity_comes_from_token_not_client_header() {
     let root = temp();
     std::fs::create_dir_all(&root).unwrap();
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&root.join("data"), JournalOptions::default())
         .await
         .unwrap();
@@ -331,7 +320,7 @@ async fn wss_identity_comes_from_token_not_client_header() {
         .unwrap();
     manager
         .listen_wss(
-            format!("127.0.0.1:{}", ports[0]),
+            format!("127.0.0.1:{}", port),
             vec![
                 flow_backend::execution::remote::AgentCredential {
                     id: "agent-a".into(),
@@ -345,7 +334,7 @@ async fn wss_identity_comes_from_token_not_client_header() {
         )
         .await
         .unwrap();
-    let url = format!("ws://127.0.0.1:{}/ws/agent", ports[0]);
+    let url = format!("ws://127.0.0.1:{}/ws/agent", port);
 
     let attempt = |token: Option<&str>, agent: Option<&str>| {
         let url = url.clone();
@@ -387,7 +376,7 @@ async fn wss_rejects_text_messages() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let root = temp();
     std::fs::create_dir_all(&root).unwrap();
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&root.join("data"), JournalOptions::default())
         .await
         .unwrap();
@@ -402,7 +391,7 @@ async fn wss_rejects_text_messages() {
         .unwrap();
     manager
         .listen_wss(
-            format!("127.0.0.1:{}", ports[0]),
+            format!("127.0.0.1:{}", port),
             vec![flow_backend::execution::remote::AgentCredential {
                 id: "agent-text".into(),
                 token: "tok".into(),
@@ -411,7 +400,7 @@ async fn wss_rejects_text_messages() {
         .await
         .unwrap();
 
-    let mut request = format!("ws://127.0.0.1:{}/ws/agent", ports[0])
+    let mut request = format!("ws://127.0.0.1:{}/ws/agent", port)
         .into_client_request()
         .unwrap();
     request
@@ -486,7 +475,7 @@ async fn mixed_worker_builds_route_plugins_without_consuming_builtin_capacity() 
         .start_execution_remote_manager(manager.clone(), plain_remote_options())
         .await
         .unwrap();
-    let port = free_ports(1)[0];
+    let port = free_port();
     manager
         .listen_wss(
             format!("127.0.0.1:{port}"),

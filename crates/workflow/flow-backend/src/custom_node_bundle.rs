@@ -295,8 +295,13 @@ fn sorted_entries(path: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     entries.sort();
     Ok(entries)
 }
+/// 只在 unix 需要，也只在 unix 做得到：Windows 打不开目录句柄。
 pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
-    sync_file(&fs::File::open(path)?)
+    #[cfg(unix)]
+    sync_file(&fs::File::open(path)?)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 pub(crate) fn sync_file(file: &fs::File) -> io::Result<()> {
     #[cfg(test)]

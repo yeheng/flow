@@ -17,6 +17,8 @@ spec:
   serviceName: flow
   # 永远是 1：写权等于独占这块卷。要更多算力就加 Runner。
   replicas: 1
+  # 默认策略会一直等起不来的 Pod，清单退回好版本也不换它，要人去删。
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: flow

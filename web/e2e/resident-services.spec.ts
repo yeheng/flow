@@ -36,7 +36,7 @@ test.afterAll(() => {
   for (const id of ["resident-echo", "resident-target"])
     rmSync(path.join(fixtureRoot, "custom-nodes", id), { recursive: true, force: true });
 });
-test("常驻服务：隔离页面双向通信、服务间路由及关闭后回收", async ({ page, request }) => {
+test("常驻服务：隔离页面双向通信、服务间路由及关闭后回收", async ({ page, request }, testInfo) => {
   const target = await rpc<{ instance: string }>("services.start", {
     plugin_id: "resident-target",
   });
@@ -109,7 +109,7 @@ test("常驻服务：隔离页面双向通信、服务间路由及关闭后回�
     await expect(frame.locator("pre")).toContainText('"result":{"text":"real-process-message"}');
     await expect(frame.locator("pre")).toContainText("echo.received");
     await expect(frame.locator("pre")).toContainText("host.event");
-    await panel.screenshot({ path: "/private/tmp/flow-resident-service-ui.png" });
+    await panel.screenshot({ path: testInfo.outputPath("resident-service-ui.png") });
     const isolation = await frame.locator("body").evaluate(() => {
       try {
         void window.parent.localStorage;

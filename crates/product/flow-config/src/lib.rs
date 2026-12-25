@@ -676,6 +676,9 @@ impl Config {
             }
         }
         self.harness.agent.validate()?;
+        for key in &self.api_keys {
+            key.validate()?;
+        }
         let _ = parse_addr(&self.journal.addr, "journal.addr")?;
         let _ = parse_addr(&self.journal.http_addr, "journal.http_addr")?;
         Ok(())

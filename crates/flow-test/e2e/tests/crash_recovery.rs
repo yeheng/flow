@@ -443,13 +443,25 @@ async fn a_restored_snapshot_does_nothing_until_released() {
             // 第一个 Run 占住唯一的执行位：拍快照时，后两个的调用都还没发。
             let busy = start_run(&client, &workflows[0], json!({})).await;
             stub.wait_requests(1).await;
-            let created: Value =
-                call_json(&client, "webhook.create", json!({"workflow_id": workflows[1]})).await;
+            let created: Value = call_json(
+                &client,
+                "webhook.create",
+                json!({"workflow_id": workflows[1]}),
+            )
+            .await;
             let hook = created["token"].as_str().unwrap();
             let hash = flow_test_support::permissions::sha256_hex(KEY.as_bytes());
             let patch = json!({"invoke_version": 1, "invoke_key_hash": hash});
-            call_json(&client, "webhook.change", json!({"key": hook, "patch": patch})).await;
-            let invoked = post(format!("http://{}/invoke/{hook}", ctx.http_addr()), KEY.into());
+            call_json(
+                &client,
+                "webhook.change",
+                json!({"key": hook, "patch": patch}),
+            )
+            .await;
+            let invoked = post(
+                format!("http://{}/invoke/{hook}", ctx.http_addr()),
+                KEY.into(),
+            );
             let invoked: Value = invoked.await.json().await.unwrap();
             let cancelled = invoked["run_id"].as_str().unwrap();
             let resumed = start_run(&client, &workflows[2], json!({})).await;
@@ -464,16 +476,23 @@ async fn a_restored_snapshot_does_nothing_until_released() {
                 assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
             }
             let sent = |path: &str| stub.paths().iter().filter(|sent| *sent == path).count();
-            assert_eq!((sent("/busy"), sent("/cancelled"), sent("/resumed")), (1, 1, 1));
+            assert_eq!(
+                (sent("/busy"), sent("/cancelled"), sent("/resumed")),
+                (1, 1, 1)
+            );
 
-            ctx.restore(&snapshot, &[ONE_SLOT, ("FLOW_FROZEN", "1")]).await;
+            ctx.restore(&snapshot, &[ONE_SLOT, ("FLOW_FROZEN", "1")])
+                .await;
             let client = ctx.client().await;
             for run in [&busy, cancelled, &resumed] {
                 let run = call_json(&client, "run.get.view", json!({"run_id": run})).await;
                 assert_eq!(run["run"]["status"], json!("running"), "{run}");
             }
             for (method, params) in [
-                ("run.start", json!({"workflow_id": workflows[0], "input": {}})),
+                (
+                    "run.start",
+                    json!({"workflow_id": workflows[0], "input": {}}),
+                ),
                 ("workflow.create", json!({"name": "new"})),
                 ("agents.invite", json!({"agent_id": "runner"})),
             ] {
@@ -488,7 +507,11 @@ async fn a_restored_snapshot_does_nothing_until_released() {
                 (format!("{base}/invoke/{hook}"), KEY),
                 (format!("{invocation}/signals/call"), run_token),
             ] {
-                assert_eq!(post(url.clone(), bearer.into()).await.status(), 503, "{url}");
+                assert_eq!(
+                    post(url.clone(), bearer.into()).await.status(),
+                    503,
+                    "{url}"
+                );
             }
             let runner = format!("ws://{}/workflow-agents/v1", ctx.http_addr());
             let runner = runner.into_client_request().unwrap();
@@ -512,7 +535,10 @@ async fn a_restored_snapshot_does_nothing_until_released() {
                 let run = call_json(&client, "run.get.view", json!({"run_id": run})).await;
                 assert_eq!(run["run"]["status"], json!("cancelled"), "{run}");
             }
-            assert_eq!((sent("/busy"), sent("/cancelled"), sent("/resumed")), (1, 1, 2));
+            assert_eq!(
+                (sent("/busy"), sent("/cancelled"), sent("/resumed")),
+                (1, 1, 2)
+            );
         })
     })
     .await;

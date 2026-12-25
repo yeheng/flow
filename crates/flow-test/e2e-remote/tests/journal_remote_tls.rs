@@ -10,6 +10,7 @@ use flow_backend::journal::JournalBackend;
 use flow_domain::journal_state::Run;
 use flow_domain::journal_state::RunStatus;
 use flow_journal::{JournalOptions, StoredValue};
+use flow_test_support::io::free_port;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,18 +99,6 @@ fn remote_options(
         wss_addr: None,
         wss_agents: Vec::new(),
     }
-}
-
-fn free_ports(n: usize) -> Vec<u16> {
-    (0..n)
-        .map(|_| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port()
-        })
-        .collect()
 }
 
 struct AgentProcess {
@@ -216,20 +205,18 @@ async fn tls_agent_end_to_end_business() {
     std::fs::create_dir_all(&dir).unwrap();
     let (ca, _sc, _sk, _ac, _ak) = generate_pki(&dir, "agent-tls-1");
     let _ = ca;
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&dir.join("data"), JournalOptions::default())
         .await
         .unwrap();
     backend
-        .start_execution_remote(remote_options(&dir, ports[0]))
+        .start_execution_remote(remote_options(&dir, port))
         .await
         .unwrap();
     // 确认监听可达。
-    for port in &ports[..1] {
-        let probe = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await;
-        assert!(probe.is_ok(), "listener {port} must be reachable");
-    }
-    let mut _agent = spawn_agent(&dir, ports[0], "agent-tls-1", 4);
+    let probe = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await;
+    assert!(probe.is_ok(), "listener {port} must be reachable");
+    let mut _agent = spawn_agent(&dir, port, "agent-tls-1", 4);
     // 等会话注册。
     agent_ready::wait("agent-tls-1").await;
     let workflow = install(
@@ -375,15 +362,15 @@ async fn single_task_cancel_keeps_agent_uplink_alive() {
     let dir = temp();
     std::fs::create_dir_all(&dir).unwrap();
     generate_pki(&dir, "agent-cancel");
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&dir.join("data"), JournalOptions::default())
         .await
         .unwrap();
     backend
-        .start_execution_remote(remote_options(&dir, ports[0]))
+        .start_execution_remote(remote_options(&dir, port))
         .await
         .unwrap();
-    let agent = spawn_agent(&dir, ports[0], "agent-cancel", 4);
+    let agent = spawn_agent(&dir, port, "agent-cancel", 4);
     agent_ready::wait("agent-cancel").await;
     // 挂起 HTTP：取消第一个 run 的单个任务。
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -602,15 +589,15 @@ async fn tls_sni_is_configurable_and_verified() {
     let dir = temp();
     std::fs::create_dir_all(&dir).unwrap();
     generate_pki_named(&dir, "agent-sni", "flow.internal");
-    let ports = free_ports(1);
+    let port = free_port();
     let backend = JournalBackend::open(&dir.join("data"), JournalOptions::default())
         .await
         .unwrap();
     backend
-        .start_execution_remote(remote_options(&dir, ports[0]))
+        .start_execution_remote(remote_options(&dir, port))
         .await
         .unwrap();
-    let addr = format!("127.0.0.1:{}", ports[0]);
+    let addr = format!("127.0.0.1:{}", port);
 
     // 握手层（flow-agent 客户端栈）：缺省 SNI 对 SAN=flow.internal 必须失败，
     // 显式 SNI 必须成功——校验名跟着 SNI 走，没有绕过验证的路径。
@@ -642,7 +629,7 @@ async fn tls_sni_is_configurable_and_verified() {
     assert!(handshake("flow.internal").await, "显式 SNI 必须握手成功");
 
     // 端到端：真实 agent 二进制 --sni flow.internal 注册并完成执行。
-    let mut agent = spawn_agent_with_sni(&dir, ports[0], "agent-sni", 4, Some("flow.internal"));
+    let mut agent = spawn_agent_with_sni(&dir, port, "agent-sni", 4, Some("flow.internal"));
     // 等主进程注册完成。
     agent_ready::wait("agent-sni").await;
     let workflow = install(

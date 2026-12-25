@@ -36,6 +36,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 镜像按 tag 命名，程序自报的是 Cargo.toml 里的版本，两个必须是同一个。
+      # 放在最前面：写错了一分钟内就知道，不用等全部编译完。
+      - name: tag 与版本号一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag 是 $GITHUB_REF_NAME，Cargo.toml 的版本是 $version"; exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -49,6 +59,9 @@ jobs:
       # lints 全开，一个 warning 都不放过（DESIGN.md §13 的验证命令）
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: shellcheck
+        run: shellcheck deploy/*.sh deploy/k8s/*.sh deploy/site/*.sh
 
   # ---- 测试矩阵：x86_64 + aarch64 原生各跑一遍全量 ----
   test:
@@ -221,8 +234,8 @@ jobs:
           set -euo pipefail
           # flow-harness-node / flow-llm-node：随包内置的自定义节点，
           # 与 flow-executor 同目录才能走内置自动授权。
-          packages=(-p flow-cli -p flow-perf -p flow-rpc -p flow-e2e -p flow-agent -p flow-node-runtime -p flow-harness-node -p flow-llm-node)
-          bins=(--bin flow-cli --bin flow-perf --bin flow-journal-server --bin flow-journal-server-e2e --bin flow-agent --bin flow-executor --bin flow-harness-node --bin flow-llm-node)
+          packages=(-p flow-cli -p flow-perf -p flow-rpc -p flow-e2e -p flow-agent -p flow-node-runtime -p flow-harness-node -p flow-llm-node -p flow-journal)
+          bins=(--bin flow-cli --bin flow-perf --bin flow-journal-server --bin flow-journal-server-e2e --bin flow-agent --bin flow-executor --bin flow-harness-node --bin flow-llm-node --bin flow-journal-tool)
           deps=$(cargo tree "${packages[@]}" --locked --target ${{ matrix.target }} --edges normal,build,features --invert flow-backend)
           if grep -F 'flow-backend feature "fault-injection"' <<< "$deps"; then
             exit 1
@@ -239,7 +252,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; else ext=""; fi
-          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e flow-agent flow-executor flow-harness-node flow-llm-node; do
+          for bin in flow-cli flow-perf flow-journal-server flow-journal-server-e2e flow-agent flow-executor flow-harness-node flow-llm-node flow-journal-tool; do
             cp "target/${{ matrix.target }}/release/$bin$ext" "dist/$bin$ext"
           done
       # 校验产物架构与目标一致（交叉编译配错 target 时在这里拦住）。
@@ -499,3 +512,68 @@ jobs:
       - run: npx playwright install --with-deps chromium
       # global-setup 自行 cargo build 并拉起隔离的 flow-journal-server
       - run: npm run test:e2e
+
+  # ---- 部署镜像：两个架构各自编出来，在一次性的 Kubernetes 集群里真部署一遍 ----
+  # 在 Dockerfile 里自己编译，不用上面 build 矩阵的产物：那边有 macOS，排不到
+  # runner 时会拖住发布。kind、kubectl、openssl 都是 runner 预装的。
+  images:
+    name: images (${{ matrix.arch.name }})
+    runs-on: ${{ matrix.arch.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - runner: ubuntu-24.04
+            name: amd64
+          - runner: ubuntu-24.04-arm
+            name: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建镜像
+        run: |
+          docker build -f deploy/Dockerfile --target flow -t flow:ci .
+          docker build -f deploy/Dockerfile --target gateway -t flow-gateway:ci .
+      - name: 部署冒烟
+        run: deploy/smoke.sh flow:ci flow-gateway:ci
+      # 发布的就是刚才冒烟过的这一份，不重新编译。
+      - name: 导出镜像
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save flow:ci flow-gateway:ci --output ${{ matrix.arch.name }}.tar
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: images-${{ matrix.arch.name }}
+          path: ${{ matrix.arch.name }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---- 打 v* tag 时发布：镜像推到 GHCR，部署清单挂到 Release ----
+  # 部署仓库用的就是这份清单，见 docs/KUBERNETES.md。桌面端由 release.yml 发布。
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, web, e2e, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: images-*
+          merge-multiple: true
+          path: images
+      - name: 推送镜像，生成部署清单
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          deploy/publish.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" "${GITHUB_REF_NAME#v}" images release
+      # Release 多半已由 release.yml 建好；没有就在这里建。
+      - name: 上传到 Release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "Flow $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" release/* --clobber

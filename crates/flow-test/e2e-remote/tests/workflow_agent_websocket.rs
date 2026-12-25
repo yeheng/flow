@@ -5,7 +5,12 @@ use flow_test_support::{
     io, publish_workflow, run_case_with_env, start_run, try_call_json, wait_run_terminal, Conn,
 };
 use serde_json::json;
-use std::{fs, net::SocketAddr, path::Path, time::Duration};
+use std::{
+    fs,
+    net::SocketAddr,
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -135,28 +140,45 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                         Err(Error::Http(response)) if response.status().as_u16() == expected_status
                     ));
                 }
+                // 跨度由后台线程写进日志，Run 结束时可能还没写完：等它们连成一条链再停。
+                let trace = traced_run.replace('-', "");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let text = fs::read_to_string(&log).unwrap();
+                    // 最后一行可能只写了一半。
+                    let spans: Vec<_> = text[..text.rfind('\n').unwrap_or(0)]
+                        .lines()
+                        .filter_map(|s| s.strip_prefix("FLOW_OTLP "))
+                        .map(|s| {
+                            let mut request: serde_json::Value = serde_json::from_str(s).unwrap();
+                            request["resourceSpans"][0]["scopeSpans"][0]["spans"][0].take()
+                        })
+                        .filter(|s| s["traceId"] == trace)
+                        .collect();
+                    let children = |name: &str, parent: &serde_json::Value| {
+                        spans
+                            .iter()
+                            .filter(|s| s["name"] == name && s["parentSpanId"] == *parent)
+                            .map(|s| s["spanId"].clone())
+                            .collect::<Vec<_>>()
+                    };
+                    let linked = spans
+                        .iter()
+                        .filter(|s| s["name"] == "run.import")
+                        .flat_map(|import| children("node.dispatch", &import["spanId"]))
+                        .any(|dispatch| !children("node.execute", &dispatch).is_empty());
+                    if linked {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "跨度没有连成一条链：{text}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 stop(&mut child).await;
-                let text = fs::read_to_string(log).unwrap();
-                let spans: Vec<_> = text
+                assert!(fs::read_to_string(&log)
+                    .unwrap()
                     .lines()
-                    .filter_map(|s| s.strip_prefix("FLOW_OTLP "))
-                    .map(|s| {
-                        assert!(!s.contains(saved["credential"].as_str().unwrap()));
-                        let mut request: serde_json::Value = serde_json::from_str(s).unwrap();
-                        request["resourceSpans"][0]["scopeSpans"][0]["spans"][0].take()
-                    })
-                    .collect();
-                let import = spans.iter().find(|s| s["name"] == "run.import").unwrap();
-                assert_eq!(import["traceId"], traced_run.replace('-', ""));
-                assert!(
-                    spans.iter().any(|d| d["name"] == "node.dispatch"
-                        && d["parentSpanId"] == import["spanId"]
-                        && d["traceId"] == import["traceId"]
-                        && spans.iter().any(|n| n["name"] == "node.execute"
-                            && n["parentSpanId"] == d["spanId"]
-                            && n["traceId"] == d["traceId"])),
-                    "{spans:?}"
-                );
+                    .filter(|s| s.contains("FLOW_OTLP "))
+                    .all(|s| !s.contains(saved["credential"].as_str().unwrap())));
 
                 let mut child = runner(&program, state.path()).spawn().unwrap();
                 run_and_verify(&client, &workflow_id).await;

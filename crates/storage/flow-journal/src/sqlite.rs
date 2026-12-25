@@ -18,7 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::codec::{self, Event, EventKind, Transaction};
-use crate::storage::{private_dir, sync_dir, FaultInjection, Location, SyncLatency};
+use crate::storage::{
+    lock_target, private_dir, sync_dir, FaultInjection, Location, SyncLatency, LOCK_FILE,
+};
 use crate::value::{Chunk, ValueRef};
 use crate::{invalid, Error, Result, MAX_VALUE_BYTES};
 
@@ -448,13 +450,16 @@ impl Disk {
         private_dir(root)?;
         // 排他锁是单写者边界的物理保证：两个写者同时存在时，提交序号将
         // 无法自洽。
-        let lock = File::open(root)?;
+        let lock = lock_target(root)?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .map_err(|e| Error::Conflict(format!("data directory is locked: {e}")))?;
         let path = root.join(DATABASE);
         let fresh = !path.exists();
         // 新库必须落在空目录：目录里有旧格式残留说明运维流程出错了。
-        if fresh && std::fs::read_dir(root)?.next().is_some() {
+        let leftover = |entry: std::io::Result<std::fs::DirEntry>| {
+            !entry.is_ok_and(|entry| entry.file_name() == LOCK_FILE)
+        };
+        if fresh && std::fs::read_dir(root)?.any(leftover) {
             return Err(invalid(
                 "new SQLite storage requires an empty data directory; old formats are not imported",
             ));

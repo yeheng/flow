@@ -1,4 +1,4 @@
-# 给工作区加一台 Runner。每台一个叠加层（用 nameSuffix 区分），见 ../example/team-a。
+# 给工作区加一台 Runner。每台一个叠加层（用 nameSuffix 区分），见 deploy/site/workspaces/team-a/runner-a。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

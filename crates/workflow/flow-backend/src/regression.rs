@@ -38,6 +38,9 @@ impl JournalBackend {
         overrides: BTreeMap<String, OperationFixture>,
         request_id: &str,
     ) -> Result<CommandReceipt, JournalError> {
+        // 读面直接查库，看得到刚落盘、还没发布到内存的结束状态。先等在途提交发布完，
+        // 免得调用方刚看到 baseline 结束，这里却说它没结束。
+        self.inspect_committed(|_| Ok(())).await?;
         let root = self
             .run_snapshot(baseline)
             .await?

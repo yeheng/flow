@@ -1,0 +1,41 @@
+name: deploy
+
+# 合并请求只检查；合入 main 就部署。改版本、增删工作区、增删成员都走这里。
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: channels/stable/rollout.sh --check
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: check
+    # 要能连到集群的 API。API 不对外开放时，换成内网的自托管 runner（要有 kubectl 和 openssl）。
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # 把 Secret 放在这个环境里，并限定只有 main 能用，否则能推分支的人都能拿到集群凭据。
+    environment: production
+    # 一次只跑一个，不打断正在进行的部署。
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG }}
+        run: |
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          trap 'rm -f "$KUBECONFIG"' EXIT
+          (umask 077; printf %s "$KUBECONFIG_DATA" > "$KUBECONFIG")
+          channels/stable/rollout.sh

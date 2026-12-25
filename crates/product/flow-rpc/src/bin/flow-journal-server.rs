@@ -25,9 +25,9 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// 命令行参数：统一配置文件路径。
+/// 命令行参数：用哪份配置文件，以及要不要只检查它。
 ///
-/// 只有一个参数是刻意的：产品面的一切都走统一配置文件或环境变量，bin
+/// 刻意没有别的参数：产品面的一切都走统一配置文件或环境变量，bin
 /// 不再携带第二套「启动开关」，避免「配置文件说一套、命令行说另一套」。
 #[derive(Parser)]
 #[command(
@@ -44,6 +44,11 @@ struct JournalServer {
     /// 统一配置文件路径（缺省：FLOW_CONFIG → ./flow.toml → 平台配置目录）。
     #[arg(long, global = true, env = "FLOW_CONFIG")]
     config: Option<PathBuf>,
+    /// 只检查配置文件，不启动：合法退出 0，否则打印原因、退出 1。
+    ///
+    /// 运行中的服务遇到写坏的配置会沿用上一份，要到下次重启才起不来，所以发布前要先查。
+    #[arg(long)]
+    check: bool,
 }
 
 /// 进程入口：准备运行环境后启动产品服务。
@@ -73,6 +78,9 @@ fn main() -> std::process::ExitCode {
         Ok(loaded) => loaded,
         Err(err) => return exit_fail(&err),
     };
+    if args.check {
+        return std::process::ExitCode::SUCCESS;
+    }
     // 多线程 runtime：journal 写入、投影与执行器会并发占用 CPU，
     // 单线程 runtime 会让它们互相拖慢。
     let runtime = tokio::runtime::Builder::new_multi_thread()

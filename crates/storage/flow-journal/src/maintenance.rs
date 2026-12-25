@@ -6,7 +6,7 @@
 //! 现场原样保留，目标目录要么是成品要么什么都不是。
 //! 需要它的原因：权威库的完整性必须能被独立验证，备份必须是一致快照——
 //! 边写边拷出来的库没有可用的提交水位。
-use crate::storage::{private_dir, private_file, sync_dir, Recovery};
+use crate::storage::{lock_target, private_dir, private_file, sync_dir, sync_file, Recovery};
 use crate::{invalid, Error, Result};
 use std::fs::{self, File};
 use std::io::Write;
@@ -304,8 +304,7 @@ fn copy_snapshot(source: &rusqlite::Connection, path: &Path) -> Result<()> {
         .execute_batch("PRAGMA journal_mode=DELETE;")
         .map_err(crate::sqlite::db)?;
     drop(target);
-    File::open(path)?.sync_all()?;
-    Ok(())
+    sync_file(path)
 }
 
 fn verify_dispatch(path: &Path) -> Result<()> {
@@ -442,7 +441,7 @@ pub fn upgrade(source: &Path, destination: &Path) -> Result<Recovery> {
         )
         .map_err(crate::sqlite::db)?;
     drop(target);
-    File::open(&path)?.sync_all()?;
+    sync_file(&path)?;
     let report = verify(&staging)?;
     if report.fault.is_some() {
         return Err(invalid(
@@ -484,7 +483,7 @@ pub fn checkpoint(root: &Path) -> Result<()> {
 /// # Errors
 /// 写者仍在运行时返回 `Conflict`。
 pub fn offline_lock(root: &Path) -> Result<File> {
-    let file = File::open(root)?;
+    let file = lock_target(root)?;
     fs2::FileExt::try_lock_exclusive(&file)
         .map_err(|e| Error::Conflict(format!("offline tool requires stopped writer: {e}")))?;
     Ok(file)

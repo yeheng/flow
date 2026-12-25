@@ -187,7 +187,12 @@ async fn external_callers_need_only_the_key_of_their_webhook() {
                 let hook = created["token"].as_str().unwrap().to_owned();
                 let hash = flow_test_support::permissions::sha256_hex(key.as_bytes());
                 let patch = json!({"invoke_version": pinned, "invoke_key_hash": hash});
-                call_json(&admin, "webhook.change", json!({"key": hook, "patch": patch})).await;
+                call_json(
+                    &admin,
+                    "webhook.change",
+                    json!({"key": hook, "patch": patch}),
+                )
+                .await;
                 hooks.push(hook);
             }
             // 固定版本之后又发布了新版本。
@@ -231,7 +236,10 @@ async fn external_callers_need_only_the_key_of_their_webhook() {
             ctx.rotate_token().await;
             let base = format!("http://{}", ctx.http_addr());
             let result = http
-                .get(format!("{base}{}", accepted["result_url"].as_str().unwrap()))
+                .get(format!(
+                    "{base}{}",
+                    accepted["result_url"].as_str().unwrap()
+                ))
                 .bearer_auth(accepted["run_token"].as_str().unwrap())
                 .send()
                 .await

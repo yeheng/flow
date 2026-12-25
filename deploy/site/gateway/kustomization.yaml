@@ -1,0 +1,6 @@
+# 所有工作区共用的入口，前端页面也在里面，所以跟 stable 走。云厂商负载均衡的注解写在这里。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flow-gateway
+resources:
+  - ../channels/stable/gateway

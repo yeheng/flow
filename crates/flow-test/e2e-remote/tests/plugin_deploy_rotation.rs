@@ -119,9 +119,7 @@ async fn deploy_rotates_the_local_pool_and_refreshes_live_agents() {
         .await
         .unwrap();
     let manager = AgentManager::new(remote.clone(), remote.journal().id().into(), 1);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    let addr = format!("127.0.0.1:{}", io::free_port());
     remote
         .start_execution_remote_manager(
             manager.clone(),
@@ -140,7 +138,7 @@ async fn deploy_rotates_the_local_pool_and_refreshes_live_agents() {
     let names = ["agent-a", "agent-b"];
     manager
         .listen_wss(
-            addr.to_string(),
+            addr.clone(),
             names
                 .into_iter()
                 .map(|id| AgentCredential {

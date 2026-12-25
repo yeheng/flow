@@ -214,3 +214,51 @@ async fn frozen_graph_decodes_a_dynamic_type_without_an_installed_plugin() {
     assert!(backend.cached_definition("new-run", &stored).await.is_err());
     backend.close().await.unwrap();
 }
+
+/// 提交落盘后，读面马上就能看到 run 结束，内存状态要稍后才发布。
+/// 这时发起回归要等发布完，不能误报 baseline 没结束。
+#[tokio::test]
+async fn regression_waits_until_a_committed_baseline_is_published() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = JournalBackend::open(root.path(), Default::default())
+        .await
+        .unwrap();
+    let created = backend.workflow_create("baseline", None).await.unwrap();
+    let workflow = created.result["workflow_id"].as_str().unwrap().to_string();
+    let definition = json!({
+        "nodes": [{"id": "s", "type": "start"}, {"id": "e", "type": "end"}],
+        "edges": [{"from": "s", "to": "e"}]
+    });
+    backend
+        .workflow_update(&workflow, definition, None)
+        .await
+        .unwrap();
+    backend.workflow_publish(&workflow, 1, None).await.unwrap();
+    let started = backend
+        .run_start(&workflow, None, Value::Null, "manual", None, None)
+        .await
+        .unwrap();
+    let run = started.result["run_id"].as_str().unwrap().to_string();
+    let running = backend.run_snapshot(&run).await.unwrap().unwrap();
+    backend.run_cancel(&run, None).await.unwrap();
+    let finished = backend.run_snapshot(&run).await.unwrap().unwrap();
+    assert!(!running.terminal() && finished.terminal());
+
+    // 重现窗口：库里已经结束，内存还是旧状态，提交任务仍持有决策锁。
+    let publishing = backend.begin_decision().await.unwrap();
+    backend
+        .update_state(|state| state.runs.insert(run.clone(), running))
+        .await;
+    let candidate = tokio::spawn({
+        let (backend, run) = (backend.clone(), run.clone());
+        async move { backend.run_regression(&run, None, None, "candidate").await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    backend
+        .update_state(|state| state.runs.insert(run.clone(), finished))
+        .await;
+    drop(publishing);
+
+    candidate.await.unwrap().unwrap();
+    backend.close().await.unwrap();
+}

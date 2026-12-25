@@ -391,7 +391,10 @@ pub(crate) fn check_executor(options: &IpcOptions) -> Result<()> {
 /// 只看本进程在飞的派发：等待裁决、旧 runtime 遗留的操作不会自己结束，不能等。
 /// 判据是「授权过」而不是「没结果」：结果已捕获而节点还没落账时被打断，
 /// 重启后同样要人工裁决。
-async fn external_operation_in_flight(backend: &JournalBackend, service: &ExecutionService) -> bool {
+async fn external_operation_in_flight(
+    backend: &JournalBackend,
+    service: &ExecutionService,
+) -> bool {
     backend
         .inspect(|state| {
             service.active_nodes().any(|(run, node)| {

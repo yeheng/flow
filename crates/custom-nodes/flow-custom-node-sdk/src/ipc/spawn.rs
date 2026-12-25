@@ -176,7 +176,7 @@ async fn spawn_loopback(config: SpawnConfig) -> io::Result<Session> {
     use std::time::Duration;
 
     use interprocess::local_socket::traits::tokio::Listener as _;
-    use interprocess::local_socket::{GenericNamespaced, ListenerOptions, ToNsName};
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 
     let token = config
         .challenge
@@ -184,7 +184,8 @@ async fn spawn_loopback(config: SpawnConfig) -> io::Result<Session> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "回连承载必须提供会话令牌"))?;
     let unique = random_hex(16);
     let addr = format!(r"\\.\pipe\proc-ipc-{unique}");
-    let name = addr.as_str().to_ns_name::<GenericNamespaced>()?;
+    // 按完整路径建管道：子进程拿到的就是这个地址，其他语言直接当文件打开。
+    let name = addr.as_str().to_fs_name::<GenericFilePath>()?;
 
     // listener 必须先于 spawn 建立：子进程可能秒级内就绪，晚了就会
     // 撞上「连接被拒绝」。

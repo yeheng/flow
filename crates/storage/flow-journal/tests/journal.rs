@@ -157,7 +157,6 @@ async fn slow_disk_and_full_queues_keep_both_classes_progressing() {
                 sync_delay_ms: 10,
                 ..Default::default()
             },
-            ..Default::default()
         },
     )
     .await

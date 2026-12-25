@@ -10,6 +10,7 @@
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -63,15 +64,23 @@ impl Drop for TempDir {
     }
 }
 
-/// 绑 `127.0.0.1:0` 拿到随机端口后立刻放掉。
+/// 挑一个空闲端口，给不能自报端口的监听者用。
 ///
-/// **这个端口是「建议」不是「预留」**：从放掉到被测进程真正 bind 之间存在
-/// TOCTOU 窗口，并行测试（尤其 CI 上多核 arm64）足够让另一个用例抢走它。
-/// 因此凡是「拿到端口 → spawn 进程 bind 该端口」的地方都必须配合
-/// [`wait_ready_child`] 检视子进程存活并重试，见 `PORT_RETRY_ATTEMPTS`。
+/// 从 20000..30000 里挑，三个平台的临时端口段都在它上面：别的用例绑 `127.0.0.1:0`
+/// 或对外连接都不会分到这里。同一进程内不会给出两次，所以并行用例也不会互相抢。
+/// 被测进程能自己报端口时，仍然优先用 [`spawn_reporting_ports`]。
 pub fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("绑定临时端口失败");
-    listener.local_addr().expect("读取本地地址失败").port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    // 按进程号错开起点，同时跑几个测试进程时也很难撞上。
+    let start = std::process::id().wrapping_mul(97);
+    for _ in 0..10_000 {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 20_000 + (start.wrapping_add(step) % 10_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("20000..30000 里没有空闲端口");
 }
 
 /// 端口被抢（TOCTOU）时的重试次数。

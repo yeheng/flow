@@ -93,9 +93,9 @@ pub async fn from_env() -> io::Result<Channel> {
 pub async fn connect(addr: &str) -> io::Result<Channel> {
     use interprocess::local_socket::tokio::Stream;
     use interprocess::local_socket::traits::tokio::Stream as _;
-    use interprocess::local_socket::{GenericNamespaced, ToNsName};
+    use interprocess::local_socket::{GenericFilePath, ToFsName};
 
-    let name = addr.to_ns_name::<GenericNamespaced>()?;
+    let name = addr.to_fs_name::<GenericFilePath>()?;
     Stream::connect(name).await
 }
 

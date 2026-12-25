@@ -1,6 +1,6 @@
-# 从快照恢复时，在工作区的叠加层里临时加上：
-#   components: [../../frozen]
-# 之后工作区只能查看和取消 Run。核对完删掉这行再应用，就恢复运行。
+# 从快照恢复时，在工作区的 kustomization.yaml 的 components 里临时加上：
+#   - ../../channels/stable/frozen
+# 之后工作区只能查看和取消 Run。核对完删掉这行，就恢复运行。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:

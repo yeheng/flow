@@ -98,10 +98,37 @@ pub fn scan_until(
 /// 同步目录本身。
 ///
 /// 目录项（新建文件、重命名）也要落盘：只 fsync 文件不 fsync 目录，崩溃后
-/// 可能看不到已经「创建成功」的文件。
+/// 可能看不到已经「创建成功」的文件。Windows 打不开目录句柄，目录项由 NTFS
+/// 自己的日志保证。
 pub(crate) fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
+}
+
+/// 把已经写好的文件刷到盘上。要带写权限打开：Windows 不许用只读句柄刷盘。
+pub(crate) fn sync_file(path: &Path) -> Result<()> {
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
+    Ok(())
+}
+
+/// Windows 上代替目录被锁的空文件；unix 不产生它。
+pub(crate) const LOCK_FILE: &str = "writer.lock";
+
+/// 独占数据目录时要锁的句柄：unix 锁目录本身，Windows 打不开目录，改锁里面的空文件。
+pub(crate) fn lock_target(root: &Path) -> Result<File> {
+    #[cfg(unix)]
+    let file = File::open(root)?;
+    #[cfg(not(unix))]
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(LOCK_FILE))?;
+    Ok(file)
 }
 
 /// 以私有权限打开或新建文件（0600），并拒绝符号链接目标。

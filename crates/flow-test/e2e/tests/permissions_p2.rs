@@ -655,7 +655,8 @@ async fn api_keys_follow_the_config_file_without_a_restart() {
                 let admin = ctx.client().await;
                 let stub = StubHttp::fixed(200, json!({"ok": true})).await;
                 let (workflow, _) =
-                    publish_legacy_workflow(&admin, "成员增删", governed_ask(&stub.url("/x"))).await;
+                    publish_legacy_workflow(&admin, "成员增删", governed_ask(&stub.url("/x")))
+                        .await;
                 let run = start_run(&admin, &workflow, json!({})).await;
                 wait_pending_approval(&admin, &run, "call", TIMEOUT).await;
                 let member = flow_test_support::connect(ctx.addr(), leaver).await;
@@ -666,7 +667,9 @@ async fn api_keys_follow_the_config_file_without_a_restart() {
                 let input = json!({"pad": "x".repeat(200_000)});
                 let bulky = start_run(&admin, &workflow, input).await;
                 let record = call_json(&admin, "run.get", json!({"run_id": bulky})).await;
-                let value = record["value"]["input"]["value"]["output_id"].as_str().unwrap();
+                let value = record["value"]["input"]["value"]["output_id"]
+                    .as_str()
+                    .unwrap();
                 let url = format!("http://{}/runs/{bulky}/values/{value}", ctx.http_addr());
                 let download = |key: &'static str| {
                     let request = reqwest::Client::new().get(&url).bearer_auth(key);
@@ -704,12 +707,31 @@ async fn api_keys_follow_the_config_file_without_a_restart() {
                 assert!(error.message().contains("typo"), "{error}");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 
+                // 这种文件要到重启才会让服务起不来，发布前得能查出来。
+                let check = || {
+                    std::process::Command::new(::flow_test_support::io::server_bin())
+                        .args(["--check", "--config"])
+                        .arg(&path)
+                        .output()
+                        .unwrap()
+                };
+                let output = check();
+                let reason = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !output.status.success() && reason.contains("typo"),
+                    "{reason}"
+                );
+
                 // 修好后再改配置：保留现在的成员，不带回已经删掉的。
                 std::fs::write(&path, &members).unwrap();
+                assert!(check().status.success());
                 try_call_json(&admin, "config.update", patch).await.unwrap();
                 let text = std::fs::read_to_string(&path).unwrap();
                 assert!(text.contains("journal_trigger_tick_secs = 77"), "{text}");
-                assert!(text.contains("joiner") && !text.contains("leaver"), "{text}");
+                assert!(
+                    text.contains("joiner") && !text.contains("leaver"),
+                    "{text}"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                 assert_eq!(may_read(ctx, leaver).await, Err(-32001));
                 assert_eq!(may_read(ctx, joiner).await, Ok(()));

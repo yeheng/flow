@@ -1,0 +1,46 @@
+# 流水线用的账号，由集群管理员应用一次：kubectl apply -f deployer.yaml
+# 没有删除权限，也读不到任何 Secret。但它能在任何命名空间建 Pod，凭据要按集群管理员的来保管。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flow-deployer
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deployer
+  namespace: flow-deployer
+---
+# 长期令牌。删掉它，流水线手里的凭据就作废。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: deployer
+  namespace: flow-deployer
+  annotations:
+    kubernetes.io/service-account.name: deployer
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flow-deployer
+rules:
+  - {apiGroups: [""], resources: [namespaces, services, configmaps], verbs: [get, list, create, patch]}
+  # 只能新建：第一次部署时生成管理令牌。
+  - {apiGroups: [""], resources: [secrets], verbs: [create]}
+  - {apiGroups: [""], resources: [pods], verbs: [get, patch]}
+  - {apiGroups: [apps], resources: [statefulsets, deployments], verbs: [get, list, watch, create, patch]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch]}
+  - {apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [get, create, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flow-deployer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: flow-deployer
+subjects:
+  - {kind: ServiceAccount, name: deployer, namespace: flow-deployer}

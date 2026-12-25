@@ -653,7 +653,10 @@ async fn run_stats_counts_exactly_and_groups_by_workflow() {
     assert_eq!(all["result"]["by_status"]["succeeded"], 3);
     let hourly = all["result"]["hourly"].as_array().unwrap();
     assert_eq!(hourly.len(), 24);
-    assert_eq!(hourly.iter().map(|h| h[1].as_i64().unwrap()).sum::<i64>(), 3);
+    assert_eq!(
+        hourly.iter().map(|h| h[1].as_i64().unwrap()).sum::<i64>(),
+        3
+    );
     let by_workflow = all["result"]["by_workflow"].as_array().unwrap();
     assert_eq!(by_workflow.len(), 2, "{all}");
     let group = |wf: &str| {
