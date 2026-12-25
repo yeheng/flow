@@ -1128,6 +1128,73 @@ mod regression_tests {
         backend.close().await.unwrap();
     }
 
+    /// 替 Master 答凭据请求：前 `pending` 次答「等人工批准」，之后放行。返回问过的次数。
+    fn answer_after_approval(
+        mut master: tokio::sync::mpsc::Receiver<crate::workflow_agent_control::ControlCall>,
+        pending: usize,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = asked.clone();
+        tokio::spawn(async move {
+            while let Some(call) = master.recv().await {
+                let seen = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                crate::workflow_run::test_support::answer(
+                    call,
+                    if seen < pending { 409 } else { 200 },
+                );
+            }
+        });
+        asked
+    }
+
+    /// 等到问过第 `n` 次，返回从调用起过了多久。
+    async fn wait_for_asks(asked: &std::sync::atomic::AtomicUsize, n: usize) -> Duration {
+        let started = tokio::time::Instant::now();
+        while asked.load(std::sync::atomic::Ordering::SeqCst) < n {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "10 秒内没问到第 {n} 次"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        started.elapsed()
+    }
+
+    /// 等人工批准时不要每 250ms 问一次 Master：间隔逐次拉长。放行后照常执行，外呼只发生一次。
+    #[tokio::test]
+    async fn waiting_for_approval_asks_the_master_less_and_less_often() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runner =
+            crate::workflow_run::test_support::DelegatedRunner::open(root.path()).await;
+        let (url, hits, release) = gated_http().await;
+        let id = runner.assign(call_then_compute(&url)).await;
+        let (_, unused) = tokio::sync::mpsc::channel(1);
+        let asked = answer_after_approval(std::mem::replace(&mut runner.master, unused), 3);
+        let backend = runner.backend.clone();
+        start_local(&backend, 2).await;
+        let _online = runner.stay_online(&id).await;
+
+        // 前 3 次都答「等批准」。等到问完第 3 次，再量它到第 4 次的间隔：
+        // 逐次加倍后是 1 秒左右；固定 250ms 的话只有 0.25 到 0.35 秒。
+        wait_for_asks(&asked, 3).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "没放行之前不外呼"
+        );
+        let gap = wait_for_asks(&asked, 4).await;
+        assert!(
+            gap >= Duration::from_millis(800),
+            "第 3、4 次只隔了 {gap:?}"
+        );
+
+        release.send_replace(true);
+        let run = terminal(&backend, &id).await;
+        assert_eq!(run.status, RunStatus::Succeeded, "run={run:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        backend.close().await.unwrap();
+    }
+
     /// 观测管道回归：生命周期行 + console 行都到齐，且归属正确的节点。
     /// （跨通道乱序的尾批归属由 dispatch::resolve_dispatch 兜底，此处
     /// 钉住端到端可见性。）

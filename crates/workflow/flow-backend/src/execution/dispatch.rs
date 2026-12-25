@@ -401,9 +401,12 @@ pub(crate) struct DispatchRunner {
     /// 提交通知上观察裁决、按绝对 deadline 执行 TTL；期间暂停 agent 生命周期
     /// 与远程空闲判定（人工等待不消耗执行预算）。
     pending_approval: Option<PendingApproval>,
-    /// 等在线租约或 Master 答复的一步，附压住的时刻（只有委托给 Runner 的
-    /// Run 会用到）。留在主循环里等，取消、会话死亡和截止时间才照常被处理。
-    held: Option<(Held, tokio::time::Instant)>,
+    /// 等在线租约或 Master 答复的一步（只有委托给 Runner 的 Run 会用到）。
+    /// 留在主循环里等，取消、会话死亡和截止时间才照常被处理。
+    held: Option<HeldStep>,
+    /// 续问时 `resume_held` 先把压住的一步取走，它问过几次记在这里，
+    /// `hold` 据此接着数。只在一次续问期间有值。
+    held_asks: Option<(MasterWait, std::mem::Discriminant<Held>, u32)>,
     /// Reverse tool calls are serial. The next call proves the preceding reply
     /// reached the executor. Keep one committed reply across link replacement.
     last_tool_reply: Option<ToolReply>,
@@ -448,11 +451,45 @@ enum MasterGrant {
     NotDelegated,
     Granted(Vec<PermitCredential>),
     /// 断线、没有租约或等人工批准：保留操作，稍后再问。
-    NotYet,
+    NotYet(MasterWait),
 }
 
-/// 再次询问 Master 的间隔。
+/// 压住一步时在等什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MasterWait {
+    /// 租约或连接恢复。恢复要立刻接上，所以一直按 250ms 问。
+    Lease,
+    /// Master 答了「等人工批准」。批准由人决定，逐次拉长间隔。
+    Approval,
+}
+
+/// 压住的一步：哪一步、从什么时候开始压、还要多久再问 Master。
+struct HeldStep {
+    step: Held,
+    since: tokio::time::Instant,
+    wait: MasterWait,
+    /// 这一步已经问过几次。
+    asks: u32,
+}
+
+/// 再次询问 Master 的间隔：等租约固定 250ms；等人工批准从 250ms 起逐次加倍，
+/// 最长 5 秒。
+///
+/// 批准由人决定，等几分钟很常见，而每次询问在 Master 上是几条 SQL 加一次策略
+/// 评估。控制通道是每台 Runner 一条、按顺序一问一答，不能让 Master 挂起等裁决：
+/// 那样同一台 Runner 上所有 Run 的续租都会被堵住，租约一过期，新外呼全停。
 const HELD_RETRY: Duration = Duration::from_millis(250);
+const HELD_RETRY_MAX: Duration = Duration::from_secs(5);
+
+fn held_retry(wait: MasterWait, asks: u32) -> Duration {
+    match wait {
+        MasterWait::Lease => HELD_RETRY,
+        MasterWait::Approval => {
+            let shift = asks.saturating_sub(1).min(5);
+            (HELD_RETRY * (1u32 << shift)).min(HELD_RETRY_MAX)
+        }
+    }
+}
 
 impl DispatchRunner {
     /// 新建一次派发的编排状态。
@@ -492,6 +529,7 @@ impl DispatchRunner {
             execution_deadline,
             pending_approval: None,
             held: None,
+            held_asks: None,
             last_tool_reply: None,
             parked: false,
         }
@@ -824,7 +862,9 @@ impl DispatchRunner {
                         // 人工审批等待暂停 agent 生命周期预算（批准后从授权时刻
                         // 重新起算，见 authorize_request）。等 Master 放行同理。
                         let awaiting_permit = self.pending_approval.is_some()
-                            || matches!(self.held, Some((Held::Request(_) | Held::Permit(_), _)));
+                            || self.held.as_ref().is_some_and(|held| {
+                                matches!(held.step, Held::Request(_) | Held::Permit(_))
+                            });
                         let deadline_exceeded = !awaiting_permit
                             && self.execution_deadline
                                 .is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
@@ -871,35 +911,60 @@ impl DispatchRunner {
             .is_none_or(|gate| gate.allows(&self.attempt.run_id))
     }
 
-    fn hold(&mut self, step: Held) {
-        self.held = Some((step, tokio::time::Instant::now()));
+    fn hold(&mut self, step: Held, wait: MasterWait) {
+        // 续问时上一步已被 resume_held 取走，次数记在 held_asks 里，接着数；
+        // 新来的一步、或换了步骤、换了在等什么，从 1 算。
+        let asks = match (self.held_asks.take(), wait) {
+            (Some((previous_wait, previous_step, asks)), wait)
+                if previous_wait == wait && previous_step == std::mem::discriminant(&step) =>
+            {
+                asks.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.held = Some(HeldStep {
+            step,
+            since: tokio::time::Instant::now(),
+            wait,
+            asks,
+        });
     }
 
     /// 租约恢复后从压住的那一步继续；仍然等不到就再压住。
     async fn resume_held(&mut self, link: &mut DispatchLink) -> Result<()> {
-        let due = self.held.as_ref().is_some_and(|(step, since)| {
+        let due = self.held.as_ref().is_some_and(|held| {
             // 停机收尾不会撤回，没授权的请求再试也只会被压回来。
-            let stopping = matches!(step, Held::Request(_)) && self.attempt.backend.draining();
-            since.elapsed() >= HELD_RETRY && !stopping
+            let stopping = matches!(held.step, Held::Request(_)) && self.attempt.backend.draining();
+            !stopping && held.since.elapsed() >= held_retry(held.wait, held.asks)
         });
         if !due || !self.leased() {
+            self.held_asks = None;
             return Ok(());
         }
-        match self.held.take() {
-            Some((Held::Request(request), _)) => self.authorize_request(request, link).await,
-            Some((Held::Permit(operation), since)) => {
+        let Some(previous) = self.held.take() else {
+            return Ok(());
+        };
+        self.held_asks = Some((
+            previous.wait,
+            std::mem::discriminant(&previous.step),
+            previous.asks,
+        ));
+        let result = match previous.step {
+            Held::Request(request) => self.authorize_request(request, link).await,
+            Held::Permit(operation) => {
                 // 执行预算从许可发出时算起，等租约的时间补回截止时刻。
                 if let Some(deadline) = &mut self.execution_deadline {
-                    *deadline += since.elapsed();
+                    *deadline += previous.since.elapsed();
                 }
                 let run = self.snapshot().await?;
                 // 作废（返回 false）说明 Run 已取消，由主循环的取消路径收尾。
                 self.deliver_permit(link, &run, &operation).await?;
                 Ok(())
             }
-            Some((Held::ToolReply, _)) => self.deliver_tool_reply(link).await,
-            None => Ok(()),
-        }
+            Held::ToolReply => self.deliver_tool_reply(link).await,
+        };
+        self.held_asks = None;
+        result
     }
 
     /// 读取该 run 的当前已提交状态快照。
@@ -1756,8 +1821,8 @@ impl DispatchRunner {
         {
             MasterGrant::NotDelegated => None,
             MasterGrant::Granted(credentials) => Some(credentials),
-            MasterGrant::NotYet => {
-                self.hold(Held::Request(requested));
+            MasterGrant::NotYet(wait) => {
+                self.hold(Held::Request(requested), wait);
                 return Ok(());
             }
         };
@@ -1826,12 +1891,15 @@ impl DispatchRunner {
             Ok(Some(outcome)) => outcome,
             // 停机收尾中：没授权过的节点重启后会重新派发，压住即可。
             Ok(None) => {
-                self.hold(Held::Request(OperationRequest {
-                    operation_id,
-                    fingerprint: request_fingerprint,
-                    stored: operation.request,
-                    value: request_value,
-                }));
+                self.hold(
+                    Held::Request(OperationRequest {
+                        operation_id,
+                        fingerprint: request_fingerprint,
+                        stored: operation.request,
+                        value: request_value,
+                    }),
+                    MasterWait::Lease,
+                );
                 return Ok(());
             }
             Err(error) => {
@@ -1943,7 +2011,15 @@ impl DispatchRunner {
                 request: request.clone(),
             })
             .await?;
-        Ok(granted.map_or(MasterGrant::NotYet, MasterGrant::Granted))
+        Ok(match granted {
+            crate::workflow_run::AgentGrant::Granted(credentials) => {
+                MasterGrant::Granted(credentials)
+            }
+            crate::workflow_run::AgentGrant::PendingApproval => {
+                MasterGrant::NotYet(MasterWait::Approval)
+            }
+            crate::workflow_run::AgentGrant::Unavailable => MasterGrant::NotYet(MasterWait::Lease),
+        })
     }
 
     /// 已授权操作的凭据；`None` 表示 Master 还没答复。
@@ -1970,7 +2046,7 @@ impl DispatchRunner {
                     Some(credentials::from_request(&self.node.node_type, &request))
                 }
                 MasterGrant::Granted(credentials) => Some(credentials),
-                MasterGrant::NotYet => None,
+                MasterGrant::NotYet(_) => None,
             },
         )
     }
@@ -1983,7 +2059,7 @@ impl DispatchRunner {
         operation: &Operation,
     ) -> Result<bool> {
         let Some(credentials) = self.operation_credentials(run, operation).await? else {
-            self.hold(Held::Permit(operation.clone()));
+            self.hold(Held::Permit(operation.clone()), MasterWait::Lease);
             return Ok(true);
         };
         self.enqueue_operation_permit(link, operation, credentials)
@@ -2048,7 +2124,7 @@ impl DispatchRunner {
         match delivery {
             Delivery::Sent => fault::checkpoint("permit_send:after").await,
             Delivery::Void => fault::checkpoint("permit_send:blocked").await,
-            Delivery::NoLease => self.hold(Held::Permit(operation.clone())),
+            Delivery::NoLease => self.hold(Held::Permit(operation.clone()), MasterWait::Lease),
         }
         Ok(!matches!(delivery, Delivery::Void))
     }
@@ -2351,7 +2427,7 @@ impl DispatchRunner {
             return Ok(());
         };
         if !self.send_tool_reply(link, reply).await? {
-            self.hold(Held::ToolReply);
+            self.hold(Held::ToolReply, MasterWait::Lease);
         }
         Ok(())
     }
@@ -3375,6 +3451,37 @@ fn child_definition<'a>(
             .and_then(|w| w.versions.values().rev().find(|v| v.published))
             .ok_or_else(|| fj("child published definition missing"))?
     })
+}
+
+#[cfg(test)]
+mod held_retry_tests {
+    use super::*;
+
+    /// 等租约固定 250ms；等人工批准逐次加倍，5 秒封顶。
+    #[test]
+    fn asking_again_backs_off_only_while_waiting_for_a_person() {
+        assert_eq!(held_retry(MasterWait::Lease, 1), Duration::from_millis(250));
+        assert_eq!(
+            held_retry(MasterWait::Lease, 500),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            held_retry(MasterWait::Approval, 1),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            held_retry(MasterWait::Approval, 2),
+            Duration::from_millis(500)
+        );
+        assert_eq!(held_retry(MasterWait::Approval, 3), Duration::from_secs(1));
+        assert_eq!(held_retry(MasterWait::Approval, 4), Duration::from_secs(2));
+        assert_eq!(held_retry(MasterWait::Approval, 5), Duration::from_secs(4));
+        assert_eq!(held_retry(MasterWait::Approval, 6), Duration::from_secs(5));
+        assert_eq!(
+            held_retry(MasterWait::Approval, u32::MAX),
+            Duration::from_secs(5)
+        );
+    }
 }
 
 #[cfg(test)]

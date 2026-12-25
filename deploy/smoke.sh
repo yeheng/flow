@@ -86,14 +86,21 @@ kubectl -n kube-system get configmap coredns -o yaml | awk '{ print } $1 == "rea
   kubectl apply -f - 2>/dev/null
 kubectl -n kube-system rollout restart deployment/coredns
 kubectl apply -f "$SITE/deployer.yaml"
+"$SITE/bind-workspace.sh" --gateway team-a team-b | kubectl apply -f -
 eventually "$SITE/deployer-kubeconfig.sh"
 (umask 077; "$SITE/deployer-kubeconfig.sh" > "$WORK/deployer")
 
 step "部署"
 rollout
 PORT=$(kubectl -n flow-gateway get service gateway -o 'jsonpath={.spec.ports[?(@.name=="https")].nodePort}')
-if KUBECONFIG=$WORK/deployer kubectl auth can-i delete namespaces -q 2>/dev/null; then fail "部署账号能删命名空间"; fi
-if KUBECONFIG=$WORK/deployer kubectl auth can-i get secrets -n flow-ws-team-a -q; then fail "部署账号能读管理令牌"; fi
+# 流水线只在开通的命名空间里操作：不能删东西，读不到管理令牌，也碰不到集群里别的命名空间。
+can() { KUBECONFIG=$WORK/deployer kubectl auth can-i "$@" -q; }
+if can delete namespaces; then fail "部署账号能删命名空间"; fi
+if can get secrets -n flow-ws-team-a; then fail "部署账号能读管理令牌"; fi
+if can create statefulsets -n kube-system; then fail "部署账号能在 kube-system 里部署"; fi
+if can patch pods -n kube-system; then fail "部署账号能改 kube-system 的 Pod"; fi
+can create statefulsets -n flow-ws-team-a || fail "部署账号不能在自己的工作区里部署"
+can create statefulsets -n flow-gateway || fail "部署账号不能在网关命名空间里部署"
 
 step "经网关打开页面、运行工作流；一个工作区的令牌打不开另一个"
 eventually page team-a /   # 网关刚就绪时，节点端口要过一两秒才通

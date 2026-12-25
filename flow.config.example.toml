@@ -22,6 +22,16 @@ backend = "journal"
 # 相对路径相对 flow 主目录解析（data → ~/.flow/data），绝对路径原样
 data_dir = "data"
 
+# 成员各用各的 key。改文件约 1 秒生效，不用重启；文件写坏时沿用上一份并记日志。
+# token_hash 是明文 key 的 sha256（64 位小写 hex）：
+#   key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
+# scopes：read | write | approve | admin，互不包含；admin 等于能在本机执行任意代码。
+# [[api_keys]]
+# id = "user:alice"
+# token_hash = "<64 位小写 hex>"
+# scopes = ["read", "write", "approve"]
+# expires_at = "2027-12-31T00:00:00Z"   # 可省，省略则不过期
+
 [execution]
 # unix 缺省 ipc（执行器子进程，终态）；Windows 过渡态缺省 in_process。
 # 显式值：ipc（本机执行器子进程）| remote（远程 agent）| in_process（仅非 unix）

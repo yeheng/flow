@@ -663,6 +663,21 @@ async fn api_keys_follow_the_config_file_without_a_restart() {
                 let mut events = flow_test_support::subscribe(&member, &run).await;
                 assert_eq!(may_read(ctx, joiner).await, Err(-32001));
 
+                // read 级 key 能调 config.get，但看得到的是占位符，不是别的成员的 key 摘要。
+                let seen = call_json(&member, "config.get", json!({})).await;
+                assert_eq!(seen["config"]["api_keys"][0]["id"], "leaver");
+                assert_eq!(seen["config"]["api_keys"][0]["token_hash"], "***");
+                let seen = call_json(&admin, "config.get", json!({})).await;
+                assert_eq!(
+                    seen["config"]["api_keys"][0]["token_hash"],
+                    sha256_hex(leaver.as_bytes())
+                );
+
+                // Runner 列表和待批操作归 admin：目录里它们是读方法，权限档位是 admin。
+                let error = call_err(&member, "agents.list", json!({})).await;
+                assert_eq!(error.code(), -32020, "{error}");
+                let _ = call_json(&admin, "agents.list", json!({})).await;
+
                 // 大值走 HTTP 下载，与 RPC 同一套凭据。
                 let input = json!({"pad": "x".repeat(200_000)});
                 let bulky = start_run(&admin, &workflow, input).await;

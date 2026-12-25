@@ -209,7 +209,10 @@ impl AppState {
 /// 三段式形状：当前文件级配置、配置文件实际路径、生效的 env 覆盖**名单**。
 /// env 覆盖只回名字不回值——值里可能有凭据，回传即等于把密钥写进日志与前端
 /// 的本地存储。
-pub(crate) fn config_view(state: &AppState) -> Value {
+/// config.get 里被隐去的凭据。整包回写时它表示「没改」，见 `config_update`。
+pub(crate) const REDACTED: &str = "***";
+
+pub(crate) fn config_view(state: &AppState, caller: &crate::access::Caller) -> Value {
     let (config, path, env_overrides) = match &state.config {
         Some(cs) => (
             // RwLock 毒化时仍然取回内容：配置锁只保护一份可重建的工作副本，
@@ -226,7 +229,14 @@ pub(crate) fn config_view(state: &AppState) -> Value {
     let config = config.map(|mut config: flow_config::Config| {
         if let Some(remote) = config.execution.remote.as_mut() {
             for agent in &mut remote.agents {
-                agent.token = "***".into();
+                agent.token = REDACTED.into();
+            }
+        }
+        // 成员 key 的摘要是凭据材料，而 read 级 key 也能调 config.get：只给管理员看。
+        // 前端不展示也不使用它；管理员保存时整包回写，拿到的仍是真值。
+        if !caller.permission_admin {
+            for key in &mut config.api_keys {
+                key.token_hash = REDACTED.into();
             }
         }
         config

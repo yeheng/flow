@@ -306,6 +306,10 @@ dist/journal/run-server.sh
 | `[[api_keys]]` 有一条不合法 | 指明是哪个 id、哪个字段 |
 | 凭据表重复 id/token | `execution.remote.agents 重复的 agent id：…` / `…重复的 token…` |
 
+**发布前检查配置**：`flow-journal-server --check [--config 路径]` 只加载并校验配置，
+不启动服务。运行中的服务遇到写坏的配置会沿用上一份，要到下次重启才起不来，所以改完
+配置先用它查一遍。合法退出 0，否则打印原因、退出 1。
+
 ---
 
 ## 3. 启动 agent（remote 模式）

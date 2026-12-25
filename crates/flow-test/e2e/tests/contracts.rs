@@ -1013,6 +1013,89 @@ async fn config_get_update_roundtrip_writes_file() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 设置页把 config.get 返回的整份配置原样回写：占位符不能被写进文件，
+/// [[api_keys]] 也不因此保存失败；真要改成员则拒绝。
+#[tokio::test]
+async fn config_update_round_trips_the_redacted_view_without_losing_credentials() {
+    let root = std::env::temp_dir().join(format!("flow-config-roundtrip-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("flow.toml");
+    let text = format!(
+        r#"[server]
+journal_trigger_tick_secs = 20
+
+[execution]
+mode = "remote"
+
+[execution.remote]
+control_addr = "127.0.0.1:9700"
+ca_cert = "/nonexistent/ca.pem"
+cert = "/nonexistent/cert.pem"
+key = "/nonexistent/key.pem"
+wss_addr = "127.0.0.1:9710"
+
+[[execution.remote.agents]]
+id = "agent-1"
+token = "real-agent-token"
+
+[[api_keys]]
+id = "user:alice"
+token_hash = "{}"
+scopes = ["read"]
+"#,
+        "a".repeat(64)
+    );
+    // 先开 journal（它要求空目录），再写配置文件。
+    let backend = JournalBackend::open(&root, Default::default())
+        .await
+        .unwrap();
+    std::fs::write(&config_path, &text).unwrap();
+    let state = Arc::new(AppState {
+        backend: backend.clone(),
+        config: Some(flow_rpc::ConfigState::new(
+            flow_config::Config::from_toml_str(&text).unwrap(),
+            Some(config_path.clone()),
+            None,
+            vec![],
+        )),
+        secrets: None,
+    });
+    let f = Fixture {
+        root: root.clone(),
+        backend: backend.clone(),
+        state,
+        workflow: String::new(),
+    };
+
+    // get：token 是占位符，成员原样。
+    let view = f.call("config.get", json!({})).await;
+    let config = view["result"]["config"].clone();
+    assert_eq!(config["execution"]["remote"]["agents"][0]["token"], "***");
+    assert_eq!(config["api_keys"][0]["id"], "user:alice");
+
+    // 整包回写，只改一个字段：保存成功，文件里 token 还是真值，成员没动。
+    let mut patch = config.clone();
+    patch["server"]["journal_trigger_tick_secs"] = json!(45);
+    let saved = f.call("config.update", json!({"patch": patch})).await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    assert_eq!(
+        saved["result"]["config"]["server"]["journal_trigger_tick_secs"],
+        45
+    );
+    let on_disk = std::fs::read_to_string(&config_path).unwrap();
+    assert!(on_disk.contains("real-agent-token"), "{on_disk}");
+    assert!(on_disk.contains("user:alice"), "{on_disk}");
+
+    // 真要改成员：拒绝，文件不变。
+    let mut patch = config.clone();
+    patch["api_keys"][0]["scopes"] = json!(["admin"]);
+    let refused = f.call("config.update", json!({"patch": patch})).await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), on_disk);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// 启动时无配置文件：update 落到默认落点（非 CWD），首次落盘后
 /// config_path 回填可见，二次 update 走同一落点。
 #[tokio::test]

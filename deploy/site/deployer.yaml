@@ -1,5 +1,7 @@
 # 流水线用的账号，由集群管理员应用一次：kubectl apply -f deployer.yaml
-# 没有删除权限，也读不到任何 Secret。但它能在任何命名空间建 Pod，凭据要按集群管理员的来保管。
+# 它只在管理员用 bind-workspace.sh 开通的命名空间里操作。
+# 没有删除权限，也不能通过 API 读 Secret；它能碰到的只有自己部署的工作区。
+# 命名空间就是隔离边界：这份凭据泄露时，对方拿到的是这些工作区，不是整个集群。
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -21,12 +23,15 @@ metadata:
     kubernetes.io/service-account.name: deployer
 type: kubernetes.io/service-account-token
 ---
+# 每个命名空间用 RoleBinding 绑定一次（bind-workspace.sh）。
+# 不能用 ClusterRoleBinding：那样这些规则会作用到所有命名空间，而能建工作负载
+# 就等于能读那个命名空间里的任何 Secret（挂进 Pod 即可）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: flow-deployer
 rules:
-  - {apiGroups: [""], resources: [namespaces, services, configmaps], verbs: [get, list, create, patch]}
+  - {apiGroups: [""], resources: [services, configmaps], verbs: [get, list, create, patch]}
   # 只能新建：第一次部署时生成管理令牌。
   - {apiGroups: [""], resources: [secrets], verbs: [create]}
   - {apiGroups: [""], resources: [pods], verbs: [get, patch]}
@@ -34,13 +39,22 @@ rules:
   - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch]}
   - {apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [get, create, patch]}
 ---
+# 集群级只读：部署结束时列出集群里还有哪些工作区。单独一个角色，单独绑定，
+# 这样它不会把上面那些规则也带到集群级。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flow-deployer-view
+rules:
+  - {apiGroups: [""], resources: [namespaces], verbs: [get, list]}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: flow-deployer
+  name: flow-deployer-view
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: flow-deployer
+  name: flow-deployer-view
 subjects:
   - {kind: ServiceAccount, name: deployer, namespace: flow-deployer}

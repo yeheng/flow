@@ -6,17 +6,20 @@
 
 ### 11.1 方法面
 
-`flow-rpc/src/journal_v2.rs` 注册 **58 个方法** + 1 个订阅（`run.subscribe`）。
+`flow-rpc/src/journal_v2.rs` 注册 **83 个方法** + 2 个订阅（`run.subscribe`、`services.subscribe`）。
 所有方法共用一个入口：`flow_dto::rpc::Method` 目录和 `admit_call` 准入门。
 
-方法按访问性质分两张清单——`READ_METHODS` 31 项 / `WRITE_METHODS` 27 项。
+方法按访问性质分两张清单——`READ_METHODS` 39 项 / `WRITE_METHODS` 44 项。
 **09 权限模型引入了分档**：`FLOW_JOURNAL_TOKEN` 恒为隐式 admin key；
 `[[api_keys]]` 按 scope 裁决（读=read，写=write，`run.approve/deny`=approve，
-`permissions.grant`=admin；审批 key 无法写 workflow，见 09 §9/§13.4）。
+`config.update` / `permissions.grant` / `custom_nodes.install` / `uninstall` /
+`deployment` / `agents.*`=admin；审批 key 无法写 workflow，见 09 §9/§13.4）。
+`agents.list` 和 `agents.operations` 在目录里是读方法，档位仍是 admin：它们是
+Runner 管理面板的一部分。
 **权限块变更另需 admin**：非 admin 主体提交的 `workflow.update` / `workflow.import`
 若改变权限摘要，一律 `-32020`（09 §9）。
-key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（重启生效，无管理 RPC；
-09 §13.4）。
+key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不用重启，
+无管理 RPC；09 §13.4）。
 其余两张清单仍服务三件事：
 
 1. **写命令必须带 `request_id`**（`is_write_method` → 空即 `-32602`）；
@@ -161,8 +164,9 @@ audit 按 `lsn` + `audit_seq` 推进（含执行器审计事实与迟到的 `Lat
 策略（停机重启后一次性追补会造成触发雪崩），`active_since` 之前的历史时隙同理
 不算触发。需要逐次补跑语义的场景应使用 webhook/invoke 外部驱动，而不是 cron。
 
-**webhook**（`POST /hooks/{id}`）：Bearer token + `Idempotency-Key`（≤128 字节）、
-body ≤ 8 MiB。
+**webhook**（`POST /hooks/{id}`）：Bearer 这个 webhook 自己的调用密钥（服务端只存
+摘要）+ `Idempotency-Key`（≤128 字节）、body ≤ 8 MiB。管理令牌暂时还能用，每次记
+一条警告，下个版本停用。
 
 | 响应 | 含义 |
 | --- | --- |

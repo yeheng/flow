@@ -190,6 +190,16 @@ pub(crate) struct AgentRunGate {
     control: tokio::sync::watch::Receiver<Option<crate::workflow_agent_control::ControlClient>>,
 }
 
+/// Master 对一次凭据请求的答复（见 [`AgentRunGate::operation_credentials`]）。
+pub(crate) enum AgentGrant {
+    /// 凭据到手。
+    Granted(Vec<PermitCredential>),
+    /// Master 答了「等人工批准」。批准由人决定，可以隔久一点再问。
+    PendingApproval,
+    /// 现在问不到：没有租约、断线、Master 没有答复。
+    Unavailable,
+}
+
 impl AgentRunGate {
     pub(crate) fn allows(&self, run_id: &str) -> bool {
         self.leases
@@ -207,29 +217,31 @@ impl AgentRunGate {
 
     /// 向 Master 要一次外部操作的凭据，只问一次。
     ///
-    /// `None` 表示现在还要不到（没有租约、断线、等人工批准）：调用方保留这次操作，
-    /// 用同一个操作号稍后再问，Master 上已有的批准因此继续有效。`Err` 只留给明确的
-    /// 拒绝和无法解析的答复。
+    /// 答复分三种：凭据到手；Master 答了「等人工批准」（409）；现在问不到（没有
+    /// 租约、断线、Master 没有答复）。后两种都保留这次操作，用同一个操作号稍后
+    /// 再问，Master 上已有的批准因此继续有效。`Err` 只留给明确的拒绝和无法解析的答复。
     pub(crate) async fn operation_credentials(
         &self,
         request: &AgentOperation,
-    ) -> Result<Option<Vec<PermitCredential>>, JournalError> {
+    ) -> Result<AgentGrant, JournalError> {
         if !self.allows(&request.trigger.run_id) {
-            return Ok(None);
+            return Ok(AgentGrant::Unavailable);
         }
         let client = self.control.borrow().clone();
         let Some(client) = client else {
-            return Ok(None);
+            return Ok(AgentGrant::Unavailable);
         };
         let Some(reply) = client.call("credentials", request).await else {
-            return Ok(None);
+            return Ok(AgentGrant::Unavailable);
         };
         match reply.status {
             200 if self.allows(&request.trigger.run_id) => {
                 if reply.value.get().len() > 128 * 1024 {
                     return Err(invalid("master credential response exceeds byte limit"));
                 }
-                Ok(Some(serde_json::from_str(reply.value.get())?))
+                Ok(AgentGrant::Granted(serde_json::from_str(
+                    reply.value.get(),
+                )?))
             }
             400 | 401 | 403 => {
                 // Master 给了理由就带上：节点的失败信息要说得清缺哪个密钥。
@@ -241,7 +253,9 @@ impl AgentRunGate {
                         .into(),
                 )
             }
-            _ => Ok(None),
+            // 409：Master 答了「等人工批准」。
+            409 => Ok(AgentGrant::PendingApproval),
+            _ => Ok(AgentGrant::Unavailable),
         }
     }
 }

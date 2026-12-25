@@ -31,7 +31,7 @@ workspaces/<名称>/runner-*/        它的 Runner
 ```
 
 改仓库就是改线上，不要再用 `kubectl` 改同样的东西，下一次部署会把它改回去。流水线没有删除权限，
-动卷和删除由集群管理员手工做，下文会写明。
+只能在管理员开通的命名空间里操作；动卷和删除由集群管理员手工做，下文会写明。
 
 ---
 
@@ -74,12 +74,12 @@ workspaces/<名称>/runner-*/        它的 Runner
    再改两处：`common/kustomization.yaml` 里的 StorageClass（工作区建好后不能再改），以及按第 3 节把
    `workspaces/team-a` 换成第一个工作区。
 
-3. 集群管理员准备网关证书和流水线用的账号：
+3. 集群管理员准备流水线用的账号，给它开通网关和第一个工作区的命名空间，再放入网关证书：
 
    ```sh
-   kubectl create namespace flow-gateway --save-config
-   kubectl -n flow-gateway create secret tls gateway-tls --cert=tls.crt --key=tls.key
    kubectl apply -f deployer.yaml
+   ./bind-workspace.sh --gateway <第一个工作区的名称> | kubectl apply -f -
+   kubectl -n flow-gateway create secret tls gateway-tls --cert=tls.crt --key=tls.key
    ```
 
 4. 在部署仓库的「Settings → Environments」里建 `production`，限定只有 `main` 能用，再存入集群凭据：
@@ -88,7 +88,8 @@ workspaces/<名称>/runner-*/        它的 Runner
    ./deployer-kubeconfig.sh | gh secret set KUBECONFIG --env production
    ```
 
-   这个账号能在任何命名空间建 Pod，凭据要按集群管理员的来保管。私有仓库的 Environments 要付费套餐才有，
+   这个账号只能在管理员用 `bind-workspace.sh` 开通的命名空间里操作，没有删除权限，也不能通过 API 读 Secret。
+   凭据泄露时，对方拿到的是这些工作区，不是整个集群。私有仓库的 Environments 要付费套餐才有，
    没有就只能存成仓库 Secret，那样能推分支的人都拿得到它。
 
 5. 推送 `main`。流水线跑完后，把 `*.flow.example.com` 解析到网关的地址：
@@ -107,13 +108,19 @@ workspaces/<名称>/runner-*/        它的 Runner
 
 1. 把 `workspaces/team-a` 复制成 `workspaces/<名称>`，里面的 `team-a` 全部换成新名称。暂时不加 Runner 就删掉 `runner-a`。
 2. 提合并请求。忘了改名、配置写错，都会在检查里报出来。
-3. 合并。部署完后，管理员取出管理令牌。它在第一次部署时由流水线在集群里生成，不经过仓库：
+3. 管理员给流水线开通这个命名空间，然后合并。合并前没开通，部署会失败并停下：
+
+   ```sh
+   ./bind-workspace.sh team-b | kubectl apply -f -
+   ```
+
+4. 部署完后，管理员取出管理令牌。它在第一次部署时由流水线在集群里生成，不经过仓库：
 
    ```sh
    kubectl -n flow-ws-team-b get secret flow-token -o jsonpath='{.data.token}' | base64 -d
    ```
 
-4. 打开 `https://team-b.flow.example.com`，在「设置 → 服务与连接」里填令牌。
+5. 打开 `https://team-b.flow.example.com`，在「设置 → 服务与连接」里填令牌。
 
 名称就是域名第一段，定了不要改，工作区删掉后也不要给别人用：Runner 的凭据和发出去的链接都认这个域名。
 
@@ -155,7 +162,7 @@ expires_at = "2027-12-31T00:00:00Z"   # 可以不写
 | `read` | 查看 |
 | `write` | 改工作流、运行和取消 Run、管理密钥和触发器 |
 | `approve` | 审批外部操作 |
-| `admin` | 全部，还能装自定义节点、管 Runner、改配置。等于能在容器里执行任意代码 |
+| `admin` | 全部，还能装自定义节点、管 Runner（含查看 Runner 列表和待批操作）、改配置。等于能在容器里执行任意代码 |
 
 除了 `admin`，各档互不包含，要哪几样就写哪几样。改动合并并部署后几秒内生效，不用重启。被移除的成员，
 已经打开的页面和订阅会同时断开。
@@ -345,7 +352,7 @@ flow-cli journal agents remove runner-a-0 --force
    kubectl -n flow-ws-team-a scale statefulset/flow --replicas=0
    ```
 
-3. 删除命名空间，卷会一起删掉：
+3. 删除命名空间，卷和第 3 步建的绑定会一起删掉：
 
    ```sh
    kubectl delete namespace flow-ws-team-a

@@ -38,7 +38,9 @@
 
 ### 1.3 非目标与诚实的威胁模型
 
-- **不做多租户。** C7（单用户凭据）仍是边界；本文引入 Principal 抽象是为了让
+- **不做同一进程内的多租户。** C7 仍是边界：一个进程就是一个工作区，隔离靠进程、
+  卷和网络，见 [ADR 0004](../adr/0004-multi-tenant-distributed.md)。`[[api_keys]]`
+  分档只区分同一个工作区里谁能做什么。本文引入 Principal 抽象是为了让
   「未来加用户」不推翻数据结构，不是为了现在做租户隔离。
 - **同 uid 节点包进程不是安全边界。** 任何与执行器同 uid 的进程本质上已拥有用户全部
   权限（现有 `ipc/challenge.rs` 的文档自己也承认这点）。本模型防的是**意外与越权声明**
@@ -587,15 +589,18 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
 | 面 | 现有 | Principal 归类 |
 | --- | --- | --- |
-| WS-RPC | `FLOW_JOURNAL_TOKEN`（`admit_call` 恒时比较） | `LocalAdmin`（隐式 admin key） |
-| 值下载 / hooks | 同一管理 token，Bearer | `LocalAdmin` |
+| WS-RPC | `FLOW_JOURNAL_TOKEN` 或 `[[api_keys]]`（`admit_call` 恒时比较） | `LocalAdmin`（隐式 admin key）/ `ApiKey{id}` |
+| 值下载 | 管理 token 或 read 级 API key，Bearer | `LocalAdmin` / `ApiKey{id}` |
+| hooks | 每个 webhook 自己的调用密钥（只存摘要）；管理令牌暂时仍可用并告警 | `Trigger{webhook}` / `LocalAdmin` |
 | 业务 invoke | per-webhook 哈希 key + `run_token` HMAC | `Trigger{webhook}`（能力天然受限，G6） |
 | 远程执行 | mTLS CN / WSS token 反查 `AgentCredential` | `Agent{id}` |
 | cron | 无凭据（进程内触发） | `Trigger{schedule}` |
 | 桌面 | `web/src-tauri/src/service.rs` 注入随机 UUID token | `LocalAdmin` |
 
-P2 增加 `[[api_keys]]`（`flow-config`）：`{id, token_hash, scopes ∈ read|write|approve|admin,
-expires_at}`，`admit_call` 按 `Method::is_read/is_write` + 方法白名单裁决。
+已实现：`[[api_keys]]`（`flow-config`）：`{id, token_hash, scopes ∈ read|write|approve|admin,
+expires_at}`，`admit_call` 按 `access::required_scope` 裁决（读=read，写=write，
+`run.approve/deny`=approve，`config.update` / `permissions.grant` /
+`custom_nodes.install` / `uninstall` / `deployment` / `agents.*`=admin）。
 `FLOW_JOURNAL_TOKEN` 降级为「隐式 admin key」永久兼容。分档的价值不是多租户，是
 **审批权与触发权的分离**——能批准 `git push` 的 key 不该同时能改 workflow。
 
@@ -640,7 +645,7 @@ matched_capabilities=[...]}`。全自动 = 决策全自动，记录一条不少�
 | --- | --- | --- |
 | **P0** 堵主闸门 | `flow-dto` 类型与事件；master `PolicyEngine`；G3 接入（http/llm/email/harness 节点级）；完整载荷摘要、Plan 上限、run 授权投影与等待预算/恢复协议；`WaitKind::Approval` + `run.approve/deny` + TTL；`PolicyFrozen`；web 审批卡片；workflow/node 能力交集与 Secret 授权 | 节点级免批/询问/拒绝 e2e；不同 cwd/body/content 不得串用审批；Plan 不被 Allow 提权；过期/撤权/Run 授权；审批前后重启、TTL/取消竞争与预算暂停；I26–I34 用例 |
 | **P1** 自定义节点包与工具级 | typed manifest permissions + 最低协议/能力协商 + legacy 迁移 + 内容哈希 + 授予流 + 宿主授予 UI/权限投影 + `custom_nodes.recheck` 联动；G4 校验与沙箱 profile；harness `TurnPermission` + `permission/request` 反向通道 + ApprovalLedger 改造；自定义节点包能力上限 | 自定义节点包升级后未重授予 → 执行被拒；harness `git status` 免人工审批但逐次落盘、`git push` 弹批 e2e；所有模式无本地 Allow；断线/旧 host 拒绝；会话丢失进入 Uncertain；重复 Permit 不重复执行 |
-| **P2** 认证与审计强化 | `[[api_keys]]` 分档 + admit_call 接 scope；`prev_digest` 链 + verify；`permissions.audit.page` / 导出；API key 设置 | 审批 key 无法写 workflow；verify 能发现中段篡改 |
+| **P2** 认证与审计强化（已实现） | `[[api_keys]]` 分档 + admit_call 接 scope；`prev_digest` 链 + verify；`permissions.audit.page` / 导出；API key 设置 | 审批 key 无法写 workflow；verify 能发现中段篡改 |
 
 crate 变更清单：
 
@@ -793,11 +798,14 @@ crate 变更清单：
 ### 13.4 认证与审计（P2）
 - `[[api_keys]]`（id/token_hash=scrypt 无、直接 sha256 hex/scopes/expires_at）；
   `FLOW_JOURNAL_TOKEN` 恒为隐式 admin key。scope 裁决：读=read，写=write，
-  run.approve/deny=approve，permissions.grant=admin。决策记录 `by` 为
-  `ApiKey{id}`（approve-only key 不能写 workflow，e2e 钉死）。
+  run.approve/deny=approve，`config.update` / `permissions.grant` /
+  `custom_nodes.install` / `uninstall` / `deployment` / `agents.*`=admin。决策记录
+  `by` 为 `ApiKey{id}`（approve-only key 不能写 workflow，e2e 钉死）。
 - **key 管理 v1 = 配置文件**（方案 P2.1 的管理 RPC 与 web 设置卡未实现，
-  认账为 v1 范围缩减）：`[[api_keys]]` 改 `flow.config.toml` + 重启生效；
-  明文 token 由管理员生成，只入哈希。热轮换与管理 RPC 列为后续项。
+  认账为 v1 范围缩减）：`[[api_keys]]` 改 `flow.config.toml`，约 1 秒生效，不用重启；
+  明文 token 由管理员生成，只入哈希。文件写坏时沿用上一份并记日志，要到下次重启才
+  起不来，所以发布前用 `flow-journal-server --check` 查一遍。`config.get` 只对
+  admin 返回哈希，其余调用方看到占位符。管理 RPC 与 web 设置卡列为后续项。
 - **权限块变更仅 admin**（§9；2026-11 审计修复补齐）：write-scope key 只能
   保存权限不变的定义版本；`WorkflowPermissionsChanged.by` 记录真实主体
   （LocalAdmin / ApiKey{id}），数据集级权限事实（含 plugin_grant_upserted）

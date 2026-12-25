@@ -1,8 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  # 叠加层的 namespace 会改掉它。网关按域名第一段 <名称> 找 flow-ws-<名称>。
-  name: flow-ws
-  labels:
-    flow/workspace: "true"
-    pod-security.kubernetes.io/enforce: restricted

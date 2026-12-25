@@ -816,9 +816,9 @@ async fn dispatch_admitted(
         }
         Method::ConfigGet => {
             let product = ctx_product(ctx)?;
-            return Ok(crate::config_view(&product));
+            return Ok(crate::config_view(&product, &caller));
         }
-        Method::ConfigUpdate => return config_update(ctx, &p).await,
+        Method::ConfigUpdate => return config_update(ctx, &p, &caller).await,
         Method::SecretsList => {
             if let Some(id) = p
                 .get("environment_id")
@@ -1434,9 +1434,13 @@ async fn schedule_list(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObje
 ///
 /// 顺序是「读当前 → merge → 落盘 → 换内存」：落盘失败时内存保持原样，
 /// 不会出现「内存已改、磁盘没改」的分裂状态。
-async fn config_update(ctx: &Context, p: &Value) -> Result<Value, ErrorObjectOwned> {
+async fn config_update(
+    ctx: &Context,
+    p: &Value,
+    caller: &Caller,
+) -> Result<Value, ErrorObjectOwned> {
     let product = ctx_product(ctx)?;
-    let patch = p["patch"].clone();
+    let mut patch = p["patch"].clone();
     let cs = product
         .config
         .as_ref()
@@ -1448,8 +1452,36 @@ async fn config_update(ctx: &Context, p: &Value) -> Result<Value, ErrorObjectOwn
     // 已经删掉的 API key 复活。
     cs.reload(&mut current)
         .map_err(|e| invalid(format!("配置文件有误，请先修好再改：{e}")))?;
-    let merged =
+    // 设置页把 config.get 返回的整份配置原样回写。[[api_keys]] 只能改文件：
+    // 补丁里是原样回写的值就当没带，是改过的值就拒绝，不静默丢弃。
+    if let Some(keys) = patch.get("api_keys") {
+        let unchanged = serde_json::to_value(&current.api_keys).is_ok_and(|stored| &stored == keys);
+        if !unchanged {
+            return Err(invalid("[[api_keys]] 只能改配置文件，config.update 不接受"));
+        }
+        if let Some(object) = patch.as_object_mut() {
+            object.remove("api_keys");
+        }
+    }
+    let mut merged =
         flow_config::Config::merge_patch(&current, &patch).map_err(|e| invalid(e.to_string()))?;
+    // config.get 把远程 agent 的 token 换成占位符返回。整包回写时原样写回去，
+    // 会把凭据改成占位符：占位符表示「没改」，换回磁盘上的真值。
+    if let Some(remote) = merged.execution.remote.as_mut() {
+        for agent in &mut remote.agents {
+            if agent.token != crate::REDACTED {
+                continue;
+            }
+            let stored = current
+                .execution
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.agents.iter().find(|stored| stored.id == agent.id));
+            if let Some(stored) = stored {
+                agent.token = stored.token.clone();
+            }
+        }
+    }
     // 落点只认启动时发现的配置文件，其次默认落点（FLOW_CONFIG 声明值或
     // 平台配置目录）；绝不用进程 CWD——换目录启动会丢配置。
     let existing = cs.path.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -1486,7 +1518,7 @@ async fn config_update(ctx: &Context, p: &Value) -> Result<Value, ErrorObjectOwn
     }
     *current = merged;
     drop(current);
-    Ok(crate::config_view(&product))
+    Ok(crate::config_view(&product, caller))
 }
 
 /// secrets.set：名称/长度校验后写持久密钥存储。
