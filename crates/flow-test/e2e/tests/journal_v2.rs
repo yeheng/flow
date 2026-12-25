@@ -292,6 +292,41 @@ async fn triggers_commit_run_and_dedup_together_and_survive_config_deletion() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// 恢复出来的账本不知道快照之后触发过哪些时刻，所以冻结时一并作废，不当成漏跑补上。
+#[tokio::test]
+async fn freezing_forgets_slots_that_may_have_fired_already() {
+    let dir = flow_test_support::io::TempDir::new("schedule-freeze");
+    let backend = JournalBackend::open(dir.path(), Default::default())
+        .await
+        .unwrap();
+    let receipt = backend.workflow_create("restored", None).await.unwrap();
+    let workflow = receipt.result["workflow_id"].as_str().unwrap();
+    backend.workflow_update(workflow, json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]}), None).await.unwrap();
+    backend.workflow_publish(workflow, 1, None).await.unwrap();
+    let long_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    for (id, enabled) in [("on", true), ("off", false)] {
+        backend.append(vec![flow_journal::Event::new(flow_journal::EventKind::ScheduleChanged,
+            json!({"id":id,"workflow_id":workflow,"enabled":enabled,"cron_expr":"* * * * *","input":null,"active_since":long_ago}))]).await.unwrap();
+    }
+    let now = chrono::Local::now();
+    backend.freeze().await.unwrap();
+    flow_rpc::journal_triggers::fire_due(&backend, now).await;
+    let state = backend.state().await.unwrap();
+    assert!(state.runs.is_empty());
+    assert_eq!(state.schedules["off"]["active_since"], long_ago.as_str());
+
+    // 之后的时刻照常触发。
+    let since = state.schedules["on"]["active_since"].as_str().unwrap();
+    let since = chrono::DateTime::parse_from_rfc3339(since).unwrap();
+    let cron: cron_parser::Schedule = "* * * * *".parse().unwrap();
+    let next = cron
+        .next_after(&since.with_timezone(&chrono::Local))
+        .unwrap();
+    flow_rpc::journal_triggers::fire_due(&backend, next).await;
+    assert_eq!(backend.state().await.unwrap().runs.len(), 1);
+    backend.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn schedule_respects_activation_boundary_and_never_fires_early() {
     let dir = flow_test_support::io::TempDir::new("schedule-boundary");
@@ -409,7 +444,7 @@ async fn value_download_checks_token_and_run_binding_and_streams_original_bytes(
         panic!("expected reference")
     };
     let token = "b".repeat(32);
-    let router = flow_rpc::journal_download::router(backend.clone(), token.clone()).unwrap();
+    let router = flow_rpc::journal_download::router(backend.clone(), token.clone(), None).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

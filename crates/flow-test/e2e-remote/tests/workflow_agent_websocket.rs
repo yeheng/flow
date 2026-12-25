@@ -1,11 +1,14 @@
 use flow_backend::workflow_agent_control::CONTROL_PATH;
 use flow_test_support::{
-    call_json, io, publish_workflow, run_case_with_env, start_run, try_call_json,
-    wait_run_terminal, Conn,
+    call_json,
+    fixtures::{timeline_node, StubHttp},
+    io, publish_workflow, run_case_with_env, start_run, try_call_json, wait_run_terminal, Conn,
 };
 use serde_json::json;
-use std::{fs, path::Path, time::Duration};
+use std::{fs, net::SocketAddr, path::Path, time::Duration};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
 
 const AGENT_ID: &str = "runner-a";
@@ -161,6 +164,292 @@ async fn workflow_runner_registers_over_websocket_and_reuses_its_saved_identity(
                 assert_eq!(registry["agents"][0]["agent_id"], AGENT_ID);
                 assert_eq!(registry["agents"][0]["report"]["slots"], 2);
                 stop(&mut child).await;
+            })
+        },
+    )
+    .await;
+}
+
+/// 固定地址的 TCP 转发：Master 换端口重启后，Runner 仍连同一个地址。
+///
+/// 目标为 `None` 时像对端断电：新旧连接都不关闭，但一个字节也不转发。
+async fn relay(target: watch::Receiver<Option<SocketAddr>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let mut target = target.clone();
+            tokio::spawn(async move {
+                let current = *target.borrow();
+                let forward = async {
+                    if let Some(address) = current {
+                        if let Ok(mut outbound) = TcpStream::connect(address).await {
+                            let _ =
+                                tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                        }
+                    }
+                };
+                tokio::pin!(forward);
+                let power_off = async { target.wait_for(Option::is_none).await.is_ok() };
+                tokio::select! {
+                    biased;
+                    // 停在这里：连接还握着，只是没人再搬运字节。
+                    true = power_off => std::future::pending::<()>().await,
+                    () = &mut forward => {}
+                }
+            });
+        }
+    });
+    address
+}
+
+/// 注册并启动一个 Runner；`url` 是它连接 Master 的地址。
+async fn start_runner(client: &Conn, url: &str, state: &Path) -> Child {
+    let invitation = try_call_json(
+        client,
+        "agents.invite",
+        json!({"agent_id": AGENT_ID, "labels": ["pool:e2e"], "slot_limit": 2}),
+    )
+    .await
+    .unwrap();
+    runner(&io::agent_bin(), state)
+        .args(["--master-url", url, "--agent-id", AGENT_ID, "--slots", "2"])
+        .arg("--executor-bin")
+        .arg(io::executor_bin())
+        .env("FLOW_SHUTDOWN_GRACE_SECS", "60")
+        .env(
+            "FLOW_AGENT_ENROLLMENT_TOKEN",
+            invitation["enrollment_token"].as_str().unwrap(),
+        )
+        .spawn()
+        .unwrap()
+}
+
+/// 委托执行时密钥只在 Master 上：没配置就不外呼，节点的失败信息说得清缺哪个。
+#[tokio::test]
+async fn unconfigured_secret_fails_the_delegated_node_before_the_call() {
+    let server = io::journal_server_bin();
+    run_case_with_env(
+        server.to_str().unwrap(),
+        &[("FLOW_EXECUTION_MODE", "ipc")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let url = format!("ws://{}{CONTROL_PATH}", ctx.http_addr());
+                let state = tempfile::tempdir().unwrap();
+                let mut child = start_runner(&client, &url, state.path()).await;
+                let (external, _release) = StubHttp::gated().await;
+                let (workflow_id, _) = publish_workflow(
+                    &client,
+                    "unconfigured secret",
+                    json!({
+                        "semantics": 2,
+                        "runs_on": {"tags": ["pool:e2e"]},
+                        "nodes": [{"id":"s","type":"start"},
+                            {"id":"call","type":"http_call","params": {
+                                "url": external.url("/call"),
+                                "credential": {"scheme": "bearer",
+                                    "secret_ref": "REMOTE_UNCONFIGURED"}}},
+                            {"id":"e","type":"end"}],
+                        "edges": [{"from":"s","to":"call"}, {"from":"call","to":"e"}]
+                    }),
+                )
+                .await;
+                call_json(
+                    &client,
+                    "agents.permission",
+                    json!({"agent_id": AGENT_ID, "workflow_id": workflow_id, "allow": true}),
+                )
+                .await;
+                let run_id = start_run(&client, &workflow_id, json!({})).await;
+                let result = wait_run_terminal(&client, &run_id, Duration::from_secs(25)).await;
+                assert_eq!(result["run"]["status"], "failed", "{result}");
+                assert!(
+                    result["run"]["error"]
+                        .as_str()
+                        .is_some_and(|error| error.contains("REMOTE_UNCONFIGURED")),
+                    "{result}"
+                );
+                assert!(external.paths().is_empty());
+                stop(&mut child).await;
+            })
+        },
+    )
+    .await;
+}
+
+/// 一个 Runner 正在跑 first → compute → second，两头是外部调用，中间是纯计算。
+/// first 已经发出、还没有结果。
+struct CallInFlight {
+    run_id: String,
+    external: StubHttp,
+    /// 发送 `true` 后外部系统才应答。
+    release: watch::Sender<bool>,
+    runner: Child,
+    state: tempfile::TempDir,
+}
+
+/// `url` 是 Runner 连接 Master 的地址；`offline_seconds` 大于 0 时先配置离线许可。
+async fn call_in_flight(client: &Conn, url: &str, offline_seconds: u32) -> CallInFlight {
+    let state = tempfile::tempdir().unwrap();
+    let runner = start_runner(client, url, state.path()).await;
+    let (external, release) = StubHttp::gated().await;
+    let step = |id: &str| {
+        json!({"id": id, "type": "http_call",
+            "params": {"url": external.url(&format!("/{id}")), "timeout_ms": 60000}})
+    };
+    let (workflow_id, _) = publish_workflow(
+        client,
+        "two calls",
+        json!({
+            "semantics": 2,
+            "runs_on": {"tags": ["pool:e2e"]},
+            "nodes": [{"id":"s","type":"start"}, step("first"),
+                {"id":"compute","type":"script","params":{"code":"return 1;"}},
+                step("second"), {"id":"e","type":"end"}],
+            "edges": [{"from":"s","to":"first"}, {"from":"first","to":"compute"},
+                {"from":"compute","to":"second"}, {"from":"second","to":"e"}]
+        }),
+    )
+    .await;
+    call_json(
+        client,
+        "agents.permission",
+        json!({"agent_id": AGENT_ID, "workflow_id": workflow_id, "allow": true}),
+    )
+    .await;
+    if offline_seconds > 0 {
+        call_json(
+            client,
+            "agents.offline",
+            json!({"agent_id": AGENT_ID, "workflow_id": workflow_id, "seconds": offline_seconds}),
+        )
+        .await;
+    }
+    let run_id = start_run(client, &workflow_id, json!({})).await;
+    external.wait_requests(1).await;
+    CallInFlight {
+        run_id,
+        external,
+        release,
+        runner,
+        state,
+    }
+}
+
+/// Master 被 SIGKILL 后重启：Runner 上正在进行的外部调用照常完成，恰好一次，
+/// 停机期间不开始新的调用，恢复后接着跑完。
+#[tokio::test]
+async fn master_restart_leaves_the_runner_call_in_flight_alone() {
+    let server = io::journal_server_bin();
+    run_case_with_env(
+        server.to_str().unwrap(),
+        &[("FLOW_EXECUTION_MODE", "ipc")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let (target, current) = watch::channel(Some(ctx.http_addr()));
+                let url = format!("ws://{}{CONTROL_PATH}", relay(current).await);
+                let mut call = call_in_flight(&client, &url, 0).await;
+
+                ctx.restart().await;
+                call.release.send_replace(true);
+                // Master 还不可达：第一个调用完成，第二个必须等。
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(call.external.paths(), ["/first"]);
+
+                target.send_replace(Some(ctx.http_addr()));
+                let client = ctx.client().await;
+                let result =
+                    wait_run_terminal(&client, &call.run_id, Duration::from_secs(25)).await;
+                assert_eq!(result["run"]["status"], "succeeded", "{result}");
+                assert_eq!(call.external.paths(), ["/first", "/second"]);
+                stop(&mut call.runner).await;
+            })
+        },
+    )
+    .await;
+}
+
+/// Master 所在机器断电：没人拒绝连接，只有超时。有离线许可的 Run 照样跑完不碰外部
+/// 系统的步骤；外部调用每次都要 Master 在线授权，等到恢复。
+#[tokio::test]
+async fn offline_license_covers_a_master_that_stops_answering() {
+    let server = io::journal_server_bin();
+    run_case_with_env(
+        server.to_str().unwrap(),
+        &[("FLOW_EXECUTION_MODE", "ipc")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let (target, current) = watch::channel(Some(ctx.http_addr()));
+                let url = format!("ws://{}{CONTROL_PATH}", relay(current).await);
+                let mut call = call_in_flight(&client, &url, 120).await;
+
+                target.send_replace(None);
+                // 等在线租约（5 秒）过期，之后的步骤只能靠离线许可。
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                call.release.send_replace(true);
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                assert_eq!(call.external.paths(), ["/first"]);
+
+                let restored = uuid::Uuid::now_v7().to_string();
+                target.send_replace(Some(ctx.http_addr()));
+                // Master 要等旧连接空闲超时，才接受同一个 Runner 重连。
+                let result =
+                    wait_run_terminal(&client, &call.run_id, Duration::from_secs(45)).await;
+                assert_eq!(result["run"]["status"], "succeeded", "{result}");
+                assert_eq!(call.external.paths(), ["/first", "/second"]);
+                // 操作号是按时间排序的 UUID v7。second 在恢复之前就排到了授权这一步，
+                // 说明它前面的 compute 是断电期间跑完的。
+                let timeline =
+                    call_json(&client, "run.timeline", json!({"run_id": call.run_id})).await;
+                let requested = timeline_node(&timeline, "second")["operation_id"]
+                    .as_str()
+                    .unwrap();
+                assert!(requested < restored.as_str(), "{timeline}");
+                stop(&mut call.runner).await;
+            })
+        },
+    )
+    .await;
+}
+
+/// 停 Runner 时等在飞的调用落账，不开始下一个；重启后接着跑完。
+#[cfg(unix)]
+#[tokio::test]
+async fn planned_runner_stop_lets_the_call_in_flight_finish() {
+    let server = io::journal_server_bin();
+    run_case_with_env(
+        server.to_str().unwrap(),
+        &[("FLOW_EXECUTION_MODE", "ipc")],
+        |ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                let url = format!("ws://{}{CONTROL_PATH}", ctx.http_addr());
+                let mut call = call_in_flight(&client, &url, 0).await;
+
+                io::terminate(call.runner.id().unwrap());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(call.runner.try_wait().unwrap().is_none());
+                call.release.send_replace(true);
+                let status = tokio::time::timeout(Duration::from_secs(15), call.runner.wait())
+                    .await
+                    .expect("the runner exits once the call has finished")
+                    .unwrap();
+                assert!(status.success(), "{status}");
+                assert_eq!(call.external.paths(), ["/first"]);
+
+                let mut restarted = runner(&io::agent_bin(), call.state.path())
+                    .arg("--executor-bin")
+                    .arg(io::executor_bin())
+                    .spawn()
+                    .unwrap();
+                let result =
+                    wait_run_terminal(&client, &call.run_id, Duration::from_secs(45)).await;
+                assert_eq!(result["run"]["status"], "succeeded", "{result}");
+                assert_eq!(call.external.paths(), ["/first", "/second"]);
+                stop(&mut restarted).await;
             })
         },
     )

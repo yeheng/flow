@@ -36,6 +36,7 @@ use flow_domain::NodeType;
 use jsonrpsee::types::error::{ErrorObject, ErrorObjectOwned};
 use serde_json::{json, Value};
 
+mod access;
 pub mod journal_download;
 pub mod journal_triggers;
 pub mod journal_v2;
@@ -65,8 +66,8 @@ pub struct AppState {
 /// 要同时拿到两者，写侧（config.update）要先把内容 merge 好再落盘，两者都
 /// 需要各自独立的一致性视图，但路径只在首次写入后变化一次。
 pub struct ConfigState {
-    /// 当前生效的**文件级**配置（不含 env 覆盖）。
-    pub config: std::sync::RwLock<flow_config::Config>,
+    /// **文件级**配置的副本（不含 env 覆盖）。读它走 [`ConfigState::current`]。
+    pub(crate) config: std::sync::RwLock<flow_config::Config>,
     /// 启动时发现的配置文件路径（内层 None = 启动无配置文件）。config.update
     /// 首次落盘后回填实际写入路径，config.get 的 config_path 立即可见。
     pub path: std::sync::RwLock<Option<std::path::PathBuf>>,
@@ -75,6 +76,73 @@ pub struct ConfigState {
     pub default_path: Option<std::path::PathBuf>,
     /// 启动时生效的 env 覆盖名单（仅名称，值可能含凭据不回传）。
     pub env_overrides: Vec<String>,
+    /// 上次读配置文件的时间和结果（同一个错误只记一次日志）。
+    checked: std::sync::Mutex<(std::time::Instant, Result<(), String>)>,
+}
+
+impl ConfigState {
+    /// 手工改了配置文件，最迟多久看得到。
+    const RELOAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub fn new(
+        config: flow_config::Config,
+        path: Option<std::path::PathBuf>,
+        default_path: Option<std::path::PathBuf>,
+        env_overrides: Vec<String>,
+    ) -> Self {
+        Self {
+            config: std::sync::RwLock::new(config),
+            path: std::sync::RwLock::new(path),
+            default_path,
+            env_overrides,
+            checked: std::sync::Mutex::new((std::time::Instant::now(), Ok(()))),
+        }
+    }
+
+    /// 当前的文件级配置。`[[api_keys]]` 每次都从这里取，所以增删成员不用重启；
+    /// 其他分区只在启动时生效。
+    ///
+    /// 用到时才读文件，不做监视：Kubernetes 更新 ConfigMap 是换软链，监视容易漏。
+    /// 文件坏了就继续用上一份，并记一条错误日志。
+    pub(crate) fn current(&self) -> std::sync::RwLockReadGuard<'_, flow_config::Config> {
+        let mut checked = self.checked.lock().unwrap_or_else(|p| p.into_inner());
+        if checked.0.elapsed() >= Self::RELOAD_INTERVAL {
+            let mut config = self.config.write().unwrap_or_else(|p| p.into_inner());
+            let result = self.reload(&mut config);
+            if let Err(error) = &result {
+                if result != checked.1 {
+                    tracing::error!(%error, "配置文件有误，API key 沿用上一份");
+                }
+            }
+            *checked = (std::time::Instant::now(), result);
+        }
+        drop(checked);
+        self.config.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 用磁盘上的配置文件换掉副本；没有文件就保持原样。
+    ///
+    /// 收可变引用是要求调用方先拿写锁：否则读到旧内容之后正好有一次 config.update 完成，
+    /// 它的结果会被旧内容盖掉。
+    pub(crate) fn reload(&self, config: &mut flow_config::Config) -> Result<(), String> {
+        let path = self.path.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(path) = path else { return Ok(()) };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("读取 {} 失败：{error}", path.display())),
+        };
+        let next = flow_config::Config::from_toml_str(&text).map_err(|error| error.to_string())?;
+        for key in &next.api_keys {
+            key.validate()?;
+        }
+        if next.api_keys != config.api_keys {
+            let ids: Vec<&str> = next.api_keys.iter().map(|key| key.id.as_str()).collect();
+            tracing::info!(?ids, "API key 已更新");
+        }
+        *config = next;
+        Ok(())
+    }
 }
 
 impl AppState {
@@ -146,7 +214,7 @@ pub(crate) fn config_view(state: &AppState) -> Value {
         Some(cs) => (
             // RwLock 毒化时仍然取回内容：配置锁只保护一份可重建的工作副本，
             // 因一次 panic 就让整个配置面不可读，比带着毒化的锁继续服务更糟。
-            Some(cs.config.read().unwrap_or_else(|p| p.into_inner()).clone()),
+            Some(cs.current().clone()),
             cs.path.read().unwrap_or_else(|p| p.into_inner()).clone(),
             cs.env_overrides.clone(),
         ),
@@ -190,6 +258,9 @@ pub fn toml_config_from_str(text: &str) -> Result<flow_config::Config, Box<dyn s
 /// 环境变量（覆盖配置文件）：`FLOW_JOURNAL_DATA_DIR` / `FLOW_JOURNAL_TOKEN`
 /// （≥32 字节，必填）/ `FLOW_JOURNAL_ADDR` / `FLOW_JOURNAL_HTTP_ADDR`。
 ///
+/// `FLOW_SHUTDOWN_GRACE_SECS`：停机时等在飞外部操作跑完的秒数，缺省 0。它要和
+/// 进程管理器的停机超时配套，由部署方决定，所以不进配置文件。
+///
 /// 日志：`tracing_subscriber` 初始化（RUST_LOG env-filter；已初始化时跳过），
 /// 启动行带 `local_addr=` / `http_addr=` 字段——这是测试 harness 的就绪
 /// 标记（`flow_test_support::io::spawn_reporting_ports`），不能改。
@@ -228,6 +299,18 @@ pub async fn serve_journal_product(
     if token.len() < 32 {
         return Err("FLOW_JOURNAL_TOKEN must contain at least 32 bytes".into());
     }
+    let grace = match std::env::var("FLOW_SHUTDOWN_GRACE_SECS") {
+        Ok(seconds) => seconds
+            .parse()
+            .map(std::time::Duration::from_secs)
+            .map_err(|_| "FLOW_SHUTDOWN_GRACE_SECS must be a whole number of seconds")?,
+        Err(_) => std::time::Duration::ZERO,
+    };
+    let frozen = match std::env::var("FLOW_FROZEN").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("0") => false,
+        Ok("1") => true,
+        _ => return Err("FLOW_FROZEN must be 0 or 1".into()),
+    };
     config.validate()?;
     // Finish fallible setup before exposing RPC/HTTP or starting cron.
     let data_dir = config.storage_data_dir();
@@ -237,12 +320,12 @@ pub async fn serve_journal_product(
         Some(path) => toml_config_from_str(&std::fs::read_to_string(path)?)?,
         None => flow_config::Config::default(),
     };
-    let config_state = ConfigState {
-        config: std::sync::RwLock::new(file_config),
-        path: std::sync::RwLock::new(config_path.clone()),
-        default_path: flow_config::Config::default_write_path(),
-        env_overrides: flow_config::Config::load(config_path.as_deref())?.env_overrides,
-    };
+    let config_state = ConfigState::new(
+        file_config,
+        config_path.clone(),
+        flow_config::Config::default_write_path(),
+        flow_config::Config::load(config_path.as_deref())?.env_overrides,
+    );
     let backend = JournalBackend::open(&root, Default::default()).await?;
     // 所有会失败的准备（绑定端口、装配模块、启动执行器）收在一个 async 块里：
     // 任一失败都必须先关掉已打开的 journal 再返回错误，否则会留下一个占着
@@ -253,9 +336,6 @@ pub async fn serve_journal_product(
         let bound_http = listener.local_addr()?;
         let rpc_server = journal_v2::bind_product_server(config.journal.addr.parse()?).await?;
         let bound_rpc = rpc_server.local_addr()?;
-        let router = journal_download::router(backend.clone(), token.clone())?
-            .merge(journal_triggers::router(backend.clone(), token.clone()))
-            .merge(workflow_agents::router(backend.clone(), stopping_runners));
         let (state, _secrets) = AppState::for_production(
             backend.clone(),
             config_state,
@@ -263,12 +343,15 @@ pub async fn serve_journal_product(
             &config.permissions,
         )
         .await;
-        let module = journal_v2::module_product_with_keys(
-            backend.clone(),
-            token,
-            Some(state),
-            config.api_keys.clone(),
-        )?;
+        let product = Some(state);
+        let router = journal_download::router(backend.clone(), token.clone(), product.clone())?
+            .merge(journal_triggers::router(
+                backend.clone(),
+                token.clone(),
+                product.clone(),
+            ))
+            .merge(workflow_agents::router(backend.clone(), stopping_runners));
+        let module = journal_v2::module_product(backend.clone(), token, product)?;
         // R3：[harness.agent] 值经 manifest 三源合一（custom_node_config 单一
         // 入口）→ resolved 快照 + 自定义节点包声明元数据。解析失败 = 启动失败
         //（配置期显式报错，不带病上岗）。
@@ -277,10 +360,15 @@ pub async fn serve_journal_product(
                 .map_err(|error| -> Box<dyn std::error::Error> {
                     format!("harness agent 配置非法：{error}").into()
                 })?;
-        // 09 §7：内置自定义节点包随产品分发（受信二进制），启动时幂等自动授予声明
-        // 能力；第三方自定义节点包必须经 permissions.grant 显式授予。
-        backend.ensure_bundled_grants().await;
-        flow_backend::start_execution(&config.execution, harness_agent, &backend).await?;
+        if frozen {
+            backend.freeze().await?;
+            tracing::warn!("已冻结：只能查看和取消。核对完去掉 FLOW_FROZEN 再启动");
+        } else {
+            // 09 §7：内置自定义节点包随产品分发（受信二进制），启动时幂等自动授予声明
+            // 能力；第三方自定义节点包必须经 permissions.grant 显式授予。
+            backend.ensure_bundled_grants().await;
+            flow_backend::start_execution(&config.execution, harness_agent, &backend).await?;
+        }
         Ok::<_, Box<dyn std::error::Error>>((
             listener, bound_http, rpc_server, bound_rpc, router, module,
         ))
@@ -307,18 +395,24 @@ pub async fn serve_journal_product(
     tracing::info!(local_addr=%bound_rpc,http_addr=%bound_http,data_dir=%root.display(),
         "flow-journal-server 已启动 (JSONL v2 WS RPC + 下载/触发器 HTTP)");
     // cron 触发器：[server].scheduler_enabled=false 时不启动（与桌面同一开关）
-    let scheduler = if config.server.scheduler_enabled {
+    let scheduler = if config.server.scheduler_enabled && !frozen {
         journal_triggers::start(backend.clone(), config.journal_trigger_tick())
     } else {
-        tracing::info!("scheduler_enabled=false，cron 触发器未启动");
+        tracing::info!("scheduler_enabled=false 或已冻结，cron 触发器未启动");
         tokio::spawn(async {})
     };
     let interrupted = shutdown_signal().await;
     tracing::info!("正在停止 journal 节点");
-    // 收束顺序：先停 cron（不再产生新工作），再停 RPC（不再接新命令），
-    // 再停 HTTP（下载与 webhook 收尾），最后关 journal——让被依赖方先停。
+    // 收束顺序：先停 cron（不再产生新工作），等在飞的外部操作跑完，再停 RPC
+    // （不再接新命令）和 HTTP（下载与 webhook 收尾），最后关 journal——让被依赖方先停。
     scheduler.abort();
     let _ = scheduler.await;
+    // 等的时候照常服务：agent 回合要靠人批准工具调用才能结束，Runner 也还要续租。
+    // 再来一次信号就不等了。
+    tokio::select! {
+        () = backend.drain_execution(grace) => {}
+        _ = shutdown_signal() => {}
+    }
     let server_stopped = server.stop();
     server.stopped().await;
     stop_runners.send_replace(true);

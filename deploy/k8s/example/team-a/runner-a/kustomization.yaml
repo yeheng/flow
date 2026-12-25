@@ -1,0 +1,31 @@
+# 工作区 team-a 的第一台 Runner。再加一台就复制成 runner-b，把 a 换成 b。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flow-ws-team-a
+nameSuffix: -a
+labels:
+  - pairs: {flow/runner: a}
+    includeSelectors: true
+resources:
+  - ../../../runner
+images:
+  - {name: flow, newName: registry.example.com/flow, newTag: "1.0.0"}
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: runner
+      spec:
+        template:
+          spec:
+            containers:
+              - name: runner
+                env:
+                  - name: FLOW_AGENT_MASTER_URL
+                    value: wss://team-a.flow.example.com/workflow-agents/v1
+  - target: {kind: StatefulSet}
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: encrypted-block

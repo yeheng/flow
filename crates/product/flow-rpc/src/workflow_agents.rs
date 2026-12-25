@@ -57,6 +57,10 @@ async fn connect(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
+    // Runner 把 503 当作 Master 暂时不在：不会丢现场，也拿不到新的外部操作授权。
+    if backend.frozen() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let credential = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -277,12 +281,20 @@ async fn dispatch(
                 .await
         }
         "credentials" => {
-            return reply(
-                manager
-                    .authorize_operation(backend, credential, &params(&request, DATA_LIMIT)?)
-                    .await
-                    .map_err(http_error)?,
-            )
+            return match manager
+                .authorize_operation(backend, credential, &params(&request, DATA_LIMIT)?)
+                .await
+            {
+                Ok(credentials) => reply(credentials),
+                // 拒绝理由随状态码带回，节点的失败信息才说得清原因。
+                Err(DispatchError::Journal(flow_backend::journal::JournalError::Journal(
+                    flow_facts::Error::Forbidden(reason),
+                ))) => Ok(ControlReply {
+                    status: StatusCode::FORBIDDEN.as_u16(),
+                    ..reply(reason)?
+                }),
+                Err(error) => Err(http_error(error)),
+            };
         }
         "finish" => {
             manager

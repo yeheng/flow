@@ -436,7 +436,7 @@ impl JournalBackend {
         hook: &str,
         request_id: &str,
         input: Value,
-        correlation: &str,
+        correlation: Option<&str>,
         key_hash: &str,
     ) -> Result<CommandReceipt> {
         let config = self
@@ -446,7 +446,7 @@ impl JournalBackend {
         let workflow = config["workflow_id"]
             .as_str()
             .ok_or_else(|| invalid("workflow_id required"))?;
-        let scope = flow_facts::command::run_start_scope("webhook", hook, true);
+        let scope = flow_facts::command::run_start_scope("webhook", hook, correlation.is_some());
         // 重试时沿用原回执里的版本：调用方重试的是同一次业务调用，
         // 不该因为期间发布了新版本而换掉执行语义。
         let version = if let Some(receipt) = self.command_status(&scope, request_id).await? {
@@ -472,7 +472,7 @@ impl JournalBackend {
             Some(hook),
             Some(request_id),
             None,
-            Some(correlation),
+            correlation,
             Some(key_hash),
             config.get("environment_id").and_then(Value::as_str),
         )
@@ -522,6 +522,19 @@ impl JournalBackend {
             }
         })
         .await
+    }
+
+    /// 启用中的定时触发器都从现在重新算起，更早的时刻不再补跑。
+    pub(crate) async fn restart_schedules(&self) -> Result<()> {
+        // 逐个提交：单个配置总放得进一次提交，合在一起未必。
+        for mut schedule in self.trigger_configs("schedule").await {
+            if schedule["enabled"] == true {
+                schedule["active_since"] = json!(now());
+                let restarted = Event::new(EventKind::ScheduleChanged, schedule);
+                self.internal(|_| Ok((vec![restarted], ()))).await?;
+            }
+        }
+        Ok(())
     }
 
     /// 由触发器（cron / webhook）启动一次 run。
@@ -1203,7 +1216,7 @@ impl JournalBackend {
                 {
                     return Err(invalid("trigger disabled or changed before commit"));
                 }
-                if correlation_id.is_some()
+                if invocation_key_hash.is_some()
                     && (config["invoke_version"].as_u64() != Some(selected)
                         || config["invoke_key_hash"].as_str() != invocation_key_hash)
                 {

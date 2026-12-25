@@ -543,7 +543,7 @@ async function onReset(): Promise<void> {
               autocomplete="off"
               spellcheck="false"
             />
-            <div class="help">FLOW_JOURNAL_TOKEN 仅保存在当前浏览器。
+            <div class="help">填管理令牌，或管理员发给你的 key。只保存在当前浏览器。
               <label v-if="hasBrowserToken" class="switch"><input v-model="clearToken" type="checkbox" />清除本机令牌，恢复部署默认值</label>
             </div>
           </div>

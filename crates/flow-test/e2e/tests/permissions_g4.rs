@@ -270,6 +270,88 @@ async fn plugin_need_ask_suspends_until_approved_then_executes() {
     .await;
 }
 
+/// Secret 字段拿到的必须是密钥的值：审批通过后也一样；没有值就不调用，
+/// 不能把密钥的名字当成值交给节点包。
+#[tokio::test]
+async fn approved_plugin_receives_the_secret_value_or_is_not_called() {
+    const SECRET: &str = "G4_FIELD_KEY";
+    let (_keep, plugins_dir) = deploy_echo_plugin(true);
+    let manifest = std::path::Path::new(&plugins_dir).join("echo-plugin/plugin.toml");
+    let declared = std::fs::read_to_string(&manifest).unwrap();
+    // echo 会原样返回 text，据此看到节点包实际收到了什么。
+    let declared = declared.replace("demo-key", SECRET);
+    std::fs::write(
+        &manifest,
+        format!(
+            "{declared}\n[[ui.params]]\nfor = \"echo\"\n\
+             [[ui.params.field]]\nkey = \"text\"\ntype = \"secret\"\n"
+        ),
+    )
+    .unwrap();
+    run_case_with_env(
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_PLUGINS_DIR", plugins_dir.as_str())],
+        |ctx: &mut Ctx| {
+            Box::pin(async move {
+                let client = ctx.client().await;
+                call_json(
+                    &client,
+                    "permissions.grant",
+                    json!({"plugin_id": "echo-plugin", "request_id": "grant-secret-field"}),
+                )
+                .await;
+                let mut permissions = workflow_permissions("ask");
+                permissions["allow"][0]["names"] = json!([SECRET]);
+                let mut definition = echo_definition(permissions);
+                definition["nodes"][1]["params"] = json!({"text": SECRET});
+                let (workflow_id, _) =
+                    publish_legacy_workflow(&client, "secret-field", definition).await;
+                let approved = async || {
+                    let run_id = start_run(&client, &workflow_id, json!({})).await;
+                    let pending = wait_pending_approval(&client, &run_id, "n", TIMEOUT).await;
+                    approve(
+                        &client,
+                        &run_id,
+                        "n",
+                        pending["operation_id"].as_str().unwrap(),
+                        pending["request_hash"].as_str().unwrap(),
+                        "once",
+                    )
+                    .await;
+                    let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+                    (run_id, run)
+                };
+
+                let (_, run) = approved().await;
+                assert_eq!(run["run"]["status"], json!("failed"), "{run}");
+                assert!(
+                    run["run"]["error"]
+                        .as_str()
+                        .is_some_and(|error| error.contains(SECRET)),
+                    "失败信息要点名缺哪个密钥：{run}"
+                );
+
+                call_json(
+                    &client,
+                    "secrets.set",
+                    json!({"name": SECRET, "value": "fixture-value"}),
+                )
+                .await;
+                let (run_id, run) = approved().await;
+                assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
+                let timeline: Value =
+                    call_json(&client, "run.timeline", json!({"run_id": run_id})).await;
+                assert_eq!(
+                    timeline["output"]["echo"],
+                    json!("FIXTURE-VALUE"),
+                    "{timeline}"
+                );
+            })
+        },
+    )
+    .await;
+}
+
 /// legacy-unrestricted 自定义节点包（无 [permissions]）：管理员 legacy_confirm 授予后
 /// 逐次人工确认（Ask → 批准 → 执行）。
 #[tokio::test]

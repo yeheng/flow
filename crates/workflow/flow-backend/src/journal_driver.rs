@@ -233,8 +233,7 @@ impl JournalBackend {
             loop {
                 // 睡眠时长由最近的持久唤醒时刻决定：没有等待时退到 60s，
                 // 避免空转烧 CPU；有到期唤醒时精确等到那一刻。
-                let runner = weak.upgrade().is_some_and(|backend| backend.workflow_agent.get().is_some());
-                let delay = coord.service.delay(chrono::Utc::now().timestamp_millis(),runner);
+                let delay = coord.service.delay(chrono::Utc::now().timestamp_millis());
                 let mut finished = None;
                 tokio::select! {
                     _=cancel.cancelled()=>{coord.tasks.abort_all();while coord.tasks.join_next().await.is_some(){}return},
@@ -253,13 +252,6 @@ impl JournalBackend {
                 let Some(backend) = weak.upgrade() else {
                     return;
                 };
-                if let Some(gate) = backend.workflow_agent.get() {
-                    if coord.service.active_runs().any(|run| !gate.allows(run)) {
-                        coord.tasks.abort_all();
-                        while coord.tasks.join_next().await.is_some() {}
-                        return;
-                    }
-                }
                 backend
                     .coordinator_ticks
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -282,6 +274,15 @@ impl JournalBackend {
                 }
                 if let Some(run) = finished {
                     backend.defer_run(run).await;
+                }
+                if backend.draining() {
+                    // 每次提交都会唤醒本循环，等到没有已授权的操作在飞就退出。
+                    if external_operation_in_flight(&backend, &coord.service).await {
+                        continue;
+                    }
+                    coord.tasks.abort_all();
+                    while coord.tasks.join_next().await.is_some() {}
+                    return;
                 }
                 let now = chrono::Utc::now().timestamp_millis();
                 // 到期的持久唤醒：把这些 run 重新放回 dirty 集。
@@ -336,6 +337,9 @@ impl JournalBackend {
                 let Some(backend) = weak.upgrade() else {
                     return;
                 };
+                if backend.draining() {
+                    return;
+                }
                 tracing::error!(
                     panicked = restarted.is_err(),
                     "restarting v2 coordinator from committed state"
@@ -380,6 +384,25 @@ pub(crate) fn check_executor(options: &IpcOptions) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+/// 是否还有节点带着已授权的外部操作在跑。
+///
+/// 只看本进程在飞的派发：等待裁决、旧 runtime 遗留的操作不会自己结束，不能等。
+/// 判据是「授权过」而不是「没结果」：结果已捕获而节点还没落账时被打断，
+/// 重启后同样要人工裁决。
+async fn external_operation_in_flight(backend: &JournalBackend, service: &ExecutionService) -> bool {
+    backend
+        .inspect(|state| {
+            service.active_nodes().any(|(run, node)| {
+                state
+                    .runs
+                    .get(run)
+                    .and_then(|run| run.nodes.get(node))
+                    .is_some_and(|node| node.operation.is_some())
+            })
+        })
+        .await
 }
 
 /// Drive one dirty run as far as committed facts allow: parent-cancel
@@ -683,16 +706,31 @@ async fn execute_node(
     observation: Option<crate::observation::ObservationStore>,
 ) -> NodeTask {
     let key: NodeKey = (attempt.run_id.clone(), attempt.node_id.clone());
-    let result = AssertUnwindSafe(async {
+    let execution = AssertUnwindSafe(async {
         dispatch?
             .execute(&attempt, &node, predecessors.clone(), observation.clone())
             .await
     })
-    .catch_unwind()
-    .await
-    .unwrap_or_else(|_| {
-        Err(invalid("node execution panicked; committed operation evidence retained").into())
-    });
+    .catch_unwind();
+    let revoked = async {
+        match attempt.backend.workflow_agent.get() {
+            Some(gate) => gate.denied(&attempt.run_id).await,
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        result = execution => result.unwrap_or_else(|_| {
+            Err(invalid("node execution panicked; committed operation evidence retained").into())
+        }),
+        // Master 明确撤销授权：立刻停手，只停这个 Run。不替它写失败或结果，
+        // 已提交的事实留给恢复流程——重新获准后，已授权的操作转人工裁决，
+        // 其余重新派发。
+        () = revoked => {
+            return (key, Err(flow_journal::Error::Forbidden(
+                "workflow agent authorization revoked by master".into(),
+            ).into()));
+        }
+    };
     if let Err(error) = &result {
         if let Ok(snapshot) = attempt.snapshot().await {
             let Some(n) = snapshot.nodes.get(&attempt.node_id) else {
@@ -933,6 +971,160 @@ mod regression_tests {
         .await
         .unwrap()
     }
+    /// 等到 run 满足条件（超时即失败）。
+    async fn until(backend: &JournalBackend, id: &str, ready: impl Fn(&Run) -> bool) -> Run {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let run = backend.run_snapshot(id).await.unwrap().unwrap();
+                if ready(&run) {
+                    return run;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// 收到请求后先记数、等放行再应答的 HTTP 端点。
+    async fn gated_http() -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/op", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (release, gate) = tokio::sync::watch::channel(false);
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (counter, mut gate) = (counter.clone(), gate.clone());
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    if socket.read(&mut request).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if gate.wait_for(|open| *open).await.is_ok() {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                            .await;
+                    }
+                });
+            }
+        });
+        (url, hits, release)
+    }
+
+    /// 一次外部调用后面跟一个纯计算节点。
+    fn call_then_compute(url: &str) -> Value {
+        json!({
+            "nodes":[{"id":"s","type":"start"},
+                {"id":"n","type":"http_call","params":{"url":url,"timeout_ms":20000}},
+                {"id":"after","type":"script","params":{"code":"return 1;"}},
+                {"id":"e","type":"end"}],
+            "edges":[{"from":"s","to":"n"},{"from":"n","to":"after"},{"from":"after","to":"e"}],
+            "permissions":{"version":1,"mode":"execute","allow":[
+                {"id":"net","action":"net","methods":["GET"],"url_prefix":url,"approval":"auto"}]},
+        })
+    }
+
+    /// 替 Master 放行全部凭据请求。
+    fn approve_everything(
+        mut master: tokio::sync::mpsc::Receiver<crate::workflow_agent_control::ControlCall>,
+    ) {
+        tokio::spawn(async move {
+            while let Some(call) = master.recv().await {
+                crate::workflow_run::test_support::answer(call, 200);
+            }
+        });
+    }
+
+    /// 失联只拦新动作：在飞的外部调用照常完成并落账，后继节点等租约恢复。
+    #[tokio::test]
+    async fn losing_the_master_does_not_interrupt_a_call_in_flight() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runner =
+            crate::workflow_run::test_support::DelegatedRunner::open(root.path()).await;
+        let (url, hits, release) = gated_http().await;
+        let id = runner.assign(call_then_compute(&url)).await;
+        let (_, unused) = tokio::sync::mpsc::channel(1);
+        approve_everything(std::mem::replace(&mut runner.master, unused));
+        let backend = runner.backend.clone();
+        start_local(&backend, 2).await;
+        let online = runner.stay_online(&id).await;
+        until(&backend, &id, |run| {
+            run.nodes.get("n").is_some_and(|n| n.operation.is_some())
+        })
+        .await;
+        while hits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        drop(online);
+        runner.disconnect(&id).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        release.send_replace(true);
+        let run = until(&backend, &id, |run| run.nodes["n"].output.is_some()).await;
+        assert_eq!(run.status, RunStatus::Running);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let run = backend.run_snapshot(&id).await.unwrap().unwrap();
+        assert!(
+            !run.nodes.contains_key("after"),
+            "no new work without a lease"
+        );
+
+        let _online = runner.stay_online(&id).await;
+        let run = terminal(&backend, &id).await;
+        assert_eq!(run.status, RunStatus::Succeeded, "run={run:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        backend.close().await.unwrap();
+    }
+
+    /// 撤销一个 Run 的授权只停它自己：同机其他 Run 的调用不受影响；被停的
+    /// 操作保留授权事实，重新获准后转人工裁决而不是重做或判失败。
+    #[tokio::test]
+    async fn revoking_one_run_leaves_the_others_on_the_same_runner_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runner =
+            crate::workflow_run::test_support::DelegatedRunner::open(root.path()).await;
+        let (url, hits, release) = gated_http().await;
+        let revoked = runner.assign(call_then_compute(&url)).await;
+        let healthy = runner.assign(call_then_compute(&url)).await;
+        let (_, unused) = tokio::sync::mpsc::channel(1);
+        approve_everything(std::mem::replace(&mut runner.master, unused));
+        let backend = runner.backend.clone();
+        start_local(&backend, 2).await;
+        let losing = runner.stay_online(&revoked).await;
+        let _online = runner.stay_online(&healthy).await;
+        while hits.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        drop(losing);
+        backend.agent_deny_offline(&revoked).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        release.send_replace(true);
+        let run = terminal(&backend, &healthy).await;
+        assert_eq!(run.status, RunStatus::Succeeded, "run={run:?}");
+        let run = backend.run_snapshot(&revoked).await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Running);
+        let stopped = &run.nodes["n"];
+        assert!(stopped.operation.as_ref().unwrap().outcome.is_none());
+        assert!(stopped.attempts[&stopped.dispatch_id].result.is_none());
+
+        let _online = runner.stay_online(&revoked).await;
+        let run = until(&backend, &revoked, |run| {
+            run.status == RunStatus::AwaitingResume
+        })
+        .await;
+        assert!(matches!(run.nodes["n"].wait, Some(Wait::Uncertain)));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        backend.close().await.unwrap();
+    }
+
     /// 观测管道回归：生命周期行 + console 行都到齐，且归属正确的节点。
     /// （跨通道乱序的尾批归属由 dispatch::resolve_dispatch 兜底，此处
     /// 钉住端到端可见性。）

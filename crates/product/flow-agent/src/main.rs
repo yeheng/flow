@@ -57,6 +57,10 @@ struct Agent {
     /// Local identity and execution state for complete workflow execution.
     #[arg(long, env = "FLOW_AGENT_STATE_DIR")]
     state_dir: Option<PathBuf>,
+    /// Seconds to wait on shutdown for external operations already in flight
+    /// (complete workflow execution). Must be shorter than the supervisor's stop timeout.
+    #[arg(long, env = "FLOW_SHUTDOWN_GRACE_SECS", default_value_t = 0)]
+    shutdown_grace_secs: u64,
 }
 
 /// 进程入口：解析参数 → 加载配置 → 启动 agent。
@@ -92,6 +96,7 @@ fn main() -> std::process::ExitCode {
         master_url,
         enrollment_token,
         state_dir,
+        shutdown_grace_secs,
         ..
     } = agent;
     // data_addr 已废弃（v4 单条 TLS 上联）：仅为存量启动参数兼容保留，忽略。
@@ -104,6 +109,7 @@ fn main() -> std::process::ExitCode {
             state_dir,
             executor_bin,
             slots,
+            shutdown_grace_secs,
         );
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
@@ -232,6 +238,7 @@ fn workflow_agent_main(
     state_dir: Option<PathBuf>,
     executor: Option<String>,
     slots: Option<u32>,
+    shutdown_grace_secs: u64,
 ) -> i32 {
     let Some(state_dir) =
         state_dir.or_else(|| flow_config::flow_home().map(|home| home.join("workflow-agent")))
@@ -261,6 +268,7 @@ fn workflow_agent_main(
         &state_dir,
         executor,
         slots,
+        std::time::Duration::from_secs(shutdown_grace_secs),
     ));
     match result {
         Ok(()) => 0,
@@ -276,6 +284,7 @@ fn workflow_agent_main(
     _: Option<PathBuf>,
     _: Option<String>,
     _: Option<u32>,
+    _: u64,
 ) -> i32 {
     fail(&"this build contains the legacy agent relay only")
 }

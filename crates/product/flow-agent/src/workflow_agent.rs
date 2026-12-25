@@ -33,6 +33,7 @@ pub async fn run(
     state_dir: &Path,
     executor: ExecutorInvocation,
     slots: Option<u32>,
+    shutdown_grace: Duration,
 ) -> Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let state_lock = private_file(&state_dir.join("process.lock"))?;
@@ -80,6 +81,7 @@ pub async fn run(
     let execution = tokio::select! {
         result = poll(&mut settings, &journal, control) => result,
         result = probe_capabilities(&executor, slots, probed) => result,
+        result = stop(&journal, shutdown_grace) => result,
     };
     journal.close().await?;
     execution
@@ -94,25 +96,29 @@ struct Runner<'a> {
     environment: serde_json::Value,
 }
 
+/// 收到停机信号后等在飞的外部操作跑完；再来一次信号就不等了。
+///
+/// 和 [`poll`] 并行：等的时候租约要照常续，agent 回合的工具批准也要能送达。
+async fn stop(journal: &JournalBackend, grace: Duration) -> Result<()> {
+    shutdown_signal().await?;
+    tokio::select! {
+        () = journal.drain_execution(grace) => Ok(()),
+        again = shutdown_signal() => Ok(again?),
+    }
+}
+
 async fn poll(
     runner: &mut Runner<'_>,
     journal: &JournalBackend,
     active: watch::Sender<Option<ControlClient>>,
 ) -> Result<()> {
-    let stop = shutdown_signal();
-    tokio::pin!(stop);
     loop {
-        let connection = tokio::select! {
-            result = &mut stop => return Ok(result?),
-            connection = tokio::time::timeout(WIRE_TIMEOUT, connect(runner)) => connection,
-        };
-        match connection {
+        match tokio::time::timeout(WIRE_TIMEOUT, connect(runner)).await {
             Ok(Ok(socket)) => {
                 runner.enrollment_token = None;
                 let (control, requests) = ControlClient::channel();
                 active.send_replace(Some(control.clone()));
                 let result = tokio::select! {
-                    result = &mut stop => return Ok(result?),
                     result = drive_socket(socket, requests) => {
                         if let Err(error) = result { tracing::warn!(%error, "workflow agent connection lost"); }
                         None
@@ -135,6 +141,11 @@ async fn poll(
                 return Err("workflow agent credential or enrollment token rejected".into());
             }
             Ok(Err(WireError::Io(_))) => offline_leases(journal, runner.agent_id).await?,
+            // 对端断电时没人拒绝连接，只会等到超时。离线许可正是为这种情况准备的。
+            Err(error) => {
+                tracing::warn!(%error, "workflow agent connection timed out");
+                offline_leases(journal, runner.agent_id).await?;
+            }
             Ok(Err(WireError::Http(response)))
                 if matches!(
                     response.status(),
@@ -145,19 +156,12 @@ async fn poll(
             {
                 offline_leases(journal, runner.agent_id).await?;
             }
-            error => {
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "workflow agent could not connect");
                 expire_leases(journal).await?;
-                match error {
-                    Ok(Err(error)) => tracing::warn!(%error, "workflow agent could not connect"),
-                    Err(error) => tracing::warn!(%error, "workflow agent connection timed out"),
-                    Ok(Ok(_)) => unreachable!(),
-                }
             }
         }
-        tokio::select! {
-            result = &mut stop => return Ok(result?),
-            _ = tokio::time::sleep(Duration::from_secs(REPORT_INTERVAL_SECS)) => {},
-        }
+        tokio::time::sleep(Duration::from_secs(REPORT_INTERVAL_SECS)).await;
     }
 }
 
@@ -241,8 +245,18 @@ async fn sync_runs(
         ticks.tick().await;
         let report = reports.borrow().clone();
         let Some(report) = report else { continue };
-        if let Err(error) = receive_offer(control, journal, runner, &report).await {
-            tracing::warn!(%error, "workflow agent could not accept offer");
+        // 一轮把空槽领满，后面的 Run 不必各等一个周期。Master 按空槽发放；
+        // 上限只防止连续拒收拖住下面的命令与进度同步。停机收尾时不再领取。
+        let offers = if journal.draining() { 0 } else { report.slots };
+        for _ in 0..offers {
+            match receive_offer(control, journal, runner, &report).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "workflow agent could not accept offer");
+                    break;
+                }
+            }
         }
         if let Err(error) = service_commands(control, journal).await {
             tracing::warn!(%error, "workflow agent command synchronization failed");
@@ -351,15 +365,16 @@ async fn expire_leases(journal: &JournalBackend) -> Result<()> {
     Ok(())
 }
 
+/// 领取一个 Run；返回 false 表示 Master 暂时没有可发的。
 async fn receive_offer(
     control: &ControlClient,
     journal: &JournalBackend,
     runner: &Runner<'_>,
     report: &AgentReport,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(bundle) = query::<Option<RunBundle>>(control, "pickup", &(), MAX_BUNDLE_BYTES).await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let id = bundle.assignment_id.clone();
     let existing = journal.run_snapshot(&bundle.run.run_id).await?;
@@ -394,7 +409,7 @@ async fn receive_offer(
             if status != StatusCode::NO_CONTENT {
                 return Err(format!("workflow offer rejection returned {status}").into());
             }
-            return Ok(());
+            return Ok(true);
         }
         // A failed import can be ambiguous. Retry it without releasing ownership.
         let timer = flow_telemetry::Timer::start();
@@ -418,7 +433,7 @@ async fn receive_offer(
     if status != StatusCode::NO_CONTENT {
         return Err(format!("workflow bundle acknowledgement returned {status}").into());
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn service_commands(control: &ControlClient, journal: &JournalBackend) -> Result<()> {
@@ -678,15 +693,10 @@ fn local_identity(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn reports_continue_during_a_pending_pickup() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = JournalBackend::open(dir.path(), Default::default())
-            .await
-            .unwrap();
-        let (_updates, report) = watch::channel(AgentReport {
+    fn runner(slots: u32) -> (watch::Sender<AgentReport>, Runner<'static>) {
+        let (updates, report) = watch::channel(AgentReport {
             runtime: RUNTIME_ID.into(),
-            slots: 1,
+            slots,
             tags: vec![],
             custom_nodes: vec![],
         });
@@ -698,6 +708,89 @@ mod tests {
             report,
             environment: serde_json::json!({}),
         };
+        (updates, runner)
+    }
+
+    /// 空槽在一轮里领满，第二个 Run 不用等下一个周期。
+    #[tokio::test]
+    async fn one_round_fills_every_free_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = JournalBackend::open(&dir.path().join("master"), Default::default())
+            .await
+            .unwrap();
+        let created = master.workflow_create("offers", None).await.unwrap();
+        let workflow = created.result["workflow_id"].as_str().unwrap();
+        master
+            .workflow_update(
+                workflow,
+                serde_json::json!({
+                    "semantics": 2,
+                    "runs_on": {"tags": ["pool:test"]},
+                    "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+                    "edges": [{"from":"s","to":"e"}]
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        master.workflow_publish(workflow, 1, None).await.unwrap();
+        let mut offers = Vec::new();
+        for n in 0..2 {
+            let started = master
+                .run_start(workflow, None, serde_json::json!(n), "manual", None, None)
+                .await
+                .unwrap();
+            let id = started.result["run_id"].as_str().unwrap();
+            let run = master.run_snapshot(id).await.unwrap().unwrap();
+            offers.push(master.export_run_bundle(run, id.into()).await.unwrap());
+        }
+
+        let journal = JournalBackend::open(&dir.path().join("runner"), Default::default())
+            .await
+            .unwrap();
+        let (control, mut requests) = ControlClient::channel();
+        let (_active, current) = watch::channel(Some(control.clone()));
+        journal.enable_workflow_agent(current).unwrap();
+        let (_updates, runner) = runner(2);
+        let round = async {
+            let mut received = 0;
+            loop {
+                let call = requests.recv().await.unwrap();
+                let value = match call.request.method.as_str() {
+                    "pickup" => serde_json::value::to_raw_value(&offers.pop()).unwrap(),
+                    "received" => {
+                        received += 1;
+                        serde_json::value::RawValue::NULL.to_owned()
+                    }
+                    // 领取之后才同步命令：到这里这一轮的领取就结束了。
+                    "commands" => return received,
+                    _ => serde_json::value::RawValue::NULL.to_owned(),
+                };
+                let status = if value.get() == "null" && call.request.method != "pickup" {
+                    204
+                } else {
+                    200
+                };
+                let _ = call.reply.send(ControlReply { status, value });
+            }
+        };
+        tokio::select! {
+            result = report_and_service(&runner, &control, &journal) => panic!("{result:?}"),
+            received = tokio::time::timeout(Duration::from_secs(20), round) => {
+                assert_eq!(received.unwrap(), 2);
+            }
+        }
+        journal.close().await.unwrap();
+        master.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reports_continue_during_a_pending_pickup() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = JournalBackend::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let (_updates, runner) = runner(1);
         let (control, mut requests) = ControlClient::channel();
         let verify = async {
             let report = requests.recv().await.unwrap();

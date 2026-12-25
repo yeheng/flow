@@ -39,6 +39,22 @@ impl DispatcherManager {
         Ok(())
     }
 
+    /// Runner 对根 Run 的最近一次上报；没有分配或尚未上报时为空。
+    pub(crate) async fn reported_progress(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<crate::workflow_run::AgentRunProgress>> {
+        let body: Option<String> = sqlx::query_scalar(
+            "SELECT p.body FROM workflow_assignments a JOIN workflow_run_progress p
+                 ON p.assignment_id = a.assignment_id AND p.run_id = a.run_id
+             WHERE a.run_id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(body.map(|body| serde_json::from_str(&body)).transpose()?)
+    }
+
     pub async fn run_status(&self, run_id: &str) -> Result<serde_json::Value> {
         let Some(row) = sqlx::query(
             "SELECT a.agent_id, a.received, a.finished, n.last_seen_ms, n.state, p.body,

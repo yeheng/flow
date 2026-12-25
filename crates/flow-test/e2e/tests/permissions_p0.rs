@@ -519,6 +519,51 @@ e2e_test!(
     })
 );
 
+e2e_test!(
+    unconfigured_secret_fails_before_the_call,
+    |ctx: &mut Ctx| Box::pin(async move {
+        // 能力都给了，只是密钥没配置：不能不带认证把请求发出去。
+        let stub = StubHttp::fixed(200, json!({"ok": true})).await;
+        let url = stub.url("/x");
+        let definition = |secret: &str| {
+            let mut definition = http_def_full(json!({
+                "method": "POST", "url": url,
+                "credential": {"scheme": "bearer", "secret_ref": secret}
+            }));
+            definition["semantics"] = json!(2);
+            definition["permissions"] = permissions(
+                "execute",
+                vec![
+                    net_cap("w-net", "POST", &stub_root(&url), "auto"),
+                    secret_cap("w-key", "P0_UNCONFIGURED", "auto"),
+                ],
+            );
+            definition
+        };
+        let client = ctx.client().await;
+        let (workflow_id, _) =
+            publish_legacy_workflow(&client, "密钥未配置", definition("P0_UNCONFIGURED")).await;
+        let run_id = start_run(&client, &workflow_id, json!({})).await;
+        let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+        assert_eq!(run["run"]["status"], json!("failed"), "{run}");
+        assert!(
+            run["run"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("P0_UNCONFIGURED")),
+            "失败信息要点名缺哪个密钥：{run}"
+        );
+        assert!(stub.requests().is_empty(), "{:?}", stub.requests());
+
+        // 留空表示这次请求不需要认证，照常发出。
+        let (workflow_id, _) = publish_legacy_workflow(&client, "无需密钥", definition("")).await;
+        let run_id = start_run(&client, &workflow_id, json!({})).await;
+        let run = wait_run_terminal(&client, &run_id, TIMEOUT).await;
+        assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");
+        assert_eq!(stub.requests().len(), 1);
+        assert!(!stub.requests()[0].to_lowercase().contains("authorization"));
+    })
+);
+
 #[tokio::test]
 async fn parked_approval_does_not_block_the_only_executor_slot() {
     run_case_with_env(

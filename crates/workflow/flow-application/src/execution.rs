@@ -61,26 +61,20 @@ impl ExecutionService {
         self.active.contains_key(key)
     }
 
-    pub fn active_runs(&self) -> impl Iterator<Item = &str> {
-        self.active.keys().map(|(run, _)| run.as_str())
+    pub fn active_nodes(&self) -> impl Iterator<Item = &NodeKey> {
+        self.active.keys()
     }
 
     pub fn schedule(&mut self, run: &str, at: i64) {
         self.wakes.entry(at).or_default().insert(run.to_owned());
     }
 
-    pub fn delay(&self, now: i64, runner: bool) -> Duration {
-        let delay = self
-            .wakes
+    pub fn delay(&self, now: i64) -> Duration {
+        self.wakes
             .first_key_value()
             .map_or(Duration::from_secs(60), |(at, _)| {
                 Duration::from_millis(at.saturating_sub(now).max(0) as u64)
-            });
-        if runner && !self.active.is_empty() {
-            delay.min(Duration::from_millis(100))
-        } else {
-            delay
-        }
+            })
     }
 
     pub fn due(&mut self, now: i64) -> Vec<String> {
@@ -231,16 +225,16 @@ mod tests {
     }
 
     #[test]
-    fn wakeups_are_ordered_and_lease_checks_are_bounded() {
+    fn wakeups_are_ordered_and_running_nodes_do_not_poll() {
         let mut service = ExecutionService::new(2);
         service.schedule("a", 1099);
         service.schedule("a", 1100);
         service.schedule("b", 1200);
         service.start(("r".into(), "n".into()), false);
-        assert_eq!(service.delay(0, true), Duration::from_millis(100));
-        assert_eq!(service.delay(1000, true), Duration::from_millis(99));
+        assert_eq!(service.delay(0), Duration::from_millis(1099));
+        assert_eq!(service.delay(1000), Duration::from_millis(99));
         assert_eq!(service.due(1100), ["a"]);
-        assert_eq!(service.delay(1201, false), Duration::ZERO);
+        assert_eq!(service.delay(1201), Duration::ZERO);
         assert_eq!(service.due(1201), ["b"]);
     }
 

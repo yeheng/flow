@@ -5,15 +5,9 @@ use serde_json::json;
 #[tokio::test]
 async fn indexed_cursor_skips_other_runs_and_binds_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Journal::open(
-        dir.path(),
-        JournalOptions {
-            group_wait: std::time::Duration::ZERO,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let journal = Journal::open(dir.path(), JournalOptions::default())
+        .await
+        .unwrap();
     for i in 0..1030 {
         let mut event = Event::new(EventKind::Command, json!({}));
         if i >= 1025 {

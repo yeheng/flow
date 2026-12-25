@@ -602,7 +602,7 @@ export async function updateWebhookInvoke(
   return receipt;
 }
 
-/** webhook HTTP 入口基址：v2 形态 POST /hooks/<key>（Bearer token 认证）。
+/** webhook HTTP 入口基址：POST /hooks/<token> 与 /invoke/<token>（Bearer 调用密钥）。
  * 运行时 config.json 优先，其次 VITE_FLOW_HTTP，最后本地默认。 */
 export function webhookBase(): string {
   return httpUrl();

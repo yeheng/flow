@@ -12,6 +12,7 @@
 //! 之所以要单独成模块：下载路径与 RPC 路径的失败语义完全不同（HTTP 状态码
 //! + 流式 body，而非 JSON-RPC 错误对象），混在一起会让两边的错误分层互相
 //!   污染。
+use crate::access::{digest, Access};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -23,25 +24,24 @@ use axum::{
 use flow_backend::journal::JournalBackend;
 use std::sync::Arc;
 
-/// 下载面共享状态：journal 句柄、单一用户 token 与并发闸门。
+/// 下载面共享状态：journal 句柄、鉴权与并发闸门。
 struct DownloadState {
     backend: Arc<JournalBackend>,
-    token: String,
+    access: Access,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
 /// 装配下载路由（`GET /runs/{run_id}/values/{output_id}`）。
 ///
 /// # Errors
-/// token 短于 32 字节时返回 Err：这条路由只靠这一个凭据防护，宁可起不来，
-/// 也不能用弱 token 开放值下载。
+/// token 短于 32 字节，或 `[[api_keys]]` 不合法时返回 Err：宁可起不来，也不能用弱凭据
+/// 开放值下载。
 pub fn router(
     backend: Arc<JournalBackend>,
     token: String,
+    product: Option<Arc<crate::AppState>>,
 ) -> Result<Router, Box<dyn std::error::Error>> {
-    if token.len() < 32 {
-        return Err("download token must contain at least 32 bytes".into());
-    }
+    let access = Access::new(&token, product)?;
     let resources = service_ui_router(backend.clone());
     Ok(Router::new()
         .route(
@@ -70,7 +70,7 @@ pub fn router(
         // 打满，反而让正常的小值下载排队。
         .with_state(Arc::new(DownloadState {
             backend,
-            token,
+            access,
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
         }))
         .merge(resources))
@@ -78,15 +78,15 @@ pub fn router(
 
 /// `GET /runs/{run_id}/values/{output_id}` 的鉴权入口。
 ///
-/// 鉴权只有一种凭据：与 RPC 面同一个单用户 token。它是单用户凭据而不是
-/// 多租户授权（DESIGN §0 C7），所以对外暴露必须由外层自备 TLS 与认证。
+/// 与 RPC 面同一套凭据：管理令牌，或有 read 权限的 API key。对外暴露仍须由外层
+/// 自备 TLS（DESIGN §0 C7）。
 async fn download(
     State(state): State<Arc<DownloadState>>,
     Path((run_id, output_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    use crate::journal_triggers::{bearer, equal};
-    if !equal(bearer(&headers), &state.token) {
+    let credential = digest(crate::journal_triggers::bearer(&headers));
+    if state.access.authorize(&credential, "read").is_err() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     download_authorized(&state.backend, &state.slots, run_id, output_id).await
@@ -174,7 +174,7 @@ mod service_ui_tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let routes = router(backend.clone(), "a".repeat(32)).unwrap();
+        let routes = router(backend.clone(), "a".repeat(32), None).unwrap();
         let task = tokio::spawn(async move {
             axum::serve(listener, routes).await.unwrap();
         });

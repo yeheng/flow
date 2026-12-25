@@ -129,7 +129,19 @@ impl JournalBackend {
         });
         let run_id = command.run_id.to_string();
         self.command_for_run(&run_id, &scope_name, Some(request_id), &request, |state| {
-            decide(state, &command)
+            let decided = decide(state, &command)?;
+            // 批准节点级请求就是开始一次外部操作；停机收尾时不开始，留到重启后再批。
+            if self.draining()
+                && decided
+                    .0
+                    .iter()
+                    .any(|event| event.kind == EventKind::OperationAuthorized)
+            {
+                return Err(conflict(
+                    "service is stopping; approve again after it restarts",
+                ));
+            }
+            Ok(decided)
         })
         .await
     }

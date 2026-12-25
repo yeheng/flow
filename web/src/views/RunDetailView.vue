@@ -4,7 +4,7 @@ import { useRouter } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
 import { editor, ensureNodeTypes, refreshWorkflows } from "../state/editor";
-import { attachRun, detachRun, monitor } from "../state/monitor";
+import { attachRun, detachRun, monitor, pokeTimeline } from "../state/monitor";
 import { devMode } from "../state/dev";
 import { runBadgeClass, runStatusLabel, sourceLabel, TERMINAL_RUN_STATUSES } from "../state/labels";
 import { fmtTime, runDuration } from "../state/time";
@@ -358,6 +358,8 @@ onMounted(async () => {
       if (!loadStale.stale(gen) && record.value?.id === id) {
         worker.value = fresh.workflow_agent ?? null;
         record.value = fresh.run;
+        // Runner 的节点进度不产生本机事件，靠轮询刷新时间线（含等待裁决的节点）
+        pokeTimeline();
       }
     } catch {
       // The last durable snapshot remains visible during a connection outage.

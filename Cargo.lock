@@ -1482,6 +1482,7 @@ dependencies = [
  "flow-rpc-contract",
  "futures",
  "jsonrpsee",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

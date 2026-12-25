@@ -448,6 +448,56 @@ async fn terminal_run_releases_assignment_without_agent_reconnect() {
     backend.close().await.unwrap();
 }
 
+/// Runner 连盘都丢了，只能强制移除：排着队的取消没人执行，它手上的 Run 要就地了结。
+#[tokio::test]
+async fn force_removal_settles_the_runs_the_agent_was_holding() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, _, offer) = offered_run(root.path()).await;
+    let (run, agent) = (&offer.run.run_id, "a".repeat(64));
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    manager
+        .acknowledge(&agent, &offer.assignment_id)
+        .await
+        .unwrap();
+    let cancel = backend.run_cancel(run, Some("cancel")).await.unwrap();
+    assert_eq!(cancel.result["status"], "queued");
+    backend.reconcile_delivery().await.unwrap();
+    let status = backend.run_status(run).await.unwrap().unwrap();
+    assert!(!status.terminal(), "只是失联，还可能回来");
+
+    manager
+        .set_state("agent-a", AgentState::Removed, true, 0)
+        .await
+        .unwrap();
+    backend.close().await.unwrap();
+    drop(backend);
+    // 移除之后进程就退出了：重新启动时补上。
+    let backend = JournalBackend::open(root.path(), Default::default())
+        .await
+        .unwrap();
+    let settled = backend.run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(settled.status, flow_dto::RunStatus::Failed);
+    assert!(settled.error.unwrap().contains("强制移除"));
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let open: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM workflow_assignments WHERE finished=0)
+              + (SELECT count(*) FROM workflow_commands WHERE acknowledged=0)",
+    )
+    .fetch_one(&manager.pool)
+    .await
+    .unwrap();
+    assert_eq!(open, 0);
+    // 它要是还活着，迟到的结果也不收。
+    let late = crate::workflow_run::AgentRunResult {
+        assignment_id: offer.assignment_id.clone(),
+        status: flow_dto::RunStatus::Cancelled,
+        output: None,
+        error: None,
+    };
+    assert!(manager.finish(&backend, &agent, late).await.is_err());
+    backend.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn adjudication_waits_for_ownership_decision() {
     let root = tempfile::tempdir().unwrap();

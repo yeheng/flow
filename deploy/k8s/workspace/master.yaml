@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: flow
+spec:
+  selector:
+    app: flow
+  ports:
+    - {name: rpc, port: 9802, targetPort: rpc}
+    - {name: http, port: 9803, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: flow
+spec:
+  serviceName: flow
+  # 永远是 1：写权等于独占这块卷。要更多算力就加 Runner。
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flow
+  template:
+    metadata:
+      labels:
+        app: flow
+    spec:
+      # 必须大于 FLOW_SHUTDOWN_GRACE_SECS：先等在飞的外部操作跑完，再留时间收尾。
+      terminationGracePeriodSeconds: 150
+      automountServiceAccountToken: false
+      # 否则 Service 会注入 FLOW_PORT 一类变量，和 flow 自己的 FLOW_* 混在一起。
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: flow
+          image: flow
+          env:
+            - {name: FLOW_CONFIG, value: /etc/flow/flow.toml}
+            - {name: FLOW_JOURNAL_ADDR, value: 0.0.0.0:9802}
+            - {name: FLOW_JOURNAL_HTTP_ADDR, value: 0.0.0.0:9803}
+            - {name: FLOW_SHUTDOWN_GRACE_SECS, value: "120"}
+            - name: FLOW_JOURNAL_TOKEN
+              valueFrom:
+                secretKeyRef: {name: flow-token, key: token}
+          ports:
+            - {name: rpc, containerPort: 9802}
+            - {name: http, containerPort: 9803}
+          # 端口在全部准备完成后才打开。不设存活探针：进程坏了自己会退出，误杀则会
+          # 打断在飞的外部操作。
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            # 内存 = agent 回合数上限 ceil(x_max / 2) × 每回合 1 GiB + 其余 1 GiB。
+            # 不能省：超限时整个容器会被杀，Master 也在里面。
+            limits: {cpu: "2", memory: 3Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            # 挂整个目录：用 subPath 的话，改 ConfigMap 不会更新到容器里。
+            - {name: config, mountPath: /etc/flow, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: flow-config}
+        - name: tmp
+          emptyDir: {sizeLimit: 2Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # 整个集群同一时刻只有一个 Pod 能挂这块卷。必须是块存储，SQLite 的 WAL 不支持
+        # 网络文件系统。密钥和解密它的主密钥都在里面，所以要用加密的 StorageClass。
+        accessModes: [ReadWriteOncePod]
+        resources:
+          requests:
+            storage: 20Gi

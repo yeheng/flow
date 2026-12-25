@@ -444,4 +444,18 @@ describe("triggers webhook 调用合同", () => {
     expect(w.text()).toContain("run_token 只绑定该次 run");
     expect(w.text()).toContain("/invocations/"); // resultCurl 结果查询示例
   });
+
+  it("调用示例只教外部系统用这个 webhook 的密钥，不给管理令牌", async () => {
+    vi.mocked(api.listWebhooks).mockResolvedValue([webhook("t1")]);
+    const w = create();
+    await flushPromises();
+
+    const examples = w.findAll(".curl-row .curl-example").map((e) => e.text());
+    expect(examples.some((e) => e.includes("/hooks/t1"))).toBe(true);
+    expect(examples.some((e) => e.includes("/invoke/t1"))).toBe(true);
+    for (const e of examples.filter((e) => e.includes("curl -X POST"))) {
+      expect(e).toContain("Bearer <调用密钥>");
+    }
+    expect(w.text()).not.toContain("FLOW_JOURNAL_TOKEN");
+  });
 });

@@ -128,7 +128,8 @@ Wait       { kind: WaitKind, wake_at, child_run_id, output }
 - 专用线程独占写连接；`WAL + synchronous=FULL`，同时执行 `PRAGMA fullfsync=ON`
   （由 SQLite 在不支持的平台自行忽略）。
 - 控制与审计队列继续按字节和请求数背压、轮转；当前实体变更也计入字节预算。
-- 批次最多等待 5 ms，SQLite 事务提交整批；失败时整批回滚。平台故障（介质/IO 类）
+- 不为凑批而等待：上一批刷盘期间到达的请求组成下一批，刷盘越慢批越大。SQLite 事务
+  提交整批，失败时整批回滚。平台故障（介质/IO 类）
   冻结 writer（fail closed，不能确认半套数据）；输入类错误（Invalid/Limit/Conflict）
   只拒绝当前批，writer 继续服务。
 - 调用方取消不取消 owner 已持有的提交；后续请求和协调循环会接续其结果。

@@ -941,12 +941,12 @@ async fn config_get_update_roundtrip_writes_file() {
         .unwrap();
     let state = Arc::new(AppState {
         backend: backend.clone(),
-        config: Some(flow_rpc::ConfigState {
-            config: std::sync::RwLock::new(flow_config::Config::default()),
-            path: std::sync::RwLock::new(Some(config_path.clone())),
-            default_path: None,
-            env_overrides: vec!["FLOW_DATA_DIR".to_string()],
-        }),
+        config: Some(flow_rpc::ConfigState::new(
+            flow_config::Config::default(),
+            Some(config_path.clone()),
+            None,
+            vec!["FLOW_DATA_DIR".to_string()],
+        )),
         secrets: None,
     });
     let f = Fixture {
@@ -1022,12 +1022,12 @@ async fn config_update_without_file_lands_on_default_target() {
         .unwrap();
     let state = Arc::new(AppState {
         backend: backend.clone(),
-        config: Some(flow_rpc::ConfigState {
-            config: std::sync::RwLock::new(flow_config::Config::default()),
-            path: std::sync::RwLock::new(None),
-            default_path: Some(default_path.clone()),
-            env_overrides: Vec::new(),
-        }),
+        config: Some(flow_rpc::ConfigState::new(
+            flow_config::Config::default(),
+            None,
+            Some(default_path.clone()),
+            Vec::new(),
+        )),
         secrets: None,
     });
     let f = Fixture {

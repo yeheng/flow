@@ -3,6 +3,19 @@ use serde_json::json;
 use std::sync::Arc;
 
 pub(super) async fn offered_run(root: &Path) -> (Arc<JournalBackend>, AgentReport, RunBundle) {
+    let definition = json!({
+        "semantics": 2,
+        "runs_on": {"tags": ["pool:build"]},
+        "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
+        "edges": [{"from":"s","to":"e"}]
+    });
+    offered_definition(root, definition).await
+}
+
+async fn offered_definition(
+    root: &Path,
+    definition: serde_json::Value,
+) -> (Arc<JournalBackend>, AgentReport, RunBundle) {
     let backend = JournalBackend::open(root, Default::default())
         .await
         .unwrap();
@@ -35,16 +48,7 @@ pub(super) async fn offered_run(root: &Path) -> (Arc<JournalBackend>, AgentRepor
     let receipt = backend.workflow_create("rejection", None).await.unwrap();
     let workflow = receipt.result["workflow_id"].as_str().unwrap();
     backend
-        .workflow_update(
-            workflow,
-            json!({
-                "semantics": 2,
-                "runs_on": {"tags": ["pool:build"]},
-                "nodes": [{"id":"s","type":"start"}, {"id":"e","type":"end"}],
-                "edges": [{"from":"s","to":"e"}]
-            }),
-            None,
-        )
+        .workflow_update(workflow, definition, None)
         .await
         .unwrap();
     backend.workflow_publish(workflow, 1, None).await.unwrap();
@@ -237,6 +241,162 @@ async fn rejected_offer_releases_owner_and_preserves_pending_commands() {
     manager.acknowledge(&a, &moved.assignment_id).await.unwrap();
     let replayed = manager.commands(&a).await.unwrap();
     assert_eq!(replayed[0].command_id, commands[0].command_id);
+    backend.close().await.unwrap();
+}
+
+/// Runner 停在等人裁决时，Master 的时间线要给出状态、节点和操作号——
+/// 人工裁决需要这三样，而 Master 自己没有这个 Run 的节点事实。
+#[tokio::test]
+async fn timeline_shows_what_the_runner_waits_for() {
+    use crate::workflow_run::{AgentNodeProgress, AgentRunProgress, TriggerAuthorization};
+    use flow_domain::journal_state::NodeStatus;
+
+    let root = tempfile::tempdir().unwrap();
+    let (backend, _, offered) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let run = offered.run.run_id.clone();
+    let a = "a".repeat(64);
+    manager
+        .acknowledge(&a, &offered.assignment_id)
+        .await
+        .unwrap();
+    let view = crate::journal_views::timeline(&backend, &run)
+        .await
+        .unwrap();
+    assert_eq!(view["status"], "running");
+    assert_eq!(view["nodes"][0]["state"], "pending");
+
+    let node = |id: &str, status, operation: Option<&str>| AgentNodeProgress {
+        node_id: id.into(),
+        status,
+        dispatch_id: "d".into(),
+        operation_id: operation.map(str::to_owned),
+    };
+    let mut report = AgentRunProgress {
+        trigger: TriggerAuthorization {
+            assignment_id: offered.assignment_id.clone(),
+            run_id: run.clone(),
+            path: vec![],
+        },
+        run_seq: 5,
+        status: flow_dto::RunStatus::AwaitingResume,
+        nodes: vec![
+            node("s", NodeStatus::Succeeded, None),
+            node("e", NodeStatus::Waiting, Some("op")),
+        ],
+    };
+    manager
+        .progress(&backend, &a, report.clone())
+        .await
+        .unwrap();
+    let view = crate::journal_views::timeline(&backend, &run)
+        .await
+        .unwrap();
+    assert_eq!(view["status"], "awaiting_resume");
+    assert_eq!(view["nodes"][0]["state"], "completed");
+    assert_eq!(view["nodes"][1]["wait"]["kind"], "uncertain");
+    assert_eq!(view["nodes"][1]["operation_id"], "op");
+
+    // 裁决后继续执行：不再提示裁决。
+    report.run_seq = 6;
+    report.status = flow_dto::RunStatus::Running;
+    report.nodes[1] = node("e", NodeStatus::Running, Some("op"));
+    manager.progress(&backend, &a, report).await.unwrap();
+    let view = crate::journal_views::timeline(&backend, &run)
+        .await
+        .unwrap();
+    assert_eq!(view["status"], "running");
+    assert!(view["nodes"][1]["wait"].is_null());
+    backend.close().await.unwrap();
+}
+
+/// 续租和等批准都没有新事实，不写库：否则刷盘次数随在飞 Run 数增长。
+/// 心跳仍然每次落盘，Master 丢了卷会先在这里失败。
+#[tokio::test]
+async fn renewals_and_approval_waits_do_not_write() {
+    const URL: &str = "http://127.0.0.1:1/fixture";
+    let root = tempfile::tempdir().unwrap();
+    let (backend, report, offered) = offered_definition(
+        root.path(),
+        json!({
+            "semantics": 2,
+            "runs_on": {"tags": ["pool:build"]},
+            "nodes": [{"id":"s","type":"start"},
+                {"id":"n","type":"http_call","params":{"url":URL}}, {"id":"e","type":"end"}],
+            "edges": [{"from":"s","to":"n"}, {"from":"n","to":"e"}],
+            "permissions": {"version": 1, "mode": "execute", "allow": [
+                {"id":"net","action":"net","methods":["GET"],"url_prefix":URL,"approval":"ask"}
+            ]}
+        }),
+    )
+    .await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    // 另一个连接上的 data_version 只在别人提交了改动后才变。
+    let observer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new().filename(
+                root.path()
+                    .join(flow_journal::maintenance::WORKFLOW_DISPATCH_DATABASE),
+            ),
+        )
+        .await
+        .unwrap();
+    let version = || async {
+        sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+            .fetch_one(&observer)
+            .await
+            .unwrap()
+    };
+
+    let credential = "a".repeat(64);
+    manager
+        .acknowledge(&credential, &offered.assignment_id)
+        .await
+        .unwrap();
+    let operation = crate::workflow_run::AgentOperation {
+        trigger: crate::workflow_run::TriggerAuthorization {
+            assignment_id: offered.assignment_id.clone(),
+            run_id: offered.run.run_id.clone(),
+            path: vec![],
+        },
+        node_id: "n".into(),
+        dispatch_id: "dispatch".into(),
+        operation_id: "operation".into(),
+        request: json!({"method":"GET","url":URL}),
+    };
+    let ask = || async {
+        manager
+            .authorize(&backend, &credential, &operation.trigger)
+            .await
+            .unwrap();
+        manager
+            .authorize_operation(&backend, &credential, &operation)
+            .await
+    };
+    assert!(matches!(ask().await, Err(DispatchError::ApprovalPending)));
+    let settled = version().await;
+    for _ in 0..3 {
+        assert!(matches!(ask().await, Err(DispatchError::ApprovalPending)));
+    }
+    assert_eq!(version().await, settled, "waiting must not write");
+
+    manager.report(&credential, report).await.unwrap();
+    assert_ne!(version().await, settled, "a heartbeat must reach the disk");
+
+    let pending = manager.pending_operations().await.unwrap();
+    manager
+        .decide_operation(
+            &offered.assignment_id,
+            "operation",
+            pending[0]["fingerprint"].as_str().unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    let approved = version().await;
+    assert!(ask().await.is_ok());
+    assert_eq!(version().await, approved, "a repeated grant must not write");
     backend.close().await.unwrap();
 }
 

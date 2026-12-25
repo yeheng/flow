@@ -8,85 +8,25 @@
 //! 归一 → token 常时比较 → request_id 幂等键检查），再由 `dispatch_call`
 //! 把方法路由到独立的命名 Handler。对外 JSON-RPC 2.0 契约（错误码、错误
 //! 文本、回执形状）逐字保持，改动仅限内部组织。
+use crate::access::{digest, required_scope, Access, Caller};
 use flow_backend::journal::{JournalBackend, JournalError};
 use flow_backend::journal_views::{self, EventReadError, EventStream, RunEventTail, RunEvents};
 use jsonrpsee::{types::ErrorObjectOwned, RpcModule};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 
-/// 每条 RPC 请求的上下文：权威后端、单一令牌与可选产品装配。
+/// 每条 RPC 请求的上下文：权威后端、鉴权与可选产品装配。
 ///
 /// 只有这三样东西进入上下文，是为了让「请求间不共享可变业务状态」这条
 /// 规则在类型上成立——任何跨请求残留的状态都必须显式地放进 [`Context`]。
 pub struct Context {
     backend: Arc<JournalBackend>,
-    token: String,
-    /// 分档 API key（09 §9；FLOW_JOURNAL_TOKEN 恒为隐式 admin key）。
-    api_keys: Vec<flow_config::ApiKey>,
+    access: Access,
     /// 产品装配（统一配置面 + 持久化密钥）。None = 未装配（开发模式），
     /// config/secrets 方法报「未启用」。
     product: Option<Arc<crate::AppState>>,
 }
 
-/// admit_call 解析出的调用主体与所需 scope。
-pub struct Caller {
-    pub principal: flow_dto::permission::Principal,
-    /// 该调用要求的最低 scope（读=read，写=write，审批=approve）。
-    pub required_scope: &'static str,
-    /// 是否允许改变工作流权限块（LocalAdmin 或 admin-scope API key；09 §9）。
-    pub permission_admin: bool,
-}
-
-/// 解析主体并按方法 scope 裁决（admin key 恒通过）。
-fn resolve_caller(ctx: &Context, method: &str, supplied: &str) -> Result<Caller, ErrorObjectOwned> {
-    if constant_time_eq(supplied, &ctx.token) {
-        return Ok(Caller {
-            principal: flow_dto::permission::Principal::LocalAdmin,
-            required_scope: "read",
-            permission_admin: true,
-        });
-    }
-    // 明文 → sha256 与配置比对（常时比较逐 key）。
-    let digest = {
-        use sha2::Digest as _;
-        sha2::Sha256::digest(supplied.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
-    let now = chrono::Utc::now();
-    for key in &ctx.api_keys {
-        if !constant_time_eq(&digest, &key.token_hash) {
-            continue;
-        }
-        // scope 裁决：读面 read；审批 write 级（Once）+ approve；其余写 write；
-        // 权限管理（grant/keys）admin。
-        let required: &'static str = match method {
-            "run.approve" | "run.deny" => "approve",
-            "permissions.grant"
-            | "custom_nodes.install"
-            | "custom_nodes.uninstall"
-            | "custom_nodes.deployment" => "admin",
-            m if m.starts_with("agents.") => "admin",
-            "run.subscribe" => "read",
-            m if flow_rpc_contract::is_read_method(m) => "read",
-            _ => "write",
-        };
-        if !key.has_scope(required, now) {
-            return Err(ErrorObjectOwned::owned(
-                PERMISSION_ERROR,
-                format!("api key {} lacks '{required}' scope", key.id),
-                None::<()>,
-            ));
-        }
-        return Ok(Caller {
-            principal: flow_dto::permission::Principal::ApiKey { id: key.id.clone() },
-            required_scope: required,
-            permission_admin: key.has_scope("admin", now),
-        });
-    }
-    Err(ErrorObjectOwned::owned(-32001, "unauthorized", None::<()>))
-}
 use crate::invalid;
 /// 把 journal 错误映射为 v2 错误码。
 ///
@@ -419,33 +359,15 @@ pub fn module(
 /// 新增方法漏改一处，症状都会是「注册了却调不通」或「调得通却没注册」。
 ///
 /// # Errors
-/// token 短于 32 字节时返回 Err（服务起不来，好过用弱 token 开放）。
+/// token 短于 32 字节，或 `[[api_keys]]` 不合法时返回 Err（服务起不来，好过用弱 token 开放）。
 pub fn module_product(
     backend: Arc<JournalBackend>,
     token: String,
     product: Option<Arc<crate::AppState>>,
 ) -> Result<RpcModule<Context>, Box<dyn std::error::Error>> {
-    module_product_with_keys(backend, token, product, Vec::new())
-}
-
-/// 同 [`module_product`]，但带 `[[api_keys]]`（09 §9 分档鉴权）。
-pub fn module_product_with_keys(
-    backend: Arc<JournalBackend>,
-    token: String,
-    product: Option<Arc<crate::AppState>>,
-    api_keys: Vec<flow_config::ApiKey>,
-) -> Result<RpcModule<Context>, Box<dyn std::error::Error>> {
-    if token.len() < 32 {
-        return Err("FLOW_JOURNAL_TOKEN must contain at least 32 bytes".into());
-    }
-    for key in &api_keys {
-        key.validate()
-            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-    }
     let mut module = RpcModule::new(Context {
         backend,
-        token,
-        api_keys,
+        access: Access::new(&token, product.clone())?,
         product,
     });
     for &method in Method::ALL {
@@ -471,19 +393,6 @@ pub fn module_product_with_keys(
     Ok(module)
 }
 
-/// 全量 token 常时比较（不在第一个差异字节提前退出）。
-///
-/// 长度不等也要走完比较：直接按长度拒绝会泄漏「长度对不对」，让攻击者
-/// 能把搜索空间从「猜对 32 字节」缩到「猜对长度」。
-fn constant_time_eq(supplied: &str, expected: &str) -> bool {
-    supplied.len() == expected.len()
-        && supplied
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
-}
-
 /// 统一前置层：token 校验 + `_token` 剥离 + request_id 幂等键检查。
 /// 通过后返回 `(归一参数, request_id)`。
 ///
@@ -505,7 +414,9 @@ async fn admit_call(
         Err(e) => return Err(e),
     };
     let supplied = p.get("_token").and_then(Value::as_str).unwrap_or("");
-    let caller = resolve_caller(ctx, method, supplied)?;
+    let caller = ctx
+        .access
+        .authorize(&digest(supplied), required_scope(method))?;
     // 令牌在鉴权后从参数里摘掉：它不该进入命令指纹（幂等去重），更不该
     // 被回显给客户端。
     p.as_object_mut()
@@ -524,6 +435,13 @@ async fn admit_call(
     // workflow（服务端无 UUID 透传键可去重）。读面免检。
     if is_write_method(method) && request.is_none_or(|id| id.trim().is_empty()) {
         return Err(invalid("request_id required for write commands"));
+    }
+    if ctx.backend.frozen() && is_write_method(method) && method != "run.cancel" {
+        return Err(ErrorObjectOwned::owned(
+            -32012,
+            "工作区已冻结，正在核对从快照恢复的数据：只能查看和取消 Run",
+            None::<()>,
+        ));
     }
     Ok((p, request_id, caller))
 }
@@ -1526,9 +1444,12 @@ async fn config_update(ctx: &Context, p: &Value) -> Result<Value, ErrorObjectOwn
     // 写锁覆盖 merge 与落盘全程：两个并发 update 若都先读后写，后写者会
     // 覆盖前写者的改动（丢更新）。
     let mut current = cs.config.write().unwrap_or_else(|p| p.into_inner());
-    let base = current.clone();
+    // 合并到磁盘上的文件，而不是内存副本：文件可能刚被手工改过，拿副本去覆盖会让
+    // 已经删掉的 API key 复活。
+    cs.reload(&mut current)
+        .map_err(|e| invalid(format!("配置文件有误，请先修好再改：{e}")))?;
     let merged =
-        flow_config::Config::merge_patch(&base, &patch).map_err(|e| invalid(e.to_string()))?;
+        flow_config::Config::merge_patch(&current, &patch).map_err(|e| invalid(e.to_string()))?;
     // 落点只认启动时发现的配置文件，其次默认落点（FLOW_CONFIG 声明值或
     // 平台配置目录）；绝不用进程 CWD——换目录启动会丢配置。
     let existing = cs.path.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -1638,7 +1559,7 @@ async fn subscribe_run_events(
     pending: jsonrpsee::server::PendingSubscriptionSink,
     ctx: &Context,
 ) {
-    let (p, _, _) = match admit_call(ctx, "run.subscribe", params).await {
+    let (p, _, caller) = match admit_call(ctx, "run.subscribe", params).await {
         Ok(admitted) => admitted,
         Err(error) => {
             pending.reject(error).await;
@@ -1696,6 +1617,11 @@ async fn subscribe_run_events(
         if sink.is_closed() {
             return;
         }
+        // 凭据在订阅期间被删除、轮换、降级或过期：说明原因，然后断流。
+        if ctx.access.authorize(&caller.credential, "read").is_err() {
+            stream_error(&sink, "UNAUTHORIZED").await;
+            return;
+        }
         let batch = match tail.next().await {
             Ok(Some(batch)) => batch,
             Ok(None) => return,
@@ -1716,15 +1642,7 @@ async fn subscribe_run_events(
             // 客户端据此知道「事件流因体积中断」，而不是「事件流已结束」。
             if flow_facts::codec::bounded_json(&payload, flow_facts::MAX_LINE_BYTES - 1024).is_err()
             {
-                if let Ok(message) = jsonrpsee::server::SubscriptionMessage::new(
-                    "run.event",
-                    sink.subscription_id(),
-                    &json!({"type": "stream_error", "code": "RESPONSE_TOO_LARGE"}),
-                ) {
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(2), sink.send(message))
-                            .await;
-                }
+                stream_error(&sink, "RESPONSE_TOO_LARGE").await;
                 return;
             }
             let message = match jsonrpsee::server::SubscriptionMessage::new(
@@ -1754,6 +1672,17 @@ async fn subscribe_run_events(
                 _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
             }
         }
+    }
+}
+
+/// `run.subscribe` 断流前的最后一帧：客户端据此区分「流因故中断」和「流已结束」。
+async fn stream_error(sink: &jsonrpsee::server::SubscriptionSink, code: &str) {
+    if let Ok(message) = jsonrpsee::server::SubscriptionMessage::new(
+        "run.event",
+        sink.subscription_id(),
+        &json!({"type": "stream_error", "code": code}),
+    ) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sink.send(message)).await;
     }
 }
 
@@ -1887,7 +1816,10 @@ async fn subscribe_service_events(
         if sink.is_closed() {
             return;
         }
-        let value = if let Some(value) = queue.pop_front() {
+        let value = if ctx.access.authorize(&caller.credential, "admin").is_err() {
+            // 凭据在订阅期间失效或不再是 admin。
+            json!({"type":"disconnected"})
+        } else if let Some(value) = queue.pop_front() {
             value
         } else {
             if !service.alive() {

@@ -235,31 +235,34 @@ impl TaskRunner {
         }
         let credentials = self.authorize_operation(request).await?;
         // Widget::Secret 字段按名取值注入（I37：全部需求获准后才解析）。
+        // 取不到值就不调用：把名字当成值交出去，节点包会拿它去认证。
         let mut params = params;
-        if !credentials.is_empty() {
-            for form in plugin
-                .ui
-                .as_ref()
-                .map(|ui| ui.params_forms.as_slice())
-                .unwrap_or_default()
-            {
-                if form.node_type != node.node_type {
+        for form in plugin
+            .ui
+            .as_ref()
+            .map(|ui| ui.params_forms.as_slice())
+            .unwrap_or_default()
+        {
+            if form.node_type != node.node_type {
+                continue;
+            }
+            for field in &form.fields {
+                if !matches!(
+                    field.widget,
+                    flow_config::custom_node_manifest::Widget::Secret
+                ) {
                     continue;
                 }
-                for field in &form.fields {
-                    if matches!(
-                        field.widget,
-                        flow_config::custom_node_manifest::Widget::Secret
-                    ) {
-                        if let Some(name) = params.get(&field.key).and_then(Value::as_str) {
-                            if let Some(value) = flow_dispatcher::execution_protocol::credential_for(
-                                &credentials,
-                                name,
-                            ) {
-                                params[&field.key] = Value::String(value.to_string());
-                            }
-                        }
-                    }
+                let Some(name) = params
+                    .get(&field.key)
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                else {
+                    continue;
+                };
+                match required_credential(&credentials, name) {
+                    Ok(value) => params[&field.key] = Value::String(value),
+                    Err(message) => return self.commit_plugin_failure(audit, message).await,
                 }
             }
         }
@@ -764,22 +767,6 @@ impl TaskRunner {
         )
         .map_err(|e| TaskError::Business(format!("{}; outcome retained", e.message)))?;
         store_value(audit, &self.journal_id, &output, 8 * 1024 * 1024).await
-    }
-
-    /// 先落 outcome 再报错：恢复期才能重放出同样的失败，而不是变成
-    /// 一次「结果未知」的人工裁决。
-    async fn commit_operation_failure(
-        &mut self,
-        outcome: StoredValue,
-        audit: &mut AuditStream,
-        message: String,
-    ) -> Result<ResultOutcome, TaskError> {
-        let outcome_seq = audit.push(
-            "operation_outcome",
-            json!({"outcome": serde_json::to_value(&outcome)?}),
-        )?;
-        audit.await_durable(outcome_seq, &self.cancel).await?;
-        Err(TaskError::Business(message))
     }
 }
 

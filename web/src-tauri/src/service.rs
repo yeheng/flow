@@ -120,12 +120,8 @@ impl Services {
         // config.update 的默认落点（path 为 None 即启动时无配置文件时生效）：
         // 与服务端同一来源——FLOW_CONFIG 声明 → flow 主目录 flow.toml。
         let default_path = flow_config::Config::default_write_path();
-        let config_state = flow_rpc::ConfigState {
-            config: std::sync::RwLock::new(config.clone()),
-            path: std::sync::RwLock::new(Some(config_path)),
-            default_path,
-            env_overrides: Vec::new(),
-        };
+        let config_state =
+            flow_rpc::ConfigState::new(config.clone(), Some(config_path), default_path, Vec::new());
         let (state, _secrets) = flow_rpc::AppState::for_production(
             journal.clone(),
             config_state,
@@ -141,8 +137,12 @@ impl Services {
         )
         .map_err(|e| e.to_string())?
         .into();
-        let downloads = flow_rpc::journal_download::router(journal.clone(), token.clone())
-            .map_err(|e| e.to_string())?;
+        let downloads = flow_rpc::journal_download::router(
+            journal.clone(),
+            token.clone(),
+            Some(state.clone()),
+        )
+        .map_err(|e| e.to_string())?;
         // Webhooks, service UI, and Runner sessions use the loopback listener.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -170,7 +170,7 @@ impl Services {
         let http = tokio::spawn(async move {
             if let Err(error) = axum::serve(
                 listener,
-                flow_rpc::journal_triggers::router(journal_http.clone(), http_token)
+                flow_rpc::journal_triggers::router(journal_http.clone(), http_token, Some(state))
                     .merge(flow_rpc::journal_download::service_ui_router(journal_http.clone()))
                     .merge(flow_rpc::workflow_agents::router(journal_http, stopping_runners)),
             )

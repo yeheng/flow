@@ -1,0 +1,16 @@
+# 一个工作区就是一个这样的目录。复制后把 team-a 全部换成新名字（小写字母、数字、连字符）。
+# 名字就是域名第一段，定了不要改，删掉后也不要给别人用。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flow-ws-team-a
+resources:
+  - ../../workspace
+  - config.yaml
+images:
+  - {name: flow, newName: registry.example.com/flow, newTag: "1.0.0"}
+patches:
+  - target: {kind: StatefulSet, name: flow}
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: encrypted-block

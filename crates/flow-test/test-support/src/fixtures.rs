@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 // ---- 定义构造器 ----
 
@@ -375,6 +376,25 @@ impl StubHttp {
         self.requests.lock().unwrap().clone()
     }
 
+    /// 已收到的请求路径，按到达顺序。
+    pub fn paths(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter_map(|head| head.split(' ').nth(1).map(str::to_owned))
+            .collect()
+    }
+
+    /// 等到收到第 `count` 个请求。
+    pub async fn wait_requests(&self, count: usize) {
+        tokio::time::timeout(crate::TIMEOUT, async {
+            while self.requests.lock().unwrap().len() < count {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("等不到第 {count} 个请求：{:?}", self.paths()));
+    }
+
     /// 拼出 stub 服务的完整 URL。
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
@@ -473,6 +493,36 @@ impl StubHttp {
             handle,
             _held: Some(held),
         }
+    }
+
+    /// 收到请求后先挂着，放行（发送 `true`）以后一律答 200。
+    pub async fn gated() -> (StubHttp, watch::Sender<bool>) {
+        let (listener, addr) = Self::bind().await;
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (release, gate) = watch::channel(false);
+        let rec = requests.clone();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (rec, mut gate) = (rec.clone(), gate.clone());
+                tokio::spawn(async move {
+                    let Some((head, _body)) = read_request(&mut stream).await else {
+                        return;
+                    };
+                    rec.lock().unwrap().push(head);
+                    if gate.wait_for(|open| *open).await.is_ok() {
+                        let _ = stream.write_all(&response_bytes(200, "{}")).await;
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        });
+        let stub = StubHttp {
+            addr,
+            requests,
+            handle,
+            _held: None,
+        };
+        (stub, release)
     }
 
     /// 声明 Content-Length: declared，只发 sent 字节就断开（响应体断流 → retryable）。

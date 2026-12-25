@@ -1,7 +1,8 @@
 # flow 运维手册
 
-> 状态：**当前代码实际语义**（2026-10-23）。设计与语义见 [DESIGN.md](DESIGN.md)；
+> 状态：**当前代码实际语义**（2026-12-25）。设计与语义见 [DESIGN.md](DESIGN.md)；
 > 本文只讲**怎么部署、怎么跑、坏了怎么办**。业务接口、回归和证据资产工具见 [EXECUTION.md](EXECUTION.md)。
+> 给多个团队各部署一个工作区，见 [KUBERNETES.md](KUBERNETES.md)。
 >
 > 本文所有数字都能在代码里对上。凡代码里没有的能力，本文一律标注「未实现」，
 > 不按路线图描述。
@@ -116,7 +117,9 @@ flow-cli journal agents offline build-a WORKFLOW_ID 3600
 
 `flow-cli journal agents drain build-a --grace-seconds 300` 停止接收新 Run，
 宽限期结束后停止续发在线许可。正常移除要求 Run 已结清。强制移除会撤销
-凭据，已经签发的离线许可受各自的到期时间约束。
+凭据，并把它手上没跑完的 Run 记为失败：进度取不回来，已授权的外部操作可能已经
+发生，要到对方系统核对。已经签发的离线许可受各自的到期时间约束。移除后的 ID
+不能再次邀请。
 
 整次 Run 由同一台 Agent 编排。Master 只会把 Run 分配给标签、运行时和节点内容匹配
 且已获工作流授权的 Agent。没有符合条件的 Agent 时，Run 保持排队。Agent 可拒收
@@ -124,7 +127,9 @@ flow-cli journal agents offline build-a WORKFLOW_ID 3600
 SQLite 同时恢复注册、分配、待投递命令和已回传事实。离线许可按分配签发，
 秒数设为 0 关闭后续分配的离线授权。Agent 独立
 运行的非秘密配置由 `FLOW_AGENT_WORKFLOW_ENV` 提供，值为 JSON 对象。操作密钥
-在执行时由 master 按权限即时提供，断网期间需要密钥的操作等待 master。
+在执行时由 master 按权限即时提供。每次外部操作都要 master 当场授权，断网期间一律等待；
+离线许可只覆盖不碰外部系统的步骤。已经发出的操作不受断网影响，Runner 会收完结果，
+重连后回传。交接按轮询进行，所以委托的 Run 开始和结束各多几秒，步骤之间没有额外延迟。
 运行详情显示分配状态。已同步的节点和审计事实通过 `run.agent_facts` 按游标读取。
 
 ### 1.3 部署自定义节点
@@ -220,7 +225,15 @@ addr = "127.0.0.1:9802"           # WS RPC
 http_addr = "127.0.0.1:9803"      # 下载 + webhook（Bearer 认证）
 data_dir = null                   # journal 权威目录；缺省 = ~/.flow/journal
 
+[[api_keys]]                      # 每个人、每个系统各一把
+id = "user:alice"                 # 出现在审批记录里
+token_hash = "<64 位小写 hex>"    # key=$(openssl rand -hex 32); printf %s "$key" | sha256sum
+scopes = ["read", "write"]        # read | write | approve | admin，互不包含；admin = 全部
+expires_at = "2027-12-31T00:00:00Z"   # 可省，省略则不过期
 ```
+
+`[[api_keys]]` 改完约 1 秒生效，不用重启。被移除或到期的 key，已打开的订阅会同时断开。
+文件写错时沿用上一份并记一条警告。其余分区改完要重启。
 
 **`deny_unknown_fields`**：配置里出现已删除的键（如 `[server].rpc_addr`、
 `FLOW_ADDR`）会**显式报错**，不会静默忽略。存量配置升级时必须先清理。
@@ -244,11 +257,16 @@ cluster 注册中心已移除。升级时删除整个 `[journal.cluster]` 段、
 | `FLOW_SCHEDULER` | 否 | `off` 关闭 cron 调度器 |
 | `FLOW_EXECUTOR_BIN` | 否 | 显式执行器路径 |
 | `FLOW_EXECUTION_MODE` | 否 | `ipc` 覆盖默认；`in_process` 显式设置即报错 |
+| `FLOW_SHUTDOWN_GRACE_SECS` | 否 | 停止时最多等在飞的外部操作多少秒（§4.1）。缺省 0，不等 |
+| `FLOW_FROZEN` | 否 | `1` 冻结启动，只用于从备份恢复后的核对（§6.4） |
 | `FLOW_SECRET_<名称>` | 否 | 密钥（如 `FLOW_SECRET_RESEND_KEY`），只走 env 不进配置 |
 | `RUST_LOG` | 否 | env-filter；缺省 `info,flow_engine=debug,flow_rpc=debug,flow_backend=debug` |
 
-**token 是单用户凭据，不是多租户授权**（DESIGN §C7）。拿到同一个 token 的不同
-调用方拥有完全相同的权限。多租户必须在外层自备。
+`FLOW_JOURNAL_TOKEN` 是管理令牌，等于全部权限，不要发给成员或外部系统：成员用
+`[[api_keys]]`，外部系统用 webhook 自己的调用密钥（§8.1）。
+
+**一个进程就是一个租户**（DESIGN §C7）。key 只区分同一个团队里谁能做什么，不隔离数据。
+多个团队要各起一个工作区，见 [KUBERNETES.md](KUBERNETES.md)。
 
 ### 2.4 启动
 
@@ -284,6 +302,8 @@ dist/journal/run-server.sh
 | `mode=in_process` | `execution.mode=in_process 已删除：本地执行只有 ipc` |
 | `x_max` 越界 | `execution.x_max 必须在 1..=16` |
 | WSS 只配了一半 | `wss_addr 与 agents 必须同时配置` |
+| `FLOW_FROZEN` 写了别的值 | `FLOW_FROZEN must be 0 or 1` |
+| `[[api_keys]]` 有一条不合法 | 指明是哪个 id、哪个字段 |
 | 凭据表重复 id/token | `execution.remote.agents 重复的 agent id：…` / `…重复的 token…` |
 
 ---
@@ -323,6 +343,13 @@ flow-agent \
 
 发送 SIGTERM/SIGINT 并等待退出。SIGKILL 后 SQLite 恢复已提交事务；正常重启不依赖
 应用 checkpoint 或完整历史重放。子进程生命周期及未知外部操作仍按执行协议处理。
+
+缺省收到信号就停，在飞的外部操作结果不明，重启后要人工裁决。设了
+`FLOW_SHUTDOWN_GRACE_SECS` 就先停止发出新的外部操作，等在飞的结束并记完账再退出，
+到时间还没结束的才转人工裁决。等待期间仍能查看和操作，只有节点级审批会被拒绝。
+服务管理器的强制终止时间（systemd 的 `TimeoutStopSec`、Kubernetes 的
+`terminationGracePeriodSeconds`）必须更长，建议至少多 30 秒。`flow-agent` 用同一个变量或
+`--shutdown-grace-secs`。
 
 ### 4.2 重启
 
@@ -378,6 +405,8 @@ flow-journal-dev --data-dir <data_dir> check-projection
 | 日志刷 `coordinator stalled: journal writer failed` | journal 写入**永久**失败 | 磁盘满/权限/IO 错误。**系统已停摆**，修磁盘后重启 |
 | run 卡在 `awaiting_resume` | 外部操作结果不明 | **设计行为**。去外部系统查明，用 `run.adjudicate` 明确告诉引擎 |
 | run 卡在 `running` 且某节点 `waiting{signal}` | 人工节点在等人 | 设计行为。`run.signal` 交付 |
+| 委托的 run 一直 `running`，详情页显示「等待节点重连」 | 那台 Runner 不在线 | 把它恢复上线。它的状态目录丢了就强制移除（§1.2），run 随后记为失败 |
+| 写操作全部返回 `-32012`「工作区已冻结」 | 以 `FLOW_FROZEN=1` 启动 | 核对完去掉它再启动（§6.4） |
 | agent 连不上 | 证书 CN 与 `agent_id` 不符 / 网络 | 看握手日志；`STARTUP_TIMEOUT_MS = 10s` 内没 Welcome 即失败 |
 | 远端派发全部 `LinkClosed` | 上联断 | agent 会自动重连 + Resume 对账；查对账裁决结果 |
 
@@ -419,7 +448,20 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 ### 6.3 数据库损坏
 
 停服务、保留原库和 WAL，运行 `flow-journal-tool verify <data_dir>` 定位结构、事实或正文错误。
-从校验通过的一致备份恢复到独立目录，再启动服务。不截断原库，不自动重新发送未知副作用。
+从校验通过的一致备份恢复到独立目录，按 §6.4 启动。不截断原库，不自动重新发送未知副作用。
+
+### 6.4 从备份或快照恢复之后
+
+恢复出来的数据停在过去，不知道之后发生过什么。直接启动会把已经做过的外部操作再做一遍，
+所以先核对、再放行：
+
+1. 用 `FLOW_FROZEN=1` 启动。此时只能查看和取消 run：不派发、不触发定时任务、不接 Runner，
+   `/invoke` 和 `/hooks` 返回 503。
+2. 逐个看没结束的 run。详情页标着 Runner 名称的不用管，放行后 Runner 会补上之后的进度。
+   其余的到对方系统核对：备份之后又往前走了的就取消，没有就留着。
+3. 去掉 `FLOW_FROZEN`，重新启动。
+
+冻结期间错过的定时触发，放行后最多补最近一次。备份之后、冻结之前的不补，因为分不清是否已经触发过。
 
 ---
 
@@ -483,14 +525,17 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 
 - 数据目录 0700、文件 0600；符号链接一律拒绝。
 - 单写者靠 `flock` 排他（OS 层，不靠应用层约定）。
-- 同一个 token，**两种承载方式，别混用**：
+- RPC、订阅和下载用同一份判断：管理令牌，或够级别的 `[[api_keys]]`。**两种承载方式，别混用**：
   - **WS RPC**（`journal_v2`）：token 是 params 对象里的 `_token` **字段**，
     不是 HTTP 头。`admit_call` 对**每个**方法（含读面与订阅）都校验，通过后把
     `_token` 从 params 里删掉再分发。
-  - **HTTP**（下载 `/runs/{id}/values/{oid}`、webhook `POST /hooks/{id}`）：
-    走 `Authorization: Bearer <token>` 头，大小写敏感的 `"Bearer "` 前缀。
-  - 两种都用 `constant_time_eq` 比较（先比长度再 XOR 累加，无提前退出）。
-- webhook 端点 Bearer + `Idempotency-Key`（≤128 字节）、body ≤ 8 MiB。
+  - **HTTP** 下载 `/runs/{id}/values/{oid}`（`read` 级即可）：走
+    `Authorization: Bearer <token>` 头，大小写敏感的 `"Bearer "` 前缀。
+- webhook（`/hooks/{id}`、`/invoke/{id}`）用它自己的调用密钥，服务端只存摘要。
+  另要 `Idempotency-Key`（≤128 字节），body ≤ 8 MiB。`/hooks` 目前也还接受管理令牌，
+  每次记一条警告，下个版本去掉。
+- 所有凭据都做常量时间比较；key 和调用密钥先取摘要再比。
+- `/invoke` 返回的 `run_token` 由独立密钥签名，换管理令牌不会让它失效。
 - 密钥参数只存名称，真值走 `FLOW_SECRET_<名称>` env，**永不落 journal 明文**；
   凭据只在签发 `OperationPermit` 时解析，不进授权事实。
 - JS 沙箱无文件系统/网络/`require`。
@@ -500,7 +545,8 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 
 | 项 | 状态 |
 | --- | --- |
-| 多租户授权 / 用户体系 | **未实现**。token 是单用户凭据 |
+| 同一进程内的多租户 | **未实现**，也不打算做。一个团队一个工作区 |
+| 统一登录（SSO/JWT） | **未实现**。成员用 `[[api_keys]]` |
 | RPC 传输加密（TLS on WS） | **未实现**。缺省只听 loopback |
 | 速率限制 / 防重放 | **未实现**（`request_id` 幂等不是限流） |
 | 审计日志（谁在什么时候调了什么） | **未实现**。`Command` 事件只记产品命令，不含调用方身份 |

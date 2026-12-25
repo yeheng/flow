@@ -66,18 +66,32 @@ impl JournalBackend {
         let manager = self.workflow_dispatcher().await?;
         manager.flush_delivery(self).await?;
         // A rejected offer can have pending commands without an owner.
-        let active: Vec<String> = sqlx::query_scalar(
-            "SELECT run_id FROM workflow_assignments WHERE finished=0
-             UNION SELECT root_run_id FROM workflow_commands WHERE acknowledged=0",
+        let active: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT a.run_id, CASE n.state WHEN 'removed' THEN a.assignment_id END
+             FROM workflow_assignments a JOIN workflow_agents n USING (agent_id)
+             WHERE a.finished=0
+             UNION SELECT root_run_id, NULL FROM workflow_commands WHERE acknowledged=0",
         )
         .fetch_all(&manager.pool)
         .await?;
-        for run in active {
-            if self
-                .run_status(&run)
-                .await?
-                .is_some_and(|status| status.terminal())
-            {
+        for (run, abandoned) in active {
+            let status = self.run_status(&run).await?;
+            let mut over = status.is_some_and(|status| status.terminal());
+            if let Some(assignment_id) = abandoned.filter(|_| !over) {
+                // 强制移除的 Runner 不会再交回结果，取消和裁决也只会一直排队等它，
+                // 所以它手上的 Run 就地了结。
+                let error = "执行它的 Agent 已被强制移除，进度无法取回；\
+                             已授权的外部操作可能已经发生，请到对方系统核对";
+                let lost = crate::workflow_run::AgentRunResult {
+                    assignment_id,
+                    status: flow_dto::RunStatus::Failed,
+                    output: None,
+                    error: Some(error.into()),
+                };
+                self.accept_agent_result(&run, lost).await?;
+                over = true;
+            }
+            if over {
                 manager.close_assignment(&run).await?;
             }
         }

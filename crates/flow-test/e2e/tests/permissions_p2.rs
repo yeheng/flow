@@ -11,8 +11,8 @@ fn net_cap(id: &str, method: &str, prefix: &str, approval: &str) -> Value {
            "approval": approval})
 }
 use flow_test_support::{
-    approve, call_err, call_json, publish_legacy_workflow, start_run, wait_pending_approval,
-    TIMEOUT,
+    approve, call_err, call_json, publish_legacy_workflow, start_run, try_call_json,
+    wait_pending_approval, TIMEOUT,
 };
 use serde_json::{json, Value};
 
@@ -500,6 +500,7 @@ async fn permission_block_change_requires_admin_and_records_actor() {
         ::flow_test_support::io::server_bin(),
         &[("FLOW_CONFIG", &config_path.display().to_string())],
         |ctx: &mut flow_test_support::Ctx| {
+            let config_path = config_path.clone();
             Box::pin(async move {
                 let admin = ctx.client().await;
                 let writer = flow_test_support::connect(ctx.addr(), writer_plain).await;
@@ -543,6 +544,18 @@ async fn permission_block_change_requires_admin_and_records_actor() {
                 )
                 .await;
                 assert!(ok["version"].as_u64().is_some(), "write key 可改非权限内容：{ok}");
+
+                // write key：改配置 → -32020，文件不动（配置能指定执行器程序）。
+                let patch = json!({"patch": {"server": {"journal_trigger_tick_secs": 77}}});
+                let before = std::fs::read(&config_path).unwrap();
+                let error =
+                    flow_test_support::call_err(&writer, "config.update", patch.clone()).await;
+                assert_eq!(error.code(), -32020, "非 admin 改配置必须拒绝：{error}");
+                assert_eq!(std::fs::read(&config_path).unwrap(), before);
+                let boss = flow_test_support::connect(ctx.addr(), admin_plain).await;
+                flow_test_support::client::try_call_json(&boss, "config.update", patch)
+                    .await
+                    .unwrap();
 
                 // write key：改权限块（auto → ask）→ -32020。
 
@@ -589,6 +602,117 @@ async fn permission_block_change_requires_admin_and_records_actor() {
                     }),
                     "by 必须记录真实主体（ApiKey{{boss}}）：{events:?}（初始版本 v{version} 由 local_admin 建立）"
                 );
+            })
+        },
+    )
+    .await;
+}
+
+/// 增删成员只改配置文件，不重启：新 key 立刻能用；删掉的 key 连同它已打开的订阅一起失效；
+/// 到期的 key 也一样。文件改坏时沿用上一份，`config.update` 不会把删掉的 key 写回来。
+#[tokio::test]
+async fn api_keys_follow_the_config_file_without_a_restart() {
+    fn entry(id: &str, plain: &str, more: &str) -> String {
+        let hash = sha256_hex(plain.as_bytes());
+        format!("[[api_keys]]\nid = \"{id}\"\ntoken_hash = \"{hash}\"\n{more}\n")
+    }
+    const READ: &str = "scopes = [\"read\"]";
+    let (leaver, joiner, guest) = (
+        "leaver-key-0123456789abcdef0123456789",
+        "joiner-key-0123456789abcdef0123456789",
+        "guest-key-0123456789abcdef01234567890",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flow.toml");
+    std::fs::write(&path, entry("leaver", leaver, READ)).unwrap();
+    flow_test_support::run_case_with_env(
+        ::flow_test_support::io::server_bin(),
+        &[("FLOW_CONFIG", &path.display().to_string())],
+        |ctx| {
+            let path = path.clone();
+            Box::pin(async move {
+                /// 订阅要在 5 秒内因凭据失效而断开。
+                async fn cut_off(events: &mut jsonrpsee::core::client::Subscription<Value>) {
+                    let ended = async {
+                        while let Some(event) = events.next().await {
+                            if event.unwrap()["code"] == "UNAUTHORIZED" {
+                                return;
+                            }
+                        }
+                        panic!("stream ended without a reason");
+                    };
+                    tokio::time::timeout(std::time::Duration::from_secs(5), ended)
+                        .await
+                        .expect("subscription outlived its credential");
+                }
+                async fn may_read(ctx: &flow_test_support::Ctx, key: &str) -> Result<(), i32> {
+                    let client = flow_test_support::connect(ctx.addr(), key).await;
+                    let list = try_call_json(&client, "workflow.list", json!({})).await;
+                    list.map(|_| ()).map_err(|error| error.code())
+                }
+
+                // 停在审批上的 Run：订阅一直开着，不会自己结束。
+                let admin = ctx.client().await;
+                let stub = StubHttp::fixed(200, json!({"ok": true})).await;
+                let (workflow, _) =
+                    publish_legacy_workflow(&admin, "成员增删", governed_ask(&stub.url("/x"))).await;
+                let run = start_run(&admin, &workflow, json!({})).await;
+                wait_pending_approval(&admin, &run, "call", TIMEOUT).await;
+                let member = flow_test_support::connect(ctx.addr(), leaver).await;
+                let mut events = flow_test_support::subscribe(&member, &run).await;
+                assert_eq!(may_read(ctx, joiner).await, Err(-32001));
+
+                // 大值走 HTTP 下载，与 RPC 同一套凭据。
+                let input = json!({"pad": "x".repeat(200_000)});
+                let bulky = start_run(&admin, &workflow, input).await;
+                let record = call_json(&admin, "run.get", json!({"run_id": bulky})).await;
+                let value = record["value"]["input"]["value"]["output_id"].as_str().unwrap();
+                let url = format!("http://{}/runs/{bulky}/values/{value}", ctx.http_addr());
+                let download = |key: &'static str| {
+                    let request = reqwest::Client::new().get(&url).bearer_auth(key);
+                    async move { request.send().await.unwrap().status().as_u16() }
+                };
+                assert_eq!(download(leaver).await, 200);
+                assert_eq!(download(joiner).await, 401);
+
+                // 换人。
+                let expires = chrono::Utc::now() + chrono::Duration::seconds(6);
+                let guest_until = format!("{READ}\nexpires_at = \"{}\"", expires.to_rfc3339());
+                let members = entry("joiner", joiner, READ) + &entry("guest", guest, &guest_until);
+                std::fs::write(&path, &members).unwrap();
+                cut_off(&mut events).await;
+                assert_eq!(may_read(ctx, leaver).await, Err(-32001));
+                assert_eq!(may_read(ctx, joiner).await, Ok(()));
+                assert_eq!(download(leaver).await, 401);
+                assert_eq!(download(joiner).await, 200);
+
+                // 到期。
+                let visitor = flow_test_support::connect(ctx.addr(), guest).await;
+                let mut events = flow_test_support::subscribe(&visitor, &run).await;
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                assert_eq!(may_read(ctx, guest).await, Ok(()), "还没到期");
+                cut_off(&mut events).await;
+                assert_eq!(may_read(ctx, guest).await, Err(-32020));
+
+                // 文件改坏：沿用上一份，也不许 config.update 覆盖没改完的文件。
+                let broken = members.clone() + "[[api_keys]]\nid = \"typo\"\ntoken_hash = \"12\"\n";
+                std::fs::write(&path, &broken).unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                assert_eq!(may_read(ctx, joiner).await, Ok(()));
+                let patch = json!({"patch": {"server": {"journal_trigger_tick_secs": 77}}});
+                let error = call_err(&admin, "config.update", patch.clone()).await;
+                assert!(error.message().contains("typo"), "{error}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+                // 修好后再改配置：保留现在的成员，不带回已经删掉的。
+                std::fs::write(&path, &members).unwrap();
+                try_call_json(&admin, "config.update", patch).await.unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(text.contains("journal_trigger_tick_secs = 77"), "{text}");
+                assert!(text.contains("joiner") && !text.contains("leaver"), "{text}");
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                assert_eq!(may_read(ctx, leaver).await, Err(-32001));
+                assert_eq!(may_read(ctx, joiner).await, Ok(()));
             })
         },
     )

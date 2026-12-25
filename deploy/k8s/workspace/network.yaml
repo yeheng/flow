@@ -1,0 +1,54 @@
+# 进来只收网关；出去只能解析域名和访问公网，够不着元数据、内网和别的工作区。
+# 团队要调内网服务时，在叠加层再加一条策略放行具体网段（策略是累加的）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: flow-gateway}
+          podSelector:
+            matchLabels: {app: gateway}
+      ports:
+        - port: rpc
+        - port: http
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+---
+# Runner 走网关的公开域名连 Master。域名解析到集群内的网关时要这条，解析到公网地址时用不上。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-to-gateway
+spec:
+  podSelector:
+    matchLabels: {app: runner}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: flow-gateway}
+          podSelector:
+            matchLabels: {app: gateway}
+      ports:
+        - {port: 8443}

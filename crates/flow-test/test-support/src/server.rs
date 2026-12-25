@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use futures::FutureExt;
 
 use crate::client;
-use crate::io::spawn_reporting_ports;
+use crate::io::{spawn_reporting_ports, TempDir};
 
 /// 一个用例的上下文：v2 服务进程 + journal 目录 + 部署 token。
 pub struct Ctx {
@@ -83,6 +83,47 @@ impl Ctx {
             .await;
     }
 
+    /// 停掉服务，复制一份数据目录：同一时间点的卷快照。
+    pub fn snapshot(&mut self) -> TempDir {
+        self.server.kill();
+        let copy = TempDir::new("snapshot");
+        copy_dir(&self.journal_dir, copy.path());
+        copy
+    }
+
+    /// 数据目录换成快照的内容，按新的环境变量重新拉起（从快照恢复）。
+    pub async fn restore(&mut self, snapshot: &TempDir, extra_env: &[(&str, &str)]) {
+        self.server.kill();
+        std::fs::remove_dir_all(&self.journal_dir).expect("清空数据目录失败");
+        std::fs::create_dir(&self.journal_dir).expect("重建数据目录失败");
+        copy_dir(snapshot.path(), &self.journal_dir);
+        self.restart_with(extra_env).await;
+    }
+
+    /// 换一组环境变量再重启。
+    pub async fn restart_with(&mut self, extra_env: &[(&str, &str)]) {
+        let owned = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+        self.extra_env = extra_env.iter().map(owned).collect();
+        self.restart().await;
+    }
+
+    /// 换一把管理令牌再重启（令牌轮换）。
+    pub async fn rotate_token(&mut self) {
+        self.token = uuid::Uuid::now_v7().simple().to_string();
+        self.restart().await;
+    }
+
+    /// 发停机信号（SIGTERM），不等它退出。
+    #[cfg(unix)]
+    pub fn terminate(&self) {
+        crate::io::terminate(self.server.child.id());
+    }
+
+    /// 被测进程是否已退出及其退出状态。
+    pub fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.server.exit_status()
+    }
+
     /// 结束用例：杀进程 + 删临时目录。正常与 panic 路径都会调用。
     pub async fn finish(self) {
         let Ctx {
@@ -93,6 +134,19 @@ impl Ctx {
         server.kill();
         drop(server);
         let _ = std::fs::remove_dir_all(&journal_dir);
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).expect("读取目录失败") {
+        let entry = entry.expect("读取目录项失败");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("读取文件类型失败").is_dir() {
+            std::fs::create_dir(&target).expect("创建目录失败");
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("复制文件失败");
+        }
     }
 }
 

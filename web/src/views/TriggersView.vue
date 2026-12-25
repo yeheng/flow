@@ -5,7 +5,13 @@ import { webhookBase } from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { editor, ensureNodeTypes, refreshWorkflows } from "../state/editor";
 import { discoverInputKeys } from "../state/run-input";
-import { generateInvokeKey, invokeCurl, resultCurl, sha256Hex } from "../state/invocation";
+import {
+  generateInvokeKey,
+  hookCurl,
+  invokeCurl,
+  resultCurl,
+  sha256Hex,
+} from "../state/invocation";
 import { confirmDialog } from "../state/modal";
 import { fmtTime } from "../state/time";
 import { usePolling } from "../state/polling";
@@ -275,11 +281,6 @@ function hookUrl(w: Webhook): string {
   return `${webhookBase()}/hooks/${w.token}`;
 }
 
-function curlExample(w: Webhook): string {
-  // v2 入口：Bearer 认证（token = 部署令牌 FLOW_JOURNAL_TOKEN）
-  return `curl -X POST ${hookUrl(w)} -H "Authorization: Bearer $FLOW_JOURNAL_TOKEN" -H 'Idempotency-Key: replace-with-a-stable-delivery-id' -H 'Content-Type: application/json' -d '{"key":"value"}'`;
-}
-
 async function onCopy(w: Webhook): Promise<void> {
   await copyWithToast(hookUrl(w), "webhook URL");
 }
@@ -376,11 +377,6 @@ function fixedVersionOf(w: Webhook): number | null {
 /** 服务端是否回显了调用合同：没有回显时要明说「保存后立即生效，列表接口暂不回显」 */
 function invokeEchoed(w: Webhook): boolean {
   return w.invoke_version != null || w.invoke_key_hash != null;
-}
-
-/** 调用合同已配置（固定版本或调用密钥任一）：调用示例以 /invoke/{token} 为主 */
-function contractReady(w: Webhook): boolean {
-  return fixedVersionOf(w) !== null || keyHashOf(w) !== null;
 }
 
 function keyHashPrefix(w: Webhook): string {
@@ -673,23 +669,16 @@ onUnmounted(() => {
               <td colspan="4">
                 <details>
                   <summary class="muted">调用示例</summary>
-                  <!-- 主次：已配置调用合同时业务调用 /invoke/{token} 为主示例 -->
-                  <template v-if="contractReady(w)">
-                    <p class="muted curl-label">
-                      业务调用：POST /invoke/{{ w.token }}（Bearer 调用密钥 + Idempotency-Key）
-                    </p>
-                    <pre class="mono curl-example">{{ invokeCurl(webhookBase(), w.token) }}</pre>
-                    <pre class="mono curl-example">{{ resultCurl(webhookBase()) }}</pre>
-                    <p class="muted curl-label">运维/管理调用（管理 token）</p>
-                    <pre class="mono curl-example">{{ curlExample(w) }}</pre>
-                  </template>
-                  <template v-else>
-                    <p class="muted curl-label">
-                      未配置调用合同：以下为运维/管理调用（管理 token）；配置调用合同后主示例为
-                      /invoke/{token}
-                    </p>
-                    <pre class="mono curl-example">{{ curlExample(w) }}</pre>
-                  </template>
+                  <p class="muted curl-label">
+                    要取结果：POST /invoke/{{ w.token }}。调用密钥和固定版本在下方「调用合同」里设置。
+                  </p>
+                  <pre class="mono curl-example">{{ invokeCurl(webhookBase(), w.token) }}</pre>
+                  <pre class="mono curl-example">{{ resultCurl(webhookBase()) }}</pre>
+                  <p class="muted curl-label">
+                    只触发、不取结果：POST /hooks/{{ w.token }}，用同一把调用密钥。管理令牌目前也能调它，
+                    但那等于把整个工作区交给外部系统，下个版本停用。
+                  </p>
+                  <pre class="mono curl-example">{{ hookCurl(webhookBase(), w.token) }}</pre>
                 </details>
               </td>
             </tr>

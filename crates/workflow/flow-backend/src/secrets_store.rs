@@ -60,6 +60,8 @@ pub struct SecretFileStore {
     path: PathBuf,
     /// AES-256-GCM 加密器（密钥在进程内存中，仅此一处持有）。
     cipher: Aes256Gcm,
+    /// 见 [`SecretFileStore::invocation_key`]。
+    invocation_key: String,
     /// 名称 → 密文条目。
     inner: Mutex<BTreeMap<String, Entry>>,
 }
@@ -115,8 +117,17 @@ impl SecretFileStore {
         Ok(SecretFileStore {
             path,
             cipher: Aes256Gcm::new((&key).into()),
+            invocation_key: flow_facts::codec::digest(
+                &[b"flow.invocation.key.v1\0".as_slice(), &key].concat(),
+            ),
             inner: Mutex::new(inner),
         })
+    }
+
+    /// 签发 `/invocations` 能力令牌的密钥，由主密钥派生：随数据目录搬家，
+    /// 又不受管理令牌轮换影响。
+    pub fn invocation_key(&self) -> &str {
+        &self.invocation_key
     }
 
     /// 加密一条真值，返回可落盘的密文条目。

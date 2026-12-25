@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
@@ -24,27 +23,25 @@ use crate::{invalid, Error, Result, MAX_LINE_BYTES};
 /// 写者的资源预算。
 ///
 /// 这些是上限而不是目标：每个预算都对应一种过载来源（字节预算对应载荷体积，
-/// 队列长度对应请求数量，聚合等待对应延迟）。字节预算必须至少容纳一条最大
-/// 事务，否则合法事务永远无法提交。
+/// 队列长度对应请求数量）。字节预算必须至少容纳一条最大事务，否则合法事务
+/// 永远无法提交。
 #[derive(Debug, Clone)]
 pub struct JournalOptions {
     pub batch_bytes: usize,
     pub control_bytes: usize,
     pub audit_bytes: usize,
     pub queue_requests: usize,
-    pub group_wait: Duration,
     pub faults: FaultInjection,
 }
 impl Default for JournalOptions {
-    /// 默认预算：控制面 4 MiB、审计面 16 MiB、单批 4 MiB、队列 1024 请求、
-    /// 聚合等待 5 ms。审计面额度更大是因为值分块体积远大于命令事件。
+    /// 默认预算：控制面 4 MiB、审计面 16 MiB、单批 4 MiB、队列 1024 请求。
+    /// 审计面额度更大是因为值分块体积远大于命令事件。
     fn default() -> Self {
         Self {
             batch_bytes: 4 * 1024 * 1024,
             control_bytes: 4 * 1024 * 1024,
             audit_bytes: 16 * 1024 * 1024,
             queue_requests: 1024,
-            group_wait: Duration::from_millis(5),
             faults: FaultInjection::default(),
         }
     }
@@ -240,14 +237,13 @@ impl Journal {
     /// 预算不合法、目录被锁、存储格式不支持时返回对应错误。
     pub async fn open(root: impl AsRef<Path>, options: JournalOptions) -> Result<Self> {
         // 每个字节预算都必须至少能容纳一条最大事务，否则合法事务永远无法
-        // 入队；group_wait 是延迟承诺，超过 5 ms 就不再满足组提交语义。
+        // 入队。
         if options.batch_bytes < MAX_LINE_BYTES
             || options.control_bytes < MAX_LINE_BYTES
             || options.audit_bytes < MAX_LINE_BYTES
             || options.control_bytes > u32::MAX as usize
             || options.audit_bytes > u32::MAX as usize
             || options.queue_requests == 0
-            || options.group_wait > Duration::from_millis(5)
         {
             return Err(invalid("invalid journal resource options"));
         }
@@ -652,8 +648,8 @@ fn lock_queue(shared: &Shared) -> std::sync::MutexGuard<'_, Queue> {
 
 /// 一次泵迭代：等队列、组批、在同一事务里提交整批并回执。
 ///
-/// 组批窗口最多等待 5 ms：再长会拖慢单笔提交，再短则组提交比过低、fsync
-/// 次数过多。
+/// 不为凑批而等待：上一批刷盘期间到达的请求自然成为下一批，刷盘越慢批越大。
+/// 固定等待只会拖慢逐笔提交的运行——它前一笔不落盘就不会有下一笔。
 fn pump_step(disk: &mut Disk, shared: &Arc<Shared>, options: &JournalOptions) -> PumpStep {
     let mut batch = {
         let mut queue = lock_queue(shared);
@@ -665,19 +661,6 @@ fn pump_step(disk: &mut Disk, shared: &Arc<Shared>, options: &JournalOptions) ->
         }
         if queue.requests == 0 && queue.closing {
             return PumpStep::Closing;
-        }
-        // 组批窗口：从本轮开始计时，最多等 group_wait，让零星请求也能凑成
-        // 一批共享一次 fsync。
-        let deadline = Instant::now() + options.group_wait;
-        while !queue.closing && queue.bytes < options.batch_bytes {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            queue = shared
-                .ready
-                .wait_timeout(queue, remaining)
-                .unwrap_or_else(|poison| poison.into_inner())
-                .0;
         }
         let mut batch = Vec::new();
         let mut bytes = 0;

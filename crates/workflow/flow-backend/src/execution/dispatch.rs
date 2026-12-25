@@ -401,6 +401,9 @@ pub(crate) struct DispatchRunner {
     /// 提交通知上观察裁决、按绝对 deadline 执行 TTL；期间暂停 agent 生命周期
     /// 与远程空闲判定（人工等待不消耗执行预算）。
     pending_approval: Option<PendingApproval>,
+    /// 等在线租约或 Master 答复的一步，附压住的时刻（只有委托给 Runner 的
+    /// Run 会用到）。留在主循环里等，取消、会话死亡和截止时间才照常被处理。
+    held: Option<(Held, tokio::time::Instant)>,
     /// Reverse tool calls are serial. The next call proves the preceding reply
     /// reached the executor. Keep one committed reply across link replacement.
     last_tool_reply: Option<ToolReply>,
@@ -416,6 +419,40 @@ struct PendingApproval {
     /// 审批绝对截止（毫秒时间戳；重派发时继承，不因重启刷新 TTL）。
     deadline: i64,
 }
+
+/// 委托执行缺在线租约（或 Master 还没答复）时压住的一步；停机收尾时新的请求
+/// 也压在这里。
+///
+/// 压住而不是报错：失联只说明「现在不能开始新的外部调用」，不说明这次操作
+/// 失败。操作号保持不变，Master 上已有的人工批准在恢复后继续有效。
+enum Held {
+    /// 授权事实还没写。
+    Request(OperationRequest),
+    /// 授权事实已写，许可还没发出。
+    Permit(Operation),
+    /// 放行裁决已写（内容在 `last_tool_reply`），还没发给执行器。
+    ToolReply,
+}
+
+/// 已校验并入库、等待授权的一次外部操作请求。
+struct OperationRequest {
+    operation_id: String,
+    fingerprint: String,
+    stored: StoredValue,
+    value: Value,
+}
+
+/// 委托执行时 Master 对凭据请求的答复。
+enum MasterGrant {
+    /// 本机就是 Master：凭据由本地策略解析。
+    NotDelegated,
+    Granted(Vec<PermitCredential>),
+    /// 断线、没有租约或等人工批准：保留操作，稍后再问。
+    NotYet,
+}
+
+/// 再次询问 Master 的间隔。
+const HELD_RETRY: Duration = Duration::from_millis(250);
 
 impl DispatchRunner {
     /// 新建一次派发的编排状态。
@@ -454,6 +491,7 @@ impl DispatchRunner {
             idle_strikes: 0,
             execution_deadline,
             pending_approval: None,
+            held: None,
             last_tool_reply: None,
             parked: false,
         }
@@ -580,11 +618,7 @@ impl DispatchRunner {
                     .as_ref()
                     .filter(|operation| operation.outcome.is_none() && !self.cancel_sent)
                 {
-                    let credentials = self.operation_credentials(&run, operation, None).await?;
-                    if let Err(error) = self
-                        .enqueue_operation_permit(link, operation, credentials)
-                        .await
-                    {
+                    if let Err(error) = self.deliver_permit(link, &run, operation).await {
                         tracing::warn!(dispatch = %self.attempt.dispatch_id, %error, "operation permit resend failed");
                     }
                 }
@@ -617,10 +651,8 @@ impl DispatchRunner {
                         .await;
                 }
             }
-            if let Some(reply) = &self.last_tool_reply {
-                if self.active_tool_turn(&run).is_some() {
-                    self.send_tool_reply(link, reply).await?;
-                }
+            if self.active_tool_turn(&run).is_some() {
+                self.deliver_tool_reply(link).await?;
             }
         }
         // 输入传输（独立任务，与审计读取并发；data 通道）。
@@ -790,8 +822,10 @@ impl DispatchRunner {
                             })
                             .await;
                         // 人工审批等待暂停 agent 生命周期预算（批准后从授权时刻
-                        // 重新起算，见 handle_request_operation）。
-                        let deadline_exceeded = self.pending_approval.is_none()
+                        // 重新起算，见 authorize_request）。等 Master 放行同理。
+                        let awaiting_permit = self.pending_approval.is_some()
+                            || matches!(self.held, Some((Held::Request(_) | Held::Permit(_), _)));
+                        let deadline_exceeded = !awaiting_permit
                             && self.execution_deadline
                                 .is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
                         if terminal || deadline_exceeded {
@@ -819,8 +853,53 @@ impl DispatchRunner {
                             error = Some(err);
                         }
                     }
+                    if error.is_none() && !self.cancel_sent {
+                        if let Err(err) = self.resume_held(link).await {
+                            error = Some(err);
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    fn leased(&self) -> bool {
+        self.attempt
+            .backend
+            .workflow_agent
+            .get()
+            .is_none_or(|gate| gate.allows(&self.attempt.run_id))
+    }
+
+    fn hold(&mut self, step: Held) {
+        self.held = Some((step, tokio::time::Instant::now()));
+    }
+
+    /// 租约恢复后从压住的那一步继续；仍然等不到就再压住。
+    async fn resume_held(&mut self, link: &mut DispatchLink) -> Result<()> {
+        let due = self.held.as_ref().is_some_and(|(step, since)| {
+            // 停机收尾不会撤回，没授权的请求再试也只会被压回来。
+            let stopping =
+                matches!(step, Held::Request(_)) && self.attempt.backend.draining();
+            since.elapsed() >= HELD_RETRY && !stopping
+        });
+        if !due || !self.leased() {
+            return Ok(());
+        }
+        match self.held.take() {
+            Some((Held::Request(request), _)) => self.authorize_request(request, link).await,
+            Some((Held::Permit(operation), since)) => {
+                // 执行预算从许可发出时算起，等租约的时间补回截止时刻。
+                if let Some(deadline) = &mut self.execution_deadline {
+                    *deadline += since.elapsed();
+                }
+                let run = self.snapshot().await?;
+                // 作废（返回 false）说明 Run 已取消，由主循环的取消路径收尾。
+                self.deliver_permit(link, &run, &operation).await?;
+                Ok(())
+            }
+            Some((Held::ToolReply, _)) => self.deliver_tool_reply(link).await,
+            None => Ok(()),
         }
     }
 
@@ -1652,11 +1731,43 @@ impl DispatchRunner {
                     .await?,
             )
         };
+        let value = serde_json::from_slice(&request_bytes)?;
+        self.authorize_request(
+            OperationRequest {
+                operation_id,
+                fingerprint: request_fingerprint,
+                stored,
+                value,
+            },
+            link,
+        )
+        .await
+    }
+
+    /// 授权一次已入库的外部操作请求：同事务写 Intent/Authorized，再发许可。
+    async fn authorize_request(
+        &mut self,
+        requested: OperationRequest,
+        link: &mut DispatchLink,
+    ) -> Result<()> {
         let run = self.snapshot().await?;
-        let request_value: Value = serde_json::from_slice(&request_bytes)?;
-        let agent_credentials = self
-            .agent_credentials(&run, &operation_id, &request_value)
-            .await?;
+        let agent_credentials = match self
+            .agent_credentials(&run, &requested.operation_id, &requested.value)
+            .await?
+        {
+            MasterGrant::NotDelegated => None,
+            MasterGrant::Granted(credentials) => Some(credentials),
+            MasterGrant::NotYet => {
+                self.hold(Held::Request(requested));
+                return Ok(());
+            }
+        };
+        let OperationRequest {
+            operation_id,
+            fingerprint: request_fingerprint,
+            stored,
+            value: request_value,
+        } = requested;
         // Manifest resolution and request derivation happen before taking the writer lock.
         let (request, needs) = prepare_node_permission(
             &run,
@@ -1690,6 +1801,9 @@ impl DispatchRunner {
                 if run.terminal() || node.dispatch_id != self.attempt.dispatch_id {
                     return Err(fj("operation cancelled/stale"));
                 }
+                if self.attempt.backend.draining() {
+                    return Ok((vec![], None));
+                }
                 let evaluated_at = Utc::now();
                 let mut outcome =
                     evaluate_node_permission(run, &request, &needs, evaluated_at, approval_ttl_ms);
@@ -1706,11 +1820,21 @@ impl DispatchRunner {
                     &outcome,
                     evaluated_at,
                 )?;
-                Ok((events, outcome))
+                Ok((events, Some(outcome)))
             })
             .await;
         let outcome = match committed {
-            Ok(outcome) => outcome,
+            Ok(Some(outcome)) => outcome,
+            // 停机收尾中：没授权过的节点重启后会重新派发，压住即可。
+            Ok(None) => {
+                self.hold(Held::Request(OperationRequest {
+                    operation_id,
+                    fingerprint: request_fingerprint,
+                    stored: operation.request,
+                    value: request_value,
+                }));
+                return Ok(());
+            }
             Err(error) => {
                 self.cancel_sent = true;
                 self.session_healthy = false;
@@ -1777,11 +1901,7 @@ impl DispatchRunner {
                     );
                 }
                 let credentials = agent_credentials.unwrap_or_else(|| {
-                    credentials::from_allowed_request(
-                        &self.node.node_type,
-                        &request.specs,
-                        &request_value["params"],
-                    )
+                    credentials::from_request(&self.node.node_type, &request_value)
                 });
                 if !self
                     .enqueue_operation_permit(link, &operation, credentials)
@@ -1799,9 +1919,9 @@ impl DispatchRunner {
         run: &Run,
         operation_id: &str,
         request: &Value,
-    ) -> Result<Option<Vec<PermitCredential>>> {
+    ) -> Result<MasterGrant> {
         let Some(gate) = self.attempt.backend.workflow_agent.get() else {
-            return Ok(None);
+            return Ok(MasterGrant::NotDelegated);
         };
         let snapshot = run
             .execution
@@ -1811,7 +1931,7 @@ impl DispatchRunner {
             .agent_assignment
             .clone()
             .ok_or_else(|| invalid("missing agent assignment"))?;
-        let credentials = gate
+        let granted = gate
             .operation_credentials(&crate::workflow_run::AgentOperation {
                 trigger: crate::workflow_run::TriggerAuthorization {
                     assignment_id,
@@ -1824,22 +1944,15 @@ impl DispatchRunner {
                 request: request.clone(),
             })
             .await?;
-        Ok(Some(credentials))
+        Ok(granted.map_or(MasterGrant::NotYet, MasterGrant::Granted))
     }
 
+    /// 已授权操作的凭据；`None` 表示 Master 还没答复。
     async fn operation_credentials(
         &self,
         run: &Run,
         operation: &Operation,
-        specs: Option<&[flow_dto::permission::OperationSpec]>,
-    ) -> Result<Vec<PermitCredential>> {
-        if self.attempt.backend.workflow_agent.get().is_none() {
-            return Ok(if let Some(specs) = specs {
-                credentials::from_specs(specs)
-            } else {
-                credentials::from_resumed_request(&operation.request)
-            });
-        }
+    ) -> Result<Option<Vec<PermitCredential>>> {
         let backend = &self.attempt.backend;
         let root = backend.journal().root().to_owned();
         let upper = backend.journal().durable_lsn();
@@ -1849,20 +1962,51 @@ impl DispatchRunner {
         })
         .await
         .map_err(|error| invalid(error.to_string()))??;
-        Ok(self
-            .agent_credentials(run, &operation.operation_id, &request)
-            .await?
-            .unwrap_or_default())
+        Ok(
+            match self
+                .agent_credentials(run, &operation.operation_id, &request)
+                .await?
+            {
+                MasterGrant::NotDelegated => {
+                    Some(credentials::from_request(&self.node.node_type, &request))
+                }
+                MasterGrant::Granted(credentials) => Some(credentials),
+                MasterGrant::NotYet => None,
+            },
+        )
+    }
+
+    /// 为已授权的操作取凭据并发许可；返回值同 [`Self::enqueue_operation_permit`]。
+    async fn deliver_permit(
+        &mut self,
+        link: &DispatchLink,
+        run: &Run,
+        operation: &Operation,
+    ) -> Result<bool> {
+        let Some(credentials) = self.operation_credentials(run, operation).await? else {
+            self.hold(Held::Permit(operation.clone()));
+            return Ok(true);
+        };
+        self.enqueue_operation_permit(link, operation, credentials)
+            .await
     }
 
     /// Reserve the queue slot first, then verify and enqueue under the same
     /// decision lock that serializes cancellation and the authorization facts.
+    ///
+    /// 返回 false 表示操作已被取消或取代，许可作废。缺在线租约时许可不发，
+    /// 压住等租约恢复（返回 true）。
     async fn enqueue_operation_permit(
-        &self,
+        &mut self,
         link: &DispatchLink,
         operation: &Operation,
         credentials: Vec<PermitCredential>,
     ) -> Result<bool> {
+        enum Delivery {
+            Sent,
+            Void,
+            NoLease,
+        }
         fault::checkpoint("permit_send:before").await;
         let permit = link
             .commands
@@ -1870,7 +2014,7 @@ impl DispatchRunner {
             .reserve_owned()
             .await
             .map_err(|_| invalid("operation permit session closed"))?;
-        let sent = self
+        let delivery = self
             .attempt
             .backend
             .internal_for_run(&self.attempt.run_id, |state| {
@@ -1887,16 +2031,10 @@ impl DispatchRunner {
                         && current.permit_id == operation.permit_id
                         && current.fingerprint == operation.fingerprint
                 }) else {
-                    return Ok((vec![], false));
+                    return Ok((vec![], Delivery::Void));
                 };
-                if self
-                    .attempt
-                    .backend
-                    .workflow_agent
-                    .get()
-                    .is_some_and(|gate| !gate.allows(&self.attempt.run_id))
-                {
-                    return Ok((vec![], false));
+                if !self.leased() {
+                    return Ok((vec![], Delivery::NoLease));
                 }
                 permit.send(ToSession::Send(Box::new(Message::OperationPermit {
                     dispatch_id: self.attempt.dispatch_id.clone(),
@@ -1905,15 +2043,15 @@ impl DispatchRunner {
                     request_fingerprint: current.fingerprint.clone(),
                     credentials,
                 })));
-                Ok((vec![], true))
+                Ok((vec![], Delivery::Sent))
             })
             .await?;
-        if sent {
-            fault::checkpoint("permit_send:after").await;
-        } else {
-            fault::checkpoint("permit_send:blocked").await;
+        match delivery {
+            Delivery::Sent => fault::checkpoint("permit_send:after").await,
+            Delivery::Void => fault::checkpoint("permit_send:blocked").await,
+            Delivery::NoLease => self.hold(Held::Permit(operation.clone())),
         }
-        Ok(sent)
+        Ok(!matches!(delivery, Delivery::Void))
     }
 
     /// 挂起当前派发：本地池交还执行槽位（总数受 A_MAX 约束，超限保持占槽）；
@@ -1986,7 +2124,7 @@ impl DispatchRunner {
             .filter(|reply| reply.request.context.tool_call_id.as_deref() == Some(&tool_call_id))
         {
             check_tool_replay(&reply.request, &fingerprint, &specs)?;
-            return self.send_tool_reply(link, reply).await;
+            return self.deliver_tool_reply(link).await;
         }
         // A later reverse request confirms delivery of the previous reply.
         self.last_tool_reply = None;
@@ -2156,6 +2294,7 @@ impl DispatchRunner {
                     // Fail closed even if the denial itself could not be recorded.
                     self.send_tool_reply(link, &ToolReply { request, verdict })
                         .await
+                        .map(|_| ())
                 }
             }
             ToolAuthorization::Allowed(turn_permit_id) => {
@@ -2204,11 +2343,22 @@ impl DispatchRunner {
     ) -> Result<()> {
         // Retain the committed response even if this link closes before enqueue.
         self.last_tool_reply = Some(ToolReply { request, verdict });
-        self.send_tool_reply(link, self.last_tool_reply.as_ref().expect("retained reply"))
-            .await
+        self.deliver_tool_reply(link).await
     }
 
-    async fn send_tool_reply(&self, link: &DispatchLink, reply: &ToolReply) -> Result<()> {
+    /// 把保留的工具裁决发给执行器；放行缺在线租约时压住等恢复。
+    async fn deliver_tool_reply(&mut self, link: &DispatchLink) -> Result<()> {
+        let Some(reply) = &self.last_tool_reply else {
+            return Ok(());
+        };
+        if !self.send_tool_reply(link, reply).await? {
+            self.hold(Held::ToolReply);
+        }
+        Ok(())
+    }
+
+    /// 返回 false 表示缺在线租约，裁决没有发出。
+    async fn send_tool_reply(&self, link: &DispatchLink, reply: &ToolReply) -> Result<bool> {
         let request = &reply.request;
         match &reply.verdict {
             ToolVerdict::Allowed {
@@ -2231,7 +2381,8 @@ impl DispatchRunner {
                         reason: Some(bounded_deny_reason(reason)),
                     })))
                     .await
-                    .map_err(|_| JournalError::LinkClosed("tool decision session closed".into()))
+                    .map_err(|_| JournalError::LinkClosed("tool decision session closed".into()))?;
+                Ok(true)
             }
         }
     }
@@ -2244,19 +2395,7 @@ impl DispatchRunner {
         request: &PermissionRequest,
         turn_permit_id: &str,
         require_approval: bool,
-    ) -> Result<()> {
-        if self
-            .attempt
-            .backend
-            .workflow_agent
-            .get()
-            .is_some_and(|gate| !gate.allows(&self.attempt.run_id))
-        {
-            return Err(flow_journal::Error::Forbidden(
-                "workflow agent authorization expired".into(),
-            )
-            .into());
-        }
+    ) -> Result<bool> {
         let Some(tool_call_id) = &request.context.tool_call_id else {
             return Err(invalid("tool decision missing call id"));
         };
@@ -2271,13 +2410,13 @@ impl DispatchRunner {
             .backend
             .internal_for_run(&self.attempt.run_id, |state| {
                 let Some(run) = state.runs.get(&self.attempt.run_id) else {
-                    return Ok((vec![], ()));
+                    return Ok((vec![], true));
                 };
                 if self
                     .active_tool_turn(run)
                     .is_none_or(|turn| turn.permit_id != turn_permit_id)
                 {
-                    return Ok((vec![], ()));
+                    return Ok((vec![], true));
                 }
                 if require_approval
                     && run.nodes[&self.attempt.node_id]
@@ -2291,7 +2430,10 @@ impl DispatchRunner {
                                 || approval.request.request_hash != request.request_hash
                         })
                 {
-                    return Ok((vec![], ()));
+                    return Ok((vec![], true));
+                }
+                if !self.leased() {
+                    return Ok((vec![], false));
                 }
                 permit.send(ToSession::Send(Box::new(Message::ToolPermissionDecision {
                     dispatch_id: self.attempt.dispatch_id.clone(),
@@ -2300,7 +2442,7 @@ impl DispatchRunner {
                     allowed: true,
                     reason: None,
                 })));
-                Ok((vec![], ()))
+                Ok((vec![], true))
             })
             .await
     }
@@ -2428,13 +2570,7 @@ impl DispatchRunner {
                 };
                 self.pending_approval = None;
                 self.unpark(link).await;
-                let credentials = self
-                    .operation_credentials(&run, operation, Some(&approval.request.specs))
-                    .await?;
-                if self
-                    .enqueue_operation_permit(link, operation, credentials)
-                    .await?
-                {
+                if self.deliver_permit(link, &run, operation).await? {
                     tracing::info!(dispatch = %self.attempt.dispatch_id,
                         operation = %pending.operation_id, "approval granted; permit enqueued");
                 }
@@ -2475,6 +2611,8 @@ impl DispatchRunner {
     }
 }
 
+#[cfg(test)]
+mod delegation_tests;
 #[cfg(test)]
 mod permission_tests;
 
@@ -2702,17 +2840,14 @@ pub(crate) async fn workflow_operation_requirements(
         _ => {}
     }
     credentials::with_run_scope(backend, &run, async {
-        let issued = credentials::from_allowed_request(
-            &node.node_type,
-            &request.specs,
-            &command.request["params"],
-        );
+        let issued = credentials::from_request(&node.node_type, &command.request);
         for spec in &request.specs {
             if let flow_dto::permission::OperationSpec::Secret { secret_name } = spec {
                 if !issued.iter().any(|entry| &entry.name == secret_name) {
-                    return Err(flow_journal::Error::Forbidden(
-                        "workflow operation secret unavailable".into(),
-                    )
+                    return Err(flow_journal::Error::Forbidden(format!(
+                        "节点 {} 的密钥 {secret_name} 未配置或为空（设置页密钥管理；环境兜底 FLOW_SECRET_*）",
+                        node.id
+                    ))
                     .into());
                 }
             }

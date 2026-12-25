@@ -108,6 +108,24 @@ impl From<serde_json::Error> for TaskError {
     }
 }
 
+/// 已授权但请求没有发出的结果：引用的密钥取不到值。
+const CREDENTIAL_ERROR: &str = "credential_error";
+
+/// 按名取许可带回的密钥；取不到就返回给用户看的说明。
+///
+/// 引用了密钥却没拿到值时不能继续：不带认证发出去，对方看到的是一次匿名调用。
+fn required_credential(
+    credentials: &[flow_dispatcher::execution_protocol::PermitCredential],
+    name: &str,
+) -> Result<String, String> {
+    flow_dispatcher::execution_protocol::credential_for(credentials, name)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            format!("密钥 {name} 未配置或为空（设置页密钥管理；环境兜底 FLOW_SECRET_*）")
+        })
+}
+
 /// reqwest 的 Display 只有顶层概述；代理 CONNECT、DNS、TLS 的原因在 source 链。
 fn http_error_message(error: reqwest::Error) -> String {
     // URL 单独以脱敏后的标签记录，避免错误链重新带出 query 凭据。
@@ -1292,12 +1310,19 @@ impl TaskRunner {
         build_outbound(None)?;
         let secret_ref = request["credential"]["secret_ref"]
             .as_str()
+            .filter(|name| !name.trim().is_empty())
             .map(str::to_owned);
         let credentials = self.authorize_operation(request).await?;
-        let credential = secret_ref.and_then(|name| {
-            flow_dispatcher::execution_protocol::credential_for(&credentials, &name)
-                .map(str::to_owned)
-        });
+        let credential = match secret_ref.map(|name| required_credential(&credentials, &name)) {
+            Some(Err(message)) => {
+                // 请求还没发，结论是确定的：落成失败结果，恢复时得到同一个失败，
+                // 不进人工裁决。
+                let outcome = StoredValue::inline(json!({(CREDENTIAL_ERROR): message}))?;
+                return self.commit_operation_failure(outcome, audit, message).await;
+            }
+            Some(Ok(value)) => Some(value),
+            None => None,
+        };
         // 展示面用的 URL（日志行）：query 里的敏感参数值脱敏，发起请求用的
         // 永远是原始 `url`。
         let url_label = flow_engine::redact_url(&url);
@@ -1728,6 +1753,22 @@ impl TaskRunner {
         })
     }
 
+    /// 先落 outcome 再报错：恢复期才能重放出同样的失败，而不是变成
+    /// 一次「结果未知」的人工裁决。
+    async fn commit_operation_failure(
+        &mut self,
+        outcome: StoredValue,
+        audit: &mut AuditStream,
+        message: String,
+    ) -> Result<ResultOutcome, TaskError> {
+        let outcome_seq = audit.push(
+            "operation_outcome",
+            json!({"outcome": serde_json::to_value(&outcome)?}),
+        )?;
+        audit.await_durable(outcome_seq, &self.cancel).await?;
+        Err(TaskError::Business(message))
+    }
+
     /// 是否为回归模式（派发带 `_flow_execution.regression`）。
     ///
     /// 回归模式下一律零外部调用：结果只能来自录制基线。
@@ -1828,6 +1869,9 @@ impl TaskRunner {
             StoredValue::Inline(value) => value.clone(),
             StoredValue::Ref(_) => return Err(TaskError::Invalid("outcome must be inline".into())),
         };
+        if let Some(error) = outcome_value[CREDENTIAL_ERROR].as_str() {
+            return Err(TaskError::Business(error.to_owned()));
+        }
         let status = outcome_value["status"]
             .as_u64()
             .ok_or_else(|| TaskError::Invalid("invalid HTTP outcome".into()))?;

@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flow-gateway
+resources:
+  - ../../gateway
+images:
+  - {name: flow-gateway, newName: registry.example.com/flow-gateway, newTag: "1.0.0"}

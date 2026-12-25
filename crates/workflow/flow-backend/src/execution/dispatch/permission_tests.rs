@@ -5,7 +5,7 @@ use flow_domain::journal_state::ApprovalStatus;
 use flow_dto::permission::{run_approval_digest, RunApproval};
 use tokio::sync::Mutex;
 
-static SCENARIO: Mutex<()> = Mutex::const_new(());
+pub(super) static SCENARIO: Mutex<()> = Mutex::const_new(());
 const URL: &str = "http://127.0.0.1:1/fixture";
 
 struct Fixture {
@@ -18,6 +18,14 @@ struct Fixture {
 
 impl Fixture {
     async fn start(net: &str, write: &str) -> Self {
+        Self::with_capabilities(json!([
+            {"id":"net","action":"net","methods":["GET"],"url_prefix":URL,"approval":net},
+            {"id":"write","action":"file_write","path":"fixture.txt","approval":write}
+        ]))
+        .await
+    }
+
+    async fn with_capabilities(allow: Value) -> Self {
         let root = tempfile::tempdir().unwrap();
         let backend = JournalBackend::open(root.path(), flow_journal::JournalOptions::default())
             .await
@@ -27,10 +35,7 @@ impl Fixture {
             "semantics": 2,
             "nodes": [{"id":"s","type":"start"}, node, {"id":"e","type":"end"}],
             "edges": [{"from":"s","to":"n"},{"from":"n","to":"e"}],
-            "permissions": {"version": 1, "mode": "execute", "allow": [
-                {"id":"net","action":"net","methods":["GET"],"url_prefix":URL,"approval":net},
-                {"id":"write","action":"file_write","path":"fixture.txt","approval":write}
-            ]}
+            "permissions": {"version": 1, "mode": "execute", "allow": allow}
         });
         let created = backend
             .workflow_create("permission ordering", None)
@@ -364,6 +369,68 @@ async fn node_request_asks_again_when_run_revoke_commits_first() {
     let run = fixture.runner.snapshot().await.unwrap();
     assert!(run.nodes["n"].operation.is_none());
     fixture.backend.close().await.unwrap();
+}
+
+/// 重连后重发的许可和首次一样带着密钥，即使请求大到单独存成引用。
+#[tokio::test]
+async fn resent_permit_carries_the_secret_of_a_large_request() {
+    std::env::set_var("FLOW_SECRET_TEST_RESEND", "fixture-value");
+    let mut fixture = Fixture::with_capabilities(json!([
+        {"id":"net","action":"net","methods":["POST"],"url_prefix":URL,"approval":"auto"},
+        {"id":"key","action":"secret","names":["TEST_RESEND"],"approval":"auto"}
+    ]))
+    .await;
+    let request = json!({
+        "method": "POST", "url": URL,
+        "body": "x".repeat(flow_journal::INLINE_BYTES),
+        "credential": {"scheme": "bearer", "secret_ref": "TEST_RESEND"}
+    });
+    let message = fixture.node_request(&request).await;
+    fixture
+        .runner
+        .handle(message, &mut fixture.link)
+        .await
+        .unwrap();
+    let Message::OperationPermit {
+        permit_id,
+        credentials,
+        ..
+    } = fixture.command()
+    else {
+        panic!("expected a permit");
+    };
+    assert_eq!(credentials[0].value, "fixture-value");
+
+    let Fixture {
+        mut runner,
+        mut link,
+        mut commands,
+        backend,
+        _root,
+    } = fixture;
+    let resumed = tokio::spawn(async move { runner.drive_with_resume(&mut link, true).await });
+    let resent = loop {
+        let Some(ToSession::Send(message)) = commands.recv().await else {
+            panic!("the permit is sent again");
+        };
+        if let Message::OperationPermit { .. } = *message {
+            break *message;
+        }
+    };
+    let Message::OperationPermit {
+        permit_id: again,
+        credentials,
+        ..
+    } = resent
+    else {
+        unreachable!()
+    };
+    assert_eq!(again, permit_id);
+    assert_eq!(credentials.len(), 1, "the resent permit keeps the secret");
+    assert_eq!(credentials[0].value, "fixture-value");
+    resumed.abort();
+    std::env::remove_var("FLOW_SECRET_TEST_RESEND");
+    backend.close().await.unwrap();
 }
 
 #[tokio::test]

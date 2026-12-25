@@ -526,6 +526,14 @@ pub fn spawn_reporting_ports(
     }
 }
 
+/// 给自己拉起的子进程发停机信号（SIGTERM）。
+#[cfg(unix)]
+pub fn terminate(pid: u32) {
+    let pid = i32::try_from(pid).expect("进程号超出范围");
+    // SAFETY：kill 只传整数，不碰内存。
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+}
+
 /// 剥掉一行日志里的 ANSI CSI 转义序列（ESC `[` … 终止字母）。
 /// tracing-subscriber 的 fmt 层默认开 ANSI 颜色且不探 tty，管道/文件里同样
 /// 带颜色码；颜色只出现在渲染层，剥掉不影响 `key=value` 的语义。

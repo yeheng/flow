@@ -1,0 +1,11 @@
+# 只送构建用得到的东西：本机产物有几个 GB，本机配置可能带凭据。
+**/target
+**/node_modules
+**/dist
+**/.git
+**/.env*
+**/data
+.claude
+docs
+web/src-tauri/bin
+web/src-tauri/gen

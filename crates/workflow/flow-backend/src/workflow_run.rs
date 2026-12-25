@@ -1,7 +1,7 @@
 //! Portable run snapshots and the execution gate for complete workflow agents.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::RwLock,
     time::{Duration, Instant},
 };
@@ -179,8 +179,14 @@ pub struct AgentOutput {
     value: Value,
 }
 
+/// 委托执行的闸门：在线租约只回答「现在能不能开始新的外部调用」。
+///
+/// 租约过期或断线不影响已经在进行的调用——它们的授权事实早已提交，打断只会
+/// 把一次正常的调用变成结果不明。只有 Master 明确撤销才立刻停手。
 pub(crate) struct AgentRunGate {
     leases: RwLock<BTreeMap<String, Instant>>,
+    /// Master 明确撤销授权的 Run。失联不进这里：失联可以等，撤销不能。
+    denied: tokio::sync::watch::Sender<BTreeSet<String>>,
     control: tokio::sync::watch::Receiver<Option<crate::workflow_agent_control::ControlClient>>,
 }
 
@@ -193,39 +199,50 @@ impl AgentRunGate {
             .is_some_and(|until| Instant::now() < *until)
     }
 
+    /// 等到 Master 明确撤销这个 Run 的授权。
+    pub(crate) async fn denied(&self, run_id: &str) {
+        let mut denied = self.denied.subscribe();
+        let _ = denied.wait_for(|runs| runs.contains(run_id)).await;
+    }
+
+    /// 向 Master 要一次外部操作的凭据，只问一次。
+    ///
+    /// `None` 表示现在还要不到（没有租约、断线、等人工批准）：调用方保留这次操作，
+    /// 用同一个操作号稍后再问，Master 上已有的批准因此继续有效。`Err` 只留给明确的
+    /// 拒绝和无法解析的答复。
     pub(crate) async fn operation_credentials(
         &self,
         request: &AgentOperation,
-    ) -> Result<Vec<PermitCredential>, JournalError> {
-        while self.allows(&request.trigger.run_id) {
-            let client = self.control.borrow().clone();
-            if let Some(client) = client {
-                if let Some(reply) = client.call("credentials", request).await {
-                    match reply.status {
-                        200 => {
-                            if !self.allows(&request.trigger.run_id) {
-                                break;
-                            }
-                            if reply.value.get().len() > 128 * 1024 {
-                                return Err(invalid(
-                                    "master credential response exceeds byte limit",
-                                ));
-                            }
-                            return Ok(serde_json::from_str(reply.value.get())?);
-                        }
-                        400 | 401 | 403 => {
-                            return Err(flow_journal::Error::Forbidden(
-                                "master denied node operation".into(),
-                            )
-                            .into());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+    ) -> Result<Option<Vec<PermitCredential>>, JournalError> {
+        if !self.allows(&request.trigger.run_id) {
+            return Ok(None);
         }
-        Err(invalid("workflow agent execution authorization expired"))
+        let client = self.control.borrow().clone();
+        let Some(client) = client else {
+            return Ok(None);
+        };
+        let Some(reply) = client.call("credentials", request).await else {
+            return Ok(None);
+        };
+        match reply.status {
+            200 if self.allows(&request.trigger.run_id) => {
+                if reply.value.get().len() > 128 * 1024 {
+                    return Err(invalid("master credential response exceeds byte limit"));
+                }
+                Ok(Some(serde_json::from_str(reply.value.get())?))
+            }
+            400 | 401 | 403 => {
+                // Master 给了理由就带上：节点的失败信息要说得清缺哪个密钥。
+                let reason = serde_json::from_str::<String>(reply.value.get())
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default();
+                Err(
+                    flow_journal::Error::Forbidden(format!("master denied node operation{reason}"))
+                        .into(),
+                )
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -401,6 +418,7 @@ impl JournalBackend {
         self.workflow_agent
             .set(AgentRunGate {
                 leases: RwLock::default(),
+                denied: Default::default(),
                 control,
             })
             .map_err(|_| invalid("workflow agent already enabled"))
@@ -565,6 +583,7 @@ impl JournalBackend {
             leases.retain(|_, until| *until > now);
             if let Some(valid_for) = lease {
                 leases.insert(run_id.to_owned(), now + valid_for.min(ONLINE_LEASE));
+                gate.denied.send_if_modified(|runs| runs.remove(run_id));
             } else {
                 leases.remove(run_id);
             }
@@ -576,6 +595,10 @@ impl JournalBackend {
 
     pub async fn agent_deny_offline(&self, run_id: &str) -> Result<(), JournalError> {
         self.agent_lease(run_id, None).await?;
+        if let Some(gate) = self.workflow_agent.get() {
+            gate.denied
+                .send_if_modified(|runs| runs.insert(run_id.to_owned()));
+        }
         self.command(
             "workflow.agent.deny",
             Some(run_id),
@@ -846,3 +869,6 @@ impl JournalBackend {
 fn invalid(message: &str) -> JournalError {
     flow_journal::Error::Invalid(message.into()).into()
 }
+
+#[cfg(test)]
+pub(crate) mod test_support;

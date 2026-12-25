@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: runner
+spec:
+  serviceName: runner
+  # 一台 Runner 一份身份和状态，不能靠加副本扩容。
+  replicas: 1
+  selector:
+    matchLabels:
+      app: runner
+  template:
+    metadata:
+      labels:
+        app: runner
+    spec:
+      terminationGracePeriodSeconds: 150
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: flow
+          args: [flow-agent, --agent-id, $(RUNNER_ID)]
+          env:
+            # 就是 Pod 名，邀请节点时用它。
+            - name: RUNNER_ID
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+            # 走网关的公开域名：Runner 只接受 HTTPS，身份也和这个地址绑定。
+            - {name: FLOW_AGENT_MASTER_URL, value: wss://CHANGE-ME/workflow-agents/v1}
+            - {name: FLOW_SHUTDOWN_GRACE_SECS, value: "120"}
+            # 只在第一次注册时用，之后凭据在卷里。
+            - name: FLOW_AGENT_ENROLLMENT_TOKEN
+              valueFrom:
+                secretKeyRef: {name: runner-enrollment, key: token, optional: true}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "2", memory: 3Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 2Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # 执行进度只在这里。丢了它，这台就不能再用，手上的 Run 会记为失败（KUBERNETES.md §9）。
+        accessModes: [ReadWriteOncePod]
+        resources:
+          requests:
+            storage: 10Gi

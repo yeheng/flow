@@ -6,8 +6,6 @@ use crate::secrets::{get_secret, ENVIRONMENT_CREDENTIALS};
 use flow_config::custom_node_manifest::Widget;
 use flow_dispatcher::execution_protocol::message::PermitCredential;
 use flow_domain::journal_state::Run;
-use flow_dto::permission::OperationSpec;
-use flow_journal::StoredValue;
 use serde_json::Value;
 
 use crate::journal::{JournalBackend, JournalError};
@@ -37,38 +35,18 @@ pub(super) async fn with_run_scope<T>(
     ENVIRONMENT_CREDENTIALS.scope(credentials, drive).await
 }
 
-/// Resolve the named credentials after the authorization fact has committed.
-pub(super) fn from_specs(specs: &[OperationSpec]) -> Vec<PermitCredential> {
-    specs
-        .iter()
-        .filter_map(|spec| match spec {
-            OperationSpec::Secret { secret_name } => credential(secret_name),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Recover the credential reference from a committed operation's inline request.
-pub(super) fn from_resumed_request(request: &StoredValue) -> Vec<PermitCredential> {
-    let StoredValue::Inline(request) = request else {
-        return Vec::new();
-    };
-    request["credential"]["secret_ref"]
-        .as_str()
-        .and_then(credential)
-        .into_iter()
-        .collect()
-}
-
-/// Plugin nodes with manifest-defined needs resolve the declared secret fields.
-pub(super) fn from_allowed_request(
-    node_type: &str,
-    specs: &[OperationSpec],
-    params: &Value,
-) -> Vec<PermitCredential> {
-    if !specs.is_empty() {
-        return from_specs(specs);
+/// 请求引用的密钥，按名取值；只在全部需求获准后调用（I37）。
+///
+/// 内置节点只经 `credential.secret_ref` 引用，自定义节点经 manifest 声明的 Secret
+/// 字段。首次许可、审批后许可与重连后重发都从请求本身推出名字，三条路径因此
+/// 不会给出不同的凭据。
+///
+/// 取不到值的名字不在结果里：由执行器在外呼前判失败，不会不带认证发出去。
+pub(super) fn from_request(node_type: &str, request: &Value) -> Vec<PermitCredential> {
+    if let Some(name) = request["credential"]["secret_ref"].as_str() {
+        return credential(name).into_iter().collect();
     }
+    let params = &request["params"];
     let Some(plugin) = crate::custom_node_registry::discover_custom_nodes()
         .into_iter()
         .find(|plugin| {

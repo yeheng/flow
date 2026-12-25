@@ -20,7 +20,7 @@ pub const R_MAX: usize = 1000;
 const DEFINITION_CACHE_MAX: usize = 128;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -174,6 +174,10 @@ pub struct JournalBackend {
     /// retaining one consistent metadata view across asynchronous value reads.
     pub(crate) workflow_metadata: RwLock<()>,
     pub(crate) execution: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// 停机收尾中：不再开始新的外部操作。只在持有决策锁时置位。
+    draining: AtomicBool,
+    /// 从快照恢复后等人核对（见 [`Self::freeze`]）。
+    frozen: AtomicBool,
     pub(crate) execution_peak: AtomicUsize,
     /// 诊断：协调循环心跳（每轮 select 醒来自增；挂死排查用）。
     pub(crate) coordinator_ticks: AtomicU64,
@@ -431,6 +435,8 @@ impl JournalBackend {
             workflow_agent: std::sync::OnceLock::new(),
             store,
             execution: Mutex::new(None),
+            draining: AtomicBool::new(false),
+            frozen: AtomicBool::new(false),
             execution_peak: AtomicUsize::new(0),
             coordinator_ticks: AtomicU64::new(0),
             coordinator_last_tick_ms: AtomicI64::new(0),
@@ -1280,6 +1286,45 @@ impl JournalBackend {
             notified.await;
         }
     }
+    /// 计划内停机的第一步：不再开始新的外部操作，等已经发出去的跑完，最多等 `grace`。
+    ///
+    /// 已授权的操作一旦被打断，重启后只能转人工裁决；其余步骤重启后都能从已提交
+    /// 事实接着跑，不必等。返回后仍须调用 [`Self::close`]。
+    pub async fn drain_execution(&self, grace: std::time::Duration) {
+        {
+            // 授权在决策锁内检查这个标志：拿到锁以后就不会再有新的授权提交。
+            let _decision = self.commits.quiesce().await;
+            self.draining.store(true, Ordering::Relaxed);
+        }
+        self.execution_notification().notify_one();
+        let mut execution = self.execution.lock().await;
+        let Some(coordinator) = execution.as_mut() else {
+            return;
+        };
+        if tokio::time::timeout(grace, coordinator).await.is_ok() {
+            *execution = None;
+        }
+    }
+
+    /// 是否正在为停机收尾（见 [`Self::drain_execution`]）。
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed)
+    }
+
+    /// 从快照恢复后先冻结：各入口只放行查看和取消，直到进程重启。
+    ///
+    /// 快照之后的授权和外部操作没有记录，照常运行会把它们再做一遍，得先由人核对。
+    /// 触发过的定时时刻同样没有记录，所以一并作废，放行后不补跑。调用方不得再启动执行。
+    pub async fn freeze(&self) -> Result<()> {
+        self.frozen.store(true, Ordering::Relaxed);
+        self.restart_schedules().await
+    }
+
+    /// 是否冻结（见 [`Self::freeze`]）。
+    pub fn frozen(&self) -> bool {
+        self.frozen.load(Ordering::Relaxed)
+    }
+
     /// 关闭后端：停协调循环、等待在途执行会话回收、再关闭写者与读侧。
     ///
     /// 顺序不可颠倒：必须先让执行端口停下并回收子进程，再关写者——

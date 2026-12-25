@@ -638,6 +638,22 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
         .map_err(internal)?;
     let run = run.ok_or_else(|| ViewError::NotFound(format!("run 不存在：{run_id}")))?;
     let children = backend.run_children(run_id, lsn).await.map_err(internal)?;
+    // 委托给 Runner 的 Run 在本机没有节点事实，展示 Runner 最近一次上报的状态。
+    let reported = if run
+        .execution
+        .as_ref()
+        .is_some_and(|execution| execution.agent_selection.is_some())
+    {
+        let manager = backend.workflow_dispatcher().await.map_err(internal)?;
+        manager.reported_progress(run_id).await.map_err(internal)?
+    } else {
+        None
+    };
+    // Runner 上的「等人裁决」要在这里看得见。终态仍以本机已提交的事实为准。
+    let awaiting_resume = !run.terminal()
+        && reported.as_ref().is_some_and(|report| {
+            report.status == flow_domain::journal_state::RunStatus::AwaitingResume
+        });
     reserve_values(
         std::iter::once(&run.definition)
             .chain(run.output.iter())
@@ -658,8 +674,21 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
     let mut nodes = Vec::new();
     for spec in &definition.nodes {
         let node = run.nodes.get(&spec.id);
+        let remote = reported
+            .iter()
+            .flat_map(|report| &report.nodes)
+            .find(|n| node.is_none() && n.node_id == spec.id);
+        // 上报里没有等待原因：Run 停在等人裁决、节点又带着操作号，就是结果不明。
+        let uncertain = remote.is_some_and(|n| {
+            awaiting_resume
+                && n.status == flow_domain::journal_state::NodeStatus::Waiting
+                && n.operation_id.is_some()
+        });
         let child = children.get(&spec.id);
-        let status = node.map_or("pending", |n| n.status.as_str());
+        let status = node
+            .map(|n| n.status)
+            .or(remote.map(|n| n.status))
+            .map_or("pending", |status| status.as_str());
         // 展示态与业务状态分开：retrying 与 running 在产品面要区分，
         // 但底层状态都还是 waiting。
         let display_state = match status {
@@ -691,8 +720,10 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
             "attempts":node.map_or(0, |n| n.attempt),"started_at":null,"ended_at":null,"duration_ms":null,
             "input":input,"output":output,"error":node.and_then(|n| n.error.as_ref()).map(|e| flow_engine::nodelog::redact_text(e)),
             "reason":node.and_then(|n| n.skip_reason.as_ref()),
-            "wait":node.and_then(|n| n.wait.as_ref()),
-            "operation_id":node.and_then(|n| n.operation.as_ref()).map(|o| &o.operation_id),
+            "wait":node.and_then(|n| n.wait.as_ref())
+                .or(uncertain.then_some(&flow_domain::journal_state::Wait::Uncertain)),
+            "operation_id":node.and_then(|n| n.operation.as_ref()).map(|o| &o.operation_id)
+                .or(remote.and_then(|n| n.operation_id.as_ref())),
             // 审批状态（09 §6）：卡片从持久请求生成；cancelled 为终态派生。
             "approval": node.and_then(|n| n.approval.as_ref()).map(|a| json!({
                 "gate": a.gate,
@@ -708,7 +739,9 @@ pub async fn timeline(backend: &JournalBackend, run_id: &str) -> Result<Value> {
             "child_run_id":child}));
     }
     Ok(
-        json!({"run_id":run.run_id,"status":run.status,"workflow_id":run.workflow_id,
+        json!({"run_id":run.run_id,
+        "status":if awaiting_resume { flow_domain::journal_state::RunStatus::AwaitingResume } else { run.status },
+        "workflow_id":run.workflow_id,
         "workflow_version":run.workflow_version,"started_at":run.created_at,"ended_at":null,
         "output":run.output.as_ref().map(materialize).transpose()?,
         "fatal_error":run.error.as_ref().map(|e| flow_engine::nodelog::redact_text(e)),"last_seq":run.last_run_seq,"nodes":nodes,

@@ -350,7 +350,7 @@ async fn invocation_uses_scoped_credentials_validates_contracts_and_protects_oth
     let http = tokio::spawn(async move {
         axum::serve(
             listener,
-            flow_rpc::journal_triggers::router(server, ADMIN.into()),
+            flow_rpc::journal_triggers::router(server, ADMIN.into(), None),
         )
         .await
         .unwrap()

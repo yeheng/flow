@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   generateInvokeKey,
+  hookCurl,
   invokeCurl,
   invocationResultUrl,
   invokeUrl,
@@ -37,6 +38,8 @@ describe("调用与查询示例", () => {
   it("curl 示例含幂等键与 run_token 说明", () => {
     expect(invokeCurl("http://h:1", "tok")).toContain("Idempotency-Key");
     expect(invokeCurl("http://h:1", "tok")).toContain("X-Correlation-Id");
+    expect(hookCurl("http://h:1/", "tok")).toContain('"http://h:1/hooks/tok"');
+    expect(hookCurl("http://h:1", "tok")).toContain("Idempotency-Key");
     expect(resultCurl("http://h:1", "r1")).toContain("/invocations/r1");
     expect(resultCurl("http://h:1", "r1")).toContain("download_url");
   });

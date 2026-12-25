@@ -116,28 +116,38 @@ impl DispatcherManager {
                 "workflow commands pending delivery",
             ));
         }
-        let written = sqlx::query(
-            "INSERT INTO workflow_triggers (assignment_id, path, run_id)
-             SELECT assignment_id, ?, ? FROM workflow_assignments
-             WHERE assignment_id = ? AND received = 1 AND finished = 0
-               AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
-                               AND (state = 'active' OR (state = 'draining' AND drain_until_ms > ?)))
+        let path = serde_json::to_string(&authorization.path)?;
+        let known: Option<String> = sqlx::query_scalar(
+            "SELECT (SELECT t.run_id FROM workflow_triggers t
+                     WHERE t.assignment_id = a.assignment_id AND t.path = ?)
+             FROM workflow_assignments a
+             WHERE a.assignment_id = ? AND a.received = 1 AND a.finished = 0
+               AND a.agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
+                                 AND (state = 'active' OR (state = 'draining' AND drain_until_ms > ?)))
                AND EXISTS (SELECT 1 FROM workflow_execution_policies p
-                           WHERE p.agent_id = workflow_assignments.agent_id AND p.workflow_id = ? AND p.allowed = 1)
-             ON CONFLICT(assignment_id, path) DO UPDATE SET run_id = excluded.run_id
-                 WHERE workflow_triggers.run_id = excluded.run_id",
+                           WHERE p.agent_id = a.agent_id AND p.workflow_id = ? AND p.allowed = 1)",
         )
-        .bind(serde_json::to_string(&authorization.path)?)
-        .bind(&authorization.run_id)
+        .bind(&path)
         .bind(&authorization.assignment_id)
         .bind(token_hash(credential))
         .bind(now_ms())
         .bind(&run.workflow_id)
-        .execute(&mut *tx)
-        .await?;
-        if written.rows_affected() == 0 {
-            return Err(DispatchError::Unauthorized);
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DispatchError::Unauthorized)?;
+        // 续租没有新事实，不写库：每个在飞 Run 每两秒续一次，写了就是一次刷盘。
+        // Master 是否还能落盘由每轮的 report 证明。
+        if let Some(run_id) = known {
+            return (run_id == authorization.run_id)
+                .then_some(())
+                .ok_or(DispatchError::Unauthorized);
         }
+        sqlx::query("INSERT INTO workflow_triggers (assignment_id, path, run_id) VALUES (?, ?, ?)")
+            .bind(&authorization.assignment_id)
+            .bind(path)
+            .bind(&authorization.run_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -195,6 +205,31 @@ impl DispatcherManager {
             backend, run, command, approved,
         )
         .await?;
+        let decision = if values.is_some() {
+            "granted"
+        } else {
+            "pending"
+        };
+        // 决定没变就不写库：等人工批准时 Runner 每 250ms 问一次。
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workflow_operation_grants g
+                 JOIN workflow_assignments a USING (assignment_id)
+                 WHERE g.assignment_id = ? AND g.operation_id = ? AND g.fingerprint = ?
+                   AND (g.decision IN ('approved','granted') OR g.decision = ?)
+                   AND a.finished = 0 AND a.received = 1
+                   AND a.agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
+                                     AND state IN ('active','draining')))",
+        )
+        .bind(&command.trigger.assignment_id)
+        .bind(&command.operation_id)
+        .bind(&fingerprint)
+        .bind(decision)
+        .bind(token_hash(credential))
+        .fetch_one(&self.pool)
+        .await?;
+        if unchanged {
+            return values.ok_or(DispatchError::ApprovalPending);
+        }
         let changed = sqlx::query(
             "INSERT INTO workflow_operation_grants (assignment_id, operation_id, run_id, node_id, fingerprint, decision)
              SELECT assignment_id, ?, ?, ?, ?, ? FROM workflow_assignments
@@ -208,7 +243,7 @@ impl DispatcherManager {
                AND workflow_operation_grants.decision != 'denied'",
         )
         .bind(&command.operation_id).bind(&command.trigger.run_id).bind(&command.node_id)
-        .bind(&fingerprint).bind(if values.is_some() { "granted" } else { "pending" })
+        .bind(&fingerprint).bind(decision)
         .bind(&command.trigger.assignment_id).bind(token_hash(credential))
         .execute(&self.pool).await?;
         if changed.rows_affected() == 0 {

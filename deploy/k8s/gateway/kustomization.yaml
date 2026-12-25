@@ -1,0 +1,9 @@
+# 全部工作区共用的入口。不直接应用，见 ../example/gateway。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flow-gateway
+resources:
+  - gateway.yaml
+configMapGenerator:
+  - name: gateway-config
+    files: [nginx.conf]

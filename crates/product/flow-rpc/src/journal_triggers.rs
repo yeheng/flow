@@ -1,7 +1,7 @@
 //! JSONL triggers: stable fire identity and run creation share one authoritative command.
 //!
 //! 本模块负责三条入站触发路径：cron 定时触发（扫描型）、webhook 触发
-//! （管理令牌 + 幂等键）、以及业务调用面 `/invoke`（业务密钥 + 每 run 能力
+//! （业务密钥 + 幂等键）、以及业务调用面 `/invoke`（业务密钥 + 每 run 能力
 //! 令牌）。三者最终都落到同一条权威命令（`trigger_start` / `invoke_start`），
 //! 幂等与去重因此由 journal 侧统一负责。
 //!
@@ -93,19 +93,29 @@ pub fn start(
         }
     })
 }
-/// 触发器 HTTP 面共享状态：journal 句柄、管理令牌、下载并发闸门。
+/// 触发器 HTTP 面共享状态：journal 句柄、管理令牌、能力令牌的签名密钥、下载并发闸门。
 struct HookState {
     backend: Arc<JournalBackend>,
     token: String,
+    signing_key: String,
     downloads: Arc<tokio::sync::Semaphore>,
 }
 
 /// 装配触发器 HTTP 路由。
 ///
-/// 路由分两类：`/hooks/{id}` 是管理面（管理令牌），`/invoke` 与
-/// `/invocations` 是业务面（业务密钥 → 每 run 能力令牌）。两类的鉴权
-/// 强度不同，CORS 头也只对业务面开放（前端直接调业务面）。
-pub fn router(backend: Arc<JournalBackend>, token: String) -> Router {
+/// 路由分两类：`/hooks/{id}` 只回受理回执；`/invoke` 与 `/invocations` 还给
+/// 每 run 能力令牌，供调用方读结果。CORS 头只对后者开放（前端直接调业务面）。
+///
+/// 没有密钥存储（测试简装、数据目录不可写）时，能力令牌仍由管理令牌派生。
+pub fn router(
+    backend: Arc<JournalBackend>,
+    token: String,
+    product: Option<Arc<crate::AppState>>,
+) -> Router {
+    let signing_key = match product.as_ref().and_then(|p| p.secrets.as_ref()) {
+        Some(secrets) => secrets.invocation_key().to_owned(),
+        None => token.clone(),
+    };
     Router::new()
         .route("/hooks/{id}", post(hook))
         .route("/invoke/{id}", post(invoke).options(preflight))
@@ -129,7 +139,7 @@ pub fn router(backend: Arc<JournalBackend>, token: String) -> Router {
             "/invocations/{id}/cancel",
             post(invocation_cancel).options(preflight),
         )
-        // CORS 只加在业务面路径上：管理面（/hooks）不该被浏览器页面跨域调用。
+        // CORS 只加在业务面路径上：/hooks 是服务端对服务端的，不该被浏览器页面跨域调用。
         .layer(axum::middleware::from_fn(
             |request: axum::extract::Request, next: axum::middleware::Next| async move {
                 let business = request.uri().path().starts_with("/invoke/")
@@ -161,6 +171,7 @@ pub fn router(backend: Arc<JournalBackend>, token: String) -> Router {
         .with_state(Arc::new(HookState {
             backend,
             token,
+            signing_key,
             downloads: Arc::new(tokio::sync::Semaphore::new(8)),
         }))
 }
@@ -203,9 +214,8 @@ fn request_key(headers: &HeaderMap) -> Option<&str> {
 /// HMAC-SHA256 capabilities bind one run and one operation-independent namespace.
 /// The management token is never sent to an invocation client.
 ///
-/// 用管理令牌派生「每 run 一个」的窄能力令牌：业务方拿到它只能操作这一个
-/// run，而管理令牌本身永不离开服务端。派生用 HMAC 而不是裸哈希，避免
-/// 令牌泄露后可被反推出管理令牌。实现走 RustCrypto 的 `hmac` crate
+/// 用签名密钥派生「每 run 一个」的窄能力令牌：业务方拿到它只能操作这一个
+/// run。派生用 HMAC 而不是裸哈希，避免令牌泄露后可被反推出密钥。实现走 RustCrypto 的 `hmac` crate
 /// （与 RFC 2104 逐字节一致，含超长密钥先摘要的规则）；输出形状由
 /// `token_tests::run_token_matches_legacy_hmac_bytewise` 钉死，保证已
 /// 发出的能力令牌跨版本不失效。
@@ -223,8 +233,26 @@ fn run_token(secret: &str, run: &str) -> String {
 
 /// 校验请求携带的能力令牌是否匹配该 run。
 fn run_authorized(state: &HookState, id: &str, headers: &HeaderMap) -> bool {
-    equal(bearer(headers), &run_token(&state.token, id))
+    // 上个版本用管理令牌签发：已经发出去的再认一个版本，下个版本去掉。
+    [&state.signing_key, &state.token]
+        .iter()
+        .any(|secret| equal(bearer(headers), &run_token(secret, id)))
 }
+
+/// 请求带的是不是这个 webhook 自己的业务密钥；是则返回它的摘要。
+///
+/// 服务端只存摘要，泄露配置不等于泄露可用的调用凭据。密钥长度下限与摘要比对
+/// 都要满足：短密钥即便摘要对上也说明配置有问题。
+async fn hook_key(state: &HookState, id: &str, headers: &HeaderMap) -> Option<String> {
+    let key = bearer(headers);
+    let hash = flow_facts::codec::digest(key.as_bytes());
+    let config = state.backend.webhook_config(id).await?;
+    let expected = config["invoke_key_hash"].as_str()?;
+    (key.len() >= 32 && equal(expected, &hash)).then_some(hash)
+}
+
+/// 冻结期间不受理：503 让调用方稍后用同一个幂等键重试。
+const FROZEN: (StatusCode, &str) = (StatusCode::SERVICE_UNAVAILABLE, "workspace is frozen");
 
 /// 把 journal 错误映射成 HTTP 状态码。
 ///
@@ -257,20 +285,11 @@ async fn invoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let key = bearer(&headers);
-    let hash = flow_facts::codec::digest(key.as_bytes());
-    // 匹配 hook 配置里保存的密钥摘要：服务端不保存明文业务密钥，
-    // 泄露配置不等于泄露可用的调用凭据。
-    let config = state.backend.webhook_config(&id).await;
-    // 密钥长度下限与摘要比对都要满足：短密钥即便摘要对上也说明配置有问题。
-    if key.len() < 32
-        || !config.as_ref().is_some_and(|c| {
-            c["invoke_key_hash"]
-                .as_str()
-                .is_some_and(|expected| equal(expected, &hash))
-        })
-    {
+    let Some(hash) = hook_key(&state, &id, &headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if state.backend.frozen() {
+        return FROZEN.into_response();
     }
     // 幂等键强制：没有稳定身份的调用无法去重，重试会重复创建 run。
     let Some(request) = request_key(&headers) else {
@@ -292,7 +311,7 @@ async fn invoke(
     };
     match state
         .backend
-        .invoke_start(&id, request, input, correlation, &hash)
+        .invoke_start(&id, request, input, Some(correlation), &hash)
         .await
     {
         Ok(receipt) => {
@@ -303,7 +322,7 @@ async fn invoke(
             };
             // 202：run 已受理但尚未完成。返回的 run_token 是该 run 的窄能力
             // 令牌，调用方用它读结果/事件，不再需要持有业务密钥。
-            (StatusCode::ACCEPTED,Json(serde_json::json!({"run_id":id,"run_token":run_token(&state.token,id),"result_url":format!("/invocations/{id}"),"events_url":format!("/invocations/{id}/events"),"receipt":receipt}))).into_response()
+            (StatusCode::ACCEPTED,Json(serde_json::json!({"run_id":id,"run_token":run_token(&state.signing_key,id),"result_url":format!("/invocations/{id}"),"events_url":format!("/invocations/{id}/events"),"receipt":receipt}))).into_response()
         }
         Err(e) => invocation_error(e),
     }
@@ -421,6 +440,9 @@ async fn invocation_signal(
     if !run_authorized(&state, &id, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if state.backend.frozen() {
+        return FROZEN.into_response();
+    }
     let Some(request) = request_key(&headers) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -461,7 +483,10 @@ async fn invocation_cancel(
         Err(e) => invocation_error(e),
     }
 }
-/// `POST /hooks/{id}`：webhook 触发面（管理令牌）。
+/// `POST /hooks/{id}`：webhook 触发面，回受理回执。
+///
+/// 鉴权用这个 webhook 自己的业务密钥，跑与它绑定的固定版本。管理令牌也还能用（跑最新
+/// 发布版本），但等于把整个工作区交给外部系统，只为兼容再留一个版本。
 ///
 /// 幂等键由调用方给出；没有它就不受理——否则一次网络重试就会多跑一次
 /// workflow。
@@ -471,10 +496,12 @@ async fn hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // 管理令牌与 RPC 面同一个 token：单用户凭据，不是多租户授权。
-    // 常时比较复用 equal()：安全原语在本文件只许有一份实现。
-    if !equal(bearer(&headers), &state.token) {
+    let key = hook_key(&state, &id, &headers).await;
+    if key.is_none() && !equal(bearer(&headers), &state.token) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if state.backend.frozen() {
+        return FROZEN.into_response();
     }
     let Some(request) = request_key(&headers) else {
         return (StatusCode::BAD_REQUEST, "Idempotency-Key required").into_response();
@@ -487,11 +514,19 @@ async fn hook(
             Err(_) => return StatusCode::BAD_REQUEST.into_response(),
         }
     };
-    match state
-        .backend
-        .trigger_start("webhook", &id, request, input)
-        .await
-    {
+    let started = match &key {
+        // 不带关联 ID：与管理令牌的触发共用幂等范围，换凭据时的重试不会多跑一次。
+        Some(hash) => {
+            let backend = &state.backend;
+            backend.invoke_start(&id, request, input, None, hash).await
+        }
+        None => {
+            tracing::warn!(webhook = %id, "用管理令牌调用 /hooks 将在下个版本停用，请改用这个 webhook 的业务密钥");
+            let backend = &state.backend;
+            backend.trigger_start("webhook", &id, request, input).await
+        }
+    };
+    match started {
         Ok(receipt) => Json(receipt).into_response(),
         Err(error) => invocation_error(error),
     }
@@ -540,5 +575,32 @@ mod token_tests {
         }
         assert_ne!(run_token("s", "a"), run_token("s", "b"));
         assert_ne!(run_token("s", "a"), run_token("t", "a"));
+    }
+
+    /// 上个版本用管理令牌签发能力令牌：升级后，已经发出去的还得能用。
+    #[tokio::test]
+    async fn tokens_issued_by_the_previous_version_still_open_their_run() {
+        let root = std::env::temp_dir().join(format!("flow-run-token-{}", std::process::id()));
+        let backend = JournalBackend::open(&root, Default::default())
+            .await
+            .unwrap();
+        let state = HookState {
+            backend: backend.clone(),
+            token: "management-token-of-this-workspace".into(),
+            signing_key: "independent-signing-key".into(),
+            downloads: Arc::new(tokio::sync::Semaphore::new(1)),
+        };
+        let accepts = |run: &str, token: &str| {
+            let mut headers = HeaderMap::new();
+            let value = format!("Bearer {token}").parse().unwrap();
+            headers.insert("authorization", value);
+            run_authorized(&state, run, &headers)
+        };
+        assert!(accepts("r1", &run_token(&state.signing_key, "r1")));
+        assert!(accepts("r1", &legacy_run_token(&state.token, "r1")));
+        assert!(!accepts("r2", &run_token(&state.signing_key, "r1")));
+        assert!(!accepts("r1", &state.token), "管理令牌本身不是能力令牌");
+        backend.close().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
