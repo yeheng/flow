@@ -186,12 +186,13 @@ pub async fn flow_download(
             }
             // 走内部下载路由：请求已由 download_request 注入令牌并
             // 校验过标识符，这里不再重复拼 URL。
+            // Router 的 Service 错误类型是 Infallible，不会失败。
             let response = services
                 .downloads
                 .clone()
                 .oneshot(request)
                 .await
-                .map_err(|e| e.to_string())?;
+                .unwrap_or_else(|infallible| match infallible {});
             if !response.status().is_success() {
                 return Err(format!("下载失败：{}", response.status()));
             }
