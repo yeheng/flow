@@ -72,6 +72,7 @@ pub struct ExecutorConfig {
 struct CurrentTask {
     /// 派发归属：所有入站消息按它过滤。
     dispatch_id: String,
+    commit: CommitState,
     /// 本派发的入站邮箱（传输块、许可、ACK 转发目标）。
     mail: mpsc::Sender<Message>,
     /// 工具裁决专用通道（G5）：与 mail 分离，反向处理器在回合内独占消费。
@@ -83,6 +84,31 @@ struct CurrentTask {
     cancel: CancellationToken,
     /// 任务完成通知（携带 TaskEnd）。
     done: tokio::sync::oneshot::Receiver<TaskEnd>,
+}
+
+enum CommitState {
+    Running,
+    Awaiting(String),
+    Finishing,
+}
+
+impl CommitState {
+    fn observe(&mut self, dispatch: &str, message: &Message) {
+        if message.dispatch_id() != Some(dispatch) {
+            return;
+        }
+        match (&*self, message) {
+            (Self::Running, Message::Result { result_id, .. }) => {
+                *self = Self::Awaiting(result_id.clone());
+            }
+            (Self::Awaiting(expected), Message::ResultCommitted { result_id, .. })
+                if result_id == expected =>
+            {
+                *self = Self::Finishing;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 执行器主循环。返回进程退出码语义：0 = 干净结束，非 0 = 需要回收。
@@ -231,6 +257,10 @@ pub async fn run_executor(config: ExecutorConfig) -> i32 {
                 }
             }
         }
+        // 主进程可紧跟提交回执派发下一项，须等 TaskEnd 决定复用还是退役。
+        let finishing = current
+            .as_ref()
+            .is_some_and(|task| matches!(task.commit, CommitState::Finishing));
         tokio::select! {
             biased;
             _ = async {
@@ -242,6 +272,9 @@ pub async fn run_executor(config: ExecutorConfig) -> i32 {
             outbound = outbound_rx.recv(), if send_backlog.is_empty() => {
                 match outbound {
                     Some(message) => {
+                        if let Some(task) = &mut current {
+                            task.commit.observe(&task.dispatch_id, &message);
+                        }
                         if send_backlog.push(&transport, message).is_err() {
                             // 主进程不可达：停止一切，退出等待回收。
                             eprintln!("flow-executor: master unreachable; stopping");
@@ -293,7 +326,7 @@ pub async fn run_executor(config: ExecutorConfig) -> i32 {
                     }
                 }
             }
-                received = transport.recv(), if pending.is_empty() => {
+            received = transport.recv(), if pending.is_empty() && !finishing => {
                 match received {
                     Ok(message) => {
                         if let Some(code) = handle_message(
@@ -443,6 +476,7 @@ fn handle_message(
             });
             *current = Some(CurrentTask {
                 dispatch_id,
+                commit: CommitState::Running,
                 mail: mail_tx,
                 #[cfg(feature = "custom-nodes")]
                 tool_replies,
@@ -487,6 +521,7 @@ fn handle_message(
             let dispatch_id = message.dispatch_id().unwrap_or_default().to_string();
             if let Some(task) = current {
                 if task.dispatch_id == dispatch_id {
+                    task.commit.observe(&task.dispatch_id, &message);
                     pending.push_back((task.mail.clone(), message));
                 }
             }
@@ -559,4 +594,31 @@ async fn heartbeat_loop(outbound: mpsc::Sender<Message>, _session_id: String, in
             return;
         }
     }
+}
+
+#[test]
+fn only_matching_commit_pauses_intake_until_task_end() {
+    let result = flow_dispatcher::execution_protocol::fixtures::wait_result();
+    let Message::Result {
+        dispatch_id,
+        result_id,
+        ..
+    } = &result
+    else {
+        unreachable!()
+    };
+    let receipt = |dispatch: &str, id: &str| Message::ResultCommitted {
+        dispatch_id: dispatch.into(),
+        result_id: id.into(),
+    };
+    let mut state = CommitState::Running;
+    state.observe(dispatch_id, &result);
+    state.observe(dispatch_id, &receipt("stale", result_id));
+    state.observe(dispatch_id, &receipt(dispatch_id, "stale"));
+    assert!(matches!(state, CommitState::Awaiting(_)));
+
+    state.observe(dispatch_id, &receipt(dispatch_id, result_id));
+    // 已排队的远端重传不能让会话提前读取下一项派发。
+    state.observe(dispatch_id, &result);
+    assert!(matches!(state, CommitState::Finishing));
 }

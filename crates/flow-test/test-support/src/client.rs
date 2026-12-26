@@ -317,7 +317,11 @@ pub async fn wait_pending_approval(
             return item.clone();
         }
         if Instant::now() > deadline {
-            panic!("等待 {run_id}/{node_id} 的 pending 审批超时：{list}");
+            let run = get_run(conn, run_id).await;
+            panic!(
+                "等待 {run_id}/{node_id} 的 pending 审批超时：{list}，运行状态 {}，错误 {}",
+                run["run"]["status"], run["run"]["error"]
+            );
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
