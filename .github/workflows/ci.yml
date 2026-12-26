@@ -527,8 +527,10 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          Copy-Item -ErrorAction Stop "web/src-tauri/bin/flow-executor-${{ matrix.target }}.exe" "portable/flow-executor.exe"
-          Compress-Archive -Path "portable/Flow.exe", "portable/flow-executor.exe" -DestinationPath "staging/$name"
+          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node")) {
+            Copy-Item -ErrorAction Stop "web/src-tauri/bin/$bin-${{ matrix.target }}.exe" "portable/$bin.exe"
+          }
+          Compress-Archive -Path "portable/*" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 

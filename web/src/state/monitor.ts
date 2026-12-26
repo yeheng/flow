@@ -1,3 +1,4 @@
+import { selectedEnvironment } from "./environments";
 import { computed, reactive, watch } from "vue";
 import * as api from "../api/flow";
 import { RpcError, client, errText } from "../rpc/client";
@@ -197,6 +198,7 @@ export async function startRun(): Promise<void> {
   startingController = controller;
   const workflowId = editor.workflowId;
   const version = editor.publishedVersion;
+  const environment = selectedEnvironment.value;
   try {
     const published = await api.getWorkflow(workflowId, version);
     if (controller.signal.aborted) return;
@@ -209,7 +211,7 @@ export async function startRun(): Promise<void> {
     if (!prepared || controller.signal.aborted || editor.workflowId !== workflowId) return;
     input = prepared.input;
     monitor.inputText = input === undefined ? "" : JSON.stringify(input);
-    const { run_id } = await api.startRun(workflowId, input, version);
+    const { run_id } = await api.startRun(workflowId, input, version, environment);
     if (controller.signal.aborted) return;
     // breadcrumb/workflowId 只在 attach 成功后切换：失败时 monitor 保持旧 run，栈要跟着留
     if (await attach(run_id, input, controller.signal)) {

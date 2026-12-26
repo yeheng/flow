@@ -24,6 +24,25 @@ fn storage(error: impl std::fmt::Display) -> JournalError {
 }
 
 impl JournalBackend {
+    pub(crate) async fn hold_restored_runs(&self) -> std::result::Result<(), JournalError> {
+        let _assignment = self.workflow_assignment.lock().await;
+        // The backup can predate even the first offer, including its offline grant.
+        let runs = self.delegation_candidates(|_| true).await;
+        if !runs.is_empty() {
+            let manager = self.workflow_dispatcher().await.map_err(storage)?;
+            sqlx::query(
+                "INSERT OR REPLACE INTO workflow_restore_holds (run_id, review_id)
+                         SELECT value, ? FROM json_each(?)",
+            )
+            .bind(crate::journal_commands::id())
+            .bind(serde_json::to_string(&runs)?)
+            .execute(&manager.pool)
+            .await
+            .map_err(storage)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn start_delivery_recovery(
         self: &Arc<Self>,
     ) -> std::result::Result<(), JournalError> {
@@ -70,6 +89,7 @@ impl JournalBackend {
             "SELECT a.run_id, CASE n.state WHEN 'removed' THEN a.assignment_id END
              FROM workflow_assignments a JOIN workflow_agents n USING (agent_id)
              WHERE a.finished=0
+             UNION SELECT run_id, NULL FROM workflow_restore_holds
              UNION SELECT root_run_id, NULL FROM workflow_commands WHERE acknowledged=0",
         )
         .fetch_all(&manager.pool)
@@ -111,7 +131,7 @@ impl DispatcherManager {
             "WITH pending AS (
                SELECT c.position, length(CAST(c.command AS BLOB)) + 2048 AS bytes
                FROM workflow_commands c
-               JOIN workflow_assignments a ON a.run_id = c.root_run_id
+               JOIN workflow_released_assignments a ON a.run_id = c.root_run_id
                WHERE a.agent_id = ? AND a.received = 1 AND a.finished = 0 AND c.acknowledged = 0
                ORDER BY c.position LIMIT 32
              ), batch AS (
@@ -143,9 +163,12 @@ impl DispatcherManager {
     ) -> Result<()> {
         let agent = self.authenticate(credential).await?;
         let written = sqlx::query(
-            "UPDATE workflow_commands SET acknowledged = 1, error = COALESCE(error, ?)
-             WHERE command_id = ? AND root_run_id IN (SELECT run_id FROM workflow_assignments
-                                                       WHERE agent_id = ? AND received = 1 AND finished = 0)",
+            "UPDATE workflow_commands SET
+                acknowledged = CASE WHEN ?1 IS NOT NULL AND json_extract(command, '$.kind') = 'cancel'
+                                    THEN acknowledged ELSE 1 END,
+                error = CASE WHEN acknowledged = 0 THEN ?1 ELSE error END
+             WHERE command_id = ?2 AND root_run_id IN (SELECT run_id FROM workflow_released_assignments
+                                                       WHERE agent_id = ?3 AND received = 1 AND finished = 0)",
         ).bind(error).bind(command).bind(agent).execute(&self.pool).await?;
         if written.rows_affected() == 0 {
             return Err(DispatchError::Unauthorized);
@@ -192,6 +215,10 @@ impl DispatcherManager {
 
     pub(super) async fn close_assignment(&self, root: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM workflow_restore_holds WHERE run_id=?")
+            .bind(root)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE workflow_assignments SET finished=1 WHERE run_id=? AND finished=0")
             .bind(root)
             .execute(&mut *tx)
@@ -226,6 +253,15 @@ impl DispatcherManager {
         .fetch_optional(&self.pool)
         .await
         .map_err(storage)?;
+        let root_id = root.as_deref().unwrap_or(run);
+        if self.held_for_restore(root_id).await.map_err(storage)? {
+            if run == root_id && matches!(command, AgentRunCommand::Cancel) {
+                return Ok(None);
+            }
+            return Err(
+                flow_journal::Error::Conflict("restored run awaiting review".into()).into(),
+            );
+        }
         let Some(root_run_id) = root else {
             return Ok(None);
         };

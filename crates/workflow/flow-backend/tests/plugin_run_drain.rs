@@ -67,6 +67,46 @@ invoke = "invoke"
         }),
     )
     .await;
+    let hash = backend
+        .custom_nodes_view()
+        .await
+        .into_iter()
+        .find(|p| p["id"] == "demo")
+        .unwrap()["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let actor = flow_dto::permission::Principal::LocalAdmin;
+    assert!(backend
+        .set_custom_node_enabled("demo", "stale", false, "stale", actor.clone())
+        .await
+        .is_err());
+    backend
+        .set_custom_node_enabled("demo", &hash, false, "pause", actor.clone())
+        .await
+        .unwrap();
+    backend.close().await.unwrap();
+    drop(backend);
+    let backend = JournalBackend::open(&temp.path().join("journal"), Default::default())
+        .await
+        .unwrap();
+    backend
+        .plugin_grant("demo", None, true, "regrant")
+        .await
+        .unwrap();
+    let denied = backend
+        .run_start(&root, None, json!({}), "manual", None, None)
+        .await
+        .unwrap_err();
+    assert!(denied.to_string().contains("demo 已暂停"), "{denied}");
+    backend
+        .set_custom_node_enabled("demo", &hash, true, "resume", actor.clone())
+        .await
+        .unwrap();
+    backend
+        .set_custom_node_enabled("demo", &hash, false, "pause", actor)
+        .await
+        .unwrap();
     let receipt = backend
         .run_start(&root, None, json!({}), "manual", None, None)
         .await

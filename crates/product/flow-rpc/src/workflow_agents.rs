@@ -324,22 +324,26 @@ pub(crate) async fn admin(
     params: Value,
 ) -> Result<Value, ErrorObjectOwned> {
     let manager = backend.workflow_dispatcher().await.map_err(rpc_error)?;
-    let agent_id = || {
-        params["agent_id"]
+    let required = |field: &str| {
+        params[field]
             .as_str()
-            .ok_or_else(|| crate::invalid("agent_id required"))
+            .ok_or_else(|| crate::invalid(format!("{field} required")))
     };
+    let agent_id = || required("agent_id");
     let response = match method {
-        Method::AgentsList => json!({"agents": manager.list().await.map_err(rpc_error)?}),
+        Method::AgentsList => json!({"agents": manager.list().await.map_err(rpc_error)?,
+            "restore_holds": manager.restore_holds().await.map_err(rpc_error)?}),
+        Method::AgentsConfirmRestore => {
+            manager
+                .confirm_restore(backend, required("run_id")?, required("review_id")?)
+                .await
+                .map_err(rpc_error)?;
+            json!({"released":true})
+        }
         Method::AgentsOperations => {
             json!({"operations": manager.pending_operations().await.map_err(rpc_error)?})
         }
         Method::AgentsDecideOperation => {
-            let required = |field: &str| {
-                params[field]
-                    .as_str()
-                    .ok_or_else(|| crate::invalid(format!("{field} required")))
-            };
             let allow = params["allow"]
                 .as_bool()
                 .ok_or_else(|| crate::invalid("allow required"))?;

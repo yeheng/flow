@@ -1,5 +1,7 @@
 # flow-web 前端拖拽流程编辑器
 
+直接使用请看[桌面版安装与第一次运行](../README.md)。下文面向源码开发。
+
 Vue 3 + Vite + TypeScript + vue-router + Tauri 2，支持浏览器与桌面应用，画布基于 @vue-flow/core。直连 flow-journal-server
 （JSON-RPC 2.0 over WebSocket），覆盖 编辑 → 保存 → 发布 → 运行 → 实时监控 全流程。
 

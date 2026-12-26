@@ -907,6 +907,9 @@ mod grant_capabilities {
 /// 一条自定义节点包授予记录（PluginGrantUpserted 的折叠产物）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginGrant {
+    /// 暂停接收新运行，保留此内容版本的授权。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     pub plugin_id: String,
     pub content_hash: String,
     /// 授予的能力（manifest 声明的子集；legacy 确认为空。Any 变体只

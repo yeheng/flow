@@ -293,7 +293,7 @@ export async function ensureNodeTypes(): Promise<boolean> {
   return loadNodeTypes();
 }
 
-async function loadNodeTypes(): Promise<boolean> {
+export async function loadNodeTypes(): Promise<boolean> {
   try {
     editor.nodeTypes = await api.listNodeTypes();
     return true;

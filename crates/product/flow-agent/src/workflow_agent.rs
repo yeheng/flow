@@ -441,11 +441,18 @@ async fn service_commands(control: &ControlClient, journal: &JournalBackend) -> 
         query::<Vec<QueuedRunCommand>>(control, "commands", &(), MAX_BUNDLE_BYTES).await?
     {
         let command_id = command.command_id.clone();
-        let error = journal
-            .apply_agent_command(command)
-            .await
-            .err()
-            .map(|error| error.to_string().chars().take(512).collect::<String>());
+        let cancel = matches!(
+            command.command,
+            flow_backend::workflow_run::AgentRunCommand::Cancel
+        );
+        let error = match journal.apply_agent_command(command).await {
+            Ok(()) => None,
+            Err(error) if !cancel && error.is_command_rejection() => {
+                Some(error.to_string().chars().take(512).collect::<String>())
+            }
+            // Leave the FIFO head unacknowledged until local storage recovers.
+            Err(error) => return Err(error.into()),
+        };
         let status = send(
             control,
             "command-ack",

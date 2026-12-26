@@ -103,6 +103,11 @@ async fn migrate_workflow_commands(pool: &SqlitePool) -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    // Older agents acknowledged cancellation even when their local commit failed.
+    sqlx::query("UPDATE workflow_commands SET acknowledged=0
+                 WHERE acknowledged=1 AND error IS NOT NULL AND json_extract(command,'$.kind')='cancel'
+                   AND root_run_id IN (SELECT run_id FROM workflow_assignments WHERE finished=0)")
+        .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -208,6 +213,27 @@ impl DispatcherManager {
         )
         .execute(&pool)
         .await?;
+        let has_deadline: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workflow_operation_grants')
+                           WHERE name = 'deadline_ms')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if !has_deadline {
+            sqlx::query("ALTER TABLE workflow_operation_grants ADD COLUMN deadline_ms INTEGER")
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS workflow_restore_holds (
+            run_id TEXT PRIMARY KEY, review_id TEXT NOT NULL
+        )",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("CREATE VIEW IF NOT EXISTS workflow_released_assignments AS
+            SELECT * FROM workflow_assignments WHERE run_id NOT IN (SELECT run_id FROM workflow_restore_holds)")
+            .execute(&pool).await?;
         migrate_workflow_commands(&pool).await?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS workflow_assignment_rejections (

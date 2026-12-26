@@ -18,14 +18,20 @@ test("设置页：安装常驻服务包，停止并卸载后撤下服务与页�
   try {
     await page.goto("/settings");
     await page.getByRole("tab", { name: "自定义节点与服务", exact: true }).click();
+    await page.getByRole("button", { name: "安装节点包" }).click();
     await page.getByLabel("宿主上的自定义节点包目录").fill(source);
     await page.getByRole("button", { name: "安装自定义节点", exact: true }).click();
     const row = page.getByRole("row").filter({ hasText: id });
     await expect(row).toContainText("已加载");
     await expect(row).toContainText("仅常驻服务");
+    await expect(page.getByRole("region", { name: "已启用节点" })).not.toContainText(id);
     await expect(row.getByRole("button", { name: "审核权限" })).toHaveCount(0);
     expect(existsSync(path.join(state.dir, "custom-nodes", id, ".flow-install.json"))).toBe(true);
-    const service = await rpc<{ instance: string }>("services.start", { plugin_id: id });
+    await page.getByLabel("常驻服务包").selectOption(id);
+    await page.getByRole("button", { name: "启动服务" }).click();
+    await expect(row).toContainText("运行中");
+    const running = await rpc<{ services: {plugin_id: string, instance: string}[] }>("services.list");
+    const service = running.services.find(s => s.plugin_id === id)!;
     await expect(rpc("custom_nodes.install", { source, replace: true })).rejects.toThrow("-32012");
     await expect(rpc("custom_nodes.uninstall", { plugin_id: id })).rejects.toThrow("service running");
     await page.reload();
@@ -62,6 +68,7 @@ test("自定义节点从安装到零附加能力授权、导入和首次运行",
     [
       "[custom_node]",
       'id = "echo-ui-test"',
+      'name = "文字回显"',
       'entry = "echo"',
       'version = "1"',
       "protocol = 2",
@@ -81,15 +88,27 @@ test("自定义节点从安装到零附加能力授权、导入和首次运行",
   try {
     await page.goto("/settings");
     await page.getByRole("tab", { name: "自定义节点与服务" }).click();
+    await page.getByRole("button", { name: "安装节点包" }).click();
     await page.getByLabel("宿主上的自定义节点包目录").fill(source);
     await page.getByRole("button", { name: "安装自定义节点", exact: true }).click();
     const row = page.getByRole("row").filter({ hasText: id });
     await expect(row).toContainText("待授权");
+    const enabled = page.getByRole("region", { name: "已启用节点" });
+    await expect(enabled).not.toContainText("文字回显");
+    const palette = await rpc<{ node_types: { type: string; label: string }[] }>("nodetypes.list");
+    expect(palette.node_types.find(n => n.type === "echo-ui")?.label).toBe("文字回显");
     await row.getByRole("button", { name: "审核权限" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("checkbox", { name: /optional-key/ })).not.toBeChecked();
     await dialog.getByRole("button", { name: "确认授权" }).click();
     await expect(row).toContainText("已授权");
+    await expect(enabled).toContainText("文字回显");
+    await row.getByRole("button", { name: "暂停" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "暂停" }).click();
+    await expect(row).toContainText("已暂停");
+    await expect(enabled).not.toContainText("文字回显");
+    await row.getByRole("button", { name: "恢复" }).click();
+    await expect(enabled).toContainText("文字回显");
     await row.getByRole("button", { name: "检查调度" }).click();
     await expect(row).toContainText("本地已加载");
     await page.goto("/workflows");

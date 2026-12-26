@@ -3,6 +3,7 @@ use super::{
     now_ms, token_hash, valid_name, DispatchError, DispatcherManager, JournalBackend, Result,
     RunBundle,
 };
+use crate::execution::dispatch::WorkflowPermit;
 use flow_application::delegation::{LeaseEvidence, OperationReview};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sqlx::Row;
@@ -73,7 +74,7 @@ impl DispatcherManager {
         let _assignment = backend.workflow_assignment.lock().await;
         self.flush_delivery(backend).await?;
         let (root, received): (String, bool) = sqlx::query_as(
-            "SELECT run_id, received FROM workflow_assignments WHERE assignment_id = ?
+            "SELECT run_id, received FROM workflow_released_assignments WHERE assignment_id = ?
              AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                              AND state IN ('active','draining'))",
         )
@@ -120,7 +121,7 @@ impl DispatcherManager {
         let known: Option<String> = sqlx::query_scalar(
             "SELECT (SELECT t.run_id FROM workflow_triggers t
                      WHERE t.assignment_id = a.assignment_id AND t.path = ?)
-             FROM workflow_assignments a
+             FROM workflow_released_assignments a
              WHERE a.assignment_id = ? AND a.received = 1 AND a.finished = 0
                AND a.agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                                  AND (state = 'active' OR (state = 'draining' AND drain_until_ms > ?)))
@@ -184,9 +185,11 @@ impl DispatcherManager {
             "dispatch": command.dispatch_id,
         }));
         let prior: Option<(String, String)> = sqlx::query_as(
-            "SELECT fingerprint, decision FROM workflow_operation_grants
+            "SELECT fingerprint, CASE WHEN decision='pending' AND COALESCE(deadline_ms,0) <= ?
+                                       THEN 'denied' ELSE decision END FROM workflow_operation_grants
              WHERE assignment_id = ? AND operation_id = ?",
         )
+        .bind(now_ms())
         .bind(&command.trigger.assignment_id)
         .bind(&command.operation_id)
         .fetch_optional(&self.pool)
@@ -205,15 +208,14 @@ impl DispatcherManager {
             backend, run, command, approved,
         )
         .await?;
-        let decision = if values.is_some() {
-            "granted"
-        } else {
-            "pending"
+        let (values, decision, deadline) = match values {
+            WorkflowPermit::Granted(values) => (Some(values), "granted", None),
+            WorkflowPermit::Pending { deadline } => (None, "pending", Some(deadline)),
         };
         // 决定没变就不写库：等人工批准时 Runner 每 250ms 问一次。
         let unchanged: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM workflow_operation_grants g
-                 JOIN workflow_assignments a USING (assignment_id)
+                 JOIN workflow_released_assignments a USING (assignment_id)
                  WHERE g.assignment_id = ? AND g.operation_id = ? AND g.fingerprint = ?
                    AND (g.decision IN ('approved','granted') OR g.decision = ?)
                    AND a.finished = 0 AND a.received = 1
@@ -231,8 +233,8 @@ impl DispatcherManager {
             return values.ok_or(DispatchError::ApprovalPending);
         }
         let changed = sqlx::query(
-            "INSERT INTO workflow_operation_grants (assignment_id, operation_id, run_id, node_id, fingerprint, decision)
-             SELECT assignment_id, ?, ?, ?, ?, ? FROM workflow_assignments
+            "INSERT INTO workflow_operation_grants (assignment_id, operation_id, run_id, node_id, fingerprint, decision, deadline_ms)
+             SELECT assignment_id, ?, ?, ?, ?, ?, ? FROM workflow_released_assignments
              WHERE assignment_id = ? AND finished = 0 AND received = 1
                AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                                AND state IN ('active','draining'))
@@ -243,7 +245,7 @@ impl DispatcherManager {
                AND workflow_operation_grants.decision != 'denied'",
         )
         .bind(&command.operation_id).bind(&command.trigger.run_id).bind(&command.node_id)
-        .bind(&fingerprint).bind(decision)
+        .bind(&fingerprint).bind(decision).bind(deadline)
         .bind(&command.trigger.assignment_id).bind(token_hash(credential))
         .execute(&self.pool).await?;
         if changed.rows_affected() == 0 {
@@ -256,10 +258,11 @@ impl DispatcherManager {
         let rows = sqlx::query(
             "SELECT g.assignment_id, g.operation_id, g.run_id, g.node_id, g.fingerprint, a.agent_id
              FROM workflow_operation_grants g
-             JOIN workflow_assignments a ON a.assignment_id = g.assignment_id
-             WHERE g.decision = 'pending' AND a.finished = 0
+             JOIN workflow_released_assignments a ON a.assignment_id = g.assignment_id
+             WHERE g.decision = 'pending' AND g.deadline_ms > ? AND a.finished = 0
              ORDER BY g.assignment_id, g.operation_id LIMIT 256",
         )
+        .bind(now_ms())
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -287,8 +290,8 @@ impl DispatcherManager {
         let changed = sqlx::query(
             "UPDATE workflow_operation_grants SET decision = ?
              WHERE assignment_id = ? AND operation_id = ? AND fingerprint = ?
-               AND decision IN ('pending', ?)
-               AND EXISTS (SELECT 1 FROM workflow_assignments a WHERE a.assignment_id = ? AND a.finished = 0)",
+               AND (decision = ? OR (decision = 'pending' AND deadline_ms > unixepoch('subsec') * 1000))
+               AND EXISTS (SELECT 1 FROM workflow_released_assignments a WHERE a.assignment_id = ? AND a.finished = 0)",
         )
         .bind(decision).bind(assignment).bind(operation).bind(fingerprint).bind(decision).bind(assignment)
         .execute(&self.pool).await?;

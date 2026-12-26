@@ -128,6 +128,11 @@ pub enum AgentCommand {
         allow: bool,
     },
     Operations,
+    /// Release one restored run after checking for effects since the backup.
+    ConfirmRestore {
+        run_id: String,
+        review_id: String,
+    },
     DecideOperation {
         assignment_id: String,
         operation_id: String,
@@ -139,6 +144,26 @@ pub enum AgentCommand {
 #[derive(Subcommand)]
 pub enum CustomNodeCommand {
     List,
+    /// Authorize only the named capabilities of the reviewed content.
+    Grant {
+        plugin_id: String,
+        #[arg(long)]
+        hash: String,
+        #[arg(long = "capability")]
+        capabilities: Vec<String>,
+    },
+    /// Pause new runs using this installed version without stopping active ones.
+    Pause {
+        plugin_id: String,
+        #[arg(long)]
+        hash: String,
+    },
+    /// Resume a previously authorized version.
+    Resume {
+        plugin_id: String,
+        #[arg(long)]
+        hash: String,
+    },
     Recheck,
     Install {
         #[arg(long)]
@@ -365,6 +390,10 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
                     json!({"agent_id":agent_id,"workflow_id":workflow_id,"allow":allow}),
                 ),
                 AgentCommand::Operations => ("agents.operations", json!({})),
+                AgentCommand::ConfirmRestore { run_id, review_id } => (
+                    "agents.confirm_restore",
+                    json!({"run_id":run_id,"review_id":review_id}),
+                ),
                 AgentCommand::DecideOperation {
                     assignment_id,
                     operation_id,
@@ -382,6 +411,22 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
         Command::CustomNodes { command } => {
             let (method, params) = match command {
                 CustomNodeCommand::List => ("custom_nodes.list", json!({})),
+                CustomNodeCommand::Grant {
+                    plugin_id,
+                    hash,
+                    capabilities,
+                } => (
+                    "permissions.grant",
+                    json!({"plugin_id":plugin_id, "content_hash":hash, "capability_ids":capabilities}),
+                ),
+                CustomNodeCommand::Pause { plugin_id, hash } => (
+                    "custom_nodes.set_enabled",
+                    json!({"plugin_id":plugin_id, "content_hash":hash, "enabled":false}),
+                ),
+                CustomNodeCommand::Resume { plugin_id, hash } => (
+                    "custom_nodes.set_enabled",
+                    json!({"plugin_id":plugin_id, "content_hash":hash, "enabled":true}),
+                ),
                 CustomNodeCommand::Recheck => ("custom_nodes.recheck", json!({})),
                 CustomNodeCommand::Install { source, replace } => (
                     "custom_nodes.install",
@@ -612,6 +657,35 @@ mod custom_node_command_tests {
     fn custom_node_commands_use_the_existing_global_request_identity() {
         for arguments in [
             vec!["flow", "journal", "custom-nodes", "list"],
+            vec![
+                "flow",
+                "journal",
+                "custom-nodes",
+                "grant",
+                "demo",
+                "--hash",
+                "hash",
+                "--capability",
+                "cap",
+            ],
+            vec![
+                "flow",
+                "journal",
+                "custom-nodes",
+                "pause",
+                "demo",
+                "--hash",
+                "hash",
+            ],
+            vec![
+                "flow",
+                "journal",
+                "custom-nodes",
+                "resume",
+                "demo",
+                "--hash",
+                "hash",
+            ],
             vec!["flow", "journal", "plugins", "list"],
             vec!["flow", "journal", "custom-nodes", "recheck"],
             vec![

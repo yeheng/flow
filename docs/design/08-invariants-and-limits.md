@@ -62,7 +62,7 @@
 | I24 | `ResultCommitted` 之前执行器不得退出（否则「已算未落盘」无法判别） |
 | I25 | `in_process` 执行模式在任何平台都不可配置 |
 
-### 13.6 执行协议线路（v7 postcard 单流）
+### 13.6 执行协议线路（v9 postcard 单流）
 
 **唯一帧格式**：`u32 body_len（大端）| postcard(Message)`。整条线只有这一种帧，
 没有第二种物理通道；postcard 的**变体索引即帧类型**。
@@ -91,24 +91,23 @@
 用 200 KiB 的能力列表钉住这条）。
 
 **版本门集中在握手**：v5 起每帧不再自带版本号，`Hello`/`Welcome` 携带
-`version`（= `PROTOCOL_VERSION` = 7），任一侧不匹配即明确拒绝。跨版本配对在握手
+`version`（= `PROTOCOL_VERSION` = 9），任一侧不匹配即明确拒绝。跨版本配对在握手
 处收口，不依赖逐帧校验。
 
 **审计计费与 wire 编码解耦**：`record_bytes()` 是主进程与执行器共用的确定性
 **JSON** 编码长度函数（窗口预算与幂等内容比对用），与 postcard wire 编码无关。
 同一个 `audit_seq` 在两条线路上有两种编码，但只有 JSON 那一种参与计费。
 
-**消息目录（28 个变体）**，按方向：
+**消息目录（37 个变体）**，按方向：
 
 | 方向 | 消息 |
 | --- | --- |
-| 子/agent → 主（单向） | `Hello`、`Ready`、`Accepted`、`AuditBatch`、`RequestOperation`、`Result`、`Stopped`、`ObservabilityBatch`、`Heartbeat` |
-| 主 → 子（单向） | `Welcome`、`Execute`、`AuditAck`、`OperationPermit`、`ResultCommitted`、`Cancel` |
+| 子/agent → 主（单向） | `Hello`、`Ready`、`Accepted`、`AuditBatch`、`RequestOperation`、`Result`、`Stopped`、`ObservabilityBatch`、`Heartbeat`、`ToolPermissionRequest`、`JobFinished`、`JobPrepared` |
+| 主 → 子（单向） | `Welcome`、`Execute`、`AuditAck`、`OperationPermit`、`ResultCommitted`、`Cancel`、`OperationPending`、`OperationDenied`、`ToolPermissionDecision`、`ExecuteJob`、`ExecuteJobStream`、`PrepareJob` |
 | 双向 | `TransferChunk`、`InputReady`、`Reject`、`Routed` |
 | agent ↔ 主（上联管理） | `AgentHello`、`AgentWelcome`、`CapacityReport`、`BindExecutor`、`BindExecutorAck`、`Resume`、`ResumeReply`、`Drain`、`DrainComplete` |
 
-四行合计 9 + 6 + 4 + 9 = **28 个变体**，与 `message.rs` 的 `type_name()` 分支一一
-对应（`postcard_decode_rejects_unknown_variant_index` 用索引 28 越界钉住这个数）。
+`postcard_decode_rejects_unknown_variant_index` 校验最后一个有效索引 36 和首个越界索引 37。
 `Heartbeat` 实际只有子/agent 一侧发送（master 只消费），故归入上行单向。
 
 **`Routed` 是远程中继的唯一包络**：`Routed{envelope, inner: Box<Message>}`。
@@ -130,7 +129,7 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 - 帧内尾随垃圾 → postcard 未恰好消费完帧体 → 协议错误（防「合法消息 + 附加字节」走私）；
 - 巨型长度声明（`String` len varint = `u64::MAX` 量级）→ 先做边界检查再取字节，
   小帧内立即报错，**不先按声明长度分配**；
-- 变体索引越界（目录 28 个）→ 明确拒绝；
+- 变体索引越界→ 明确拒绝；
 - 半帧/粘帧 → `FrameDecoder` 累积缓冲，仅在帧完整、预算通过后才从缓冲摘除；
 - **`Routed` 嵌套深度**（`ROUTED_MAX_DEPTH` = 8）→ `Routed.inner` 的反序列化带
   深度计数，超限在解码层拒绝。没有这道门，每层仅约 7 字节的嵌套可在 1 MiB 合法

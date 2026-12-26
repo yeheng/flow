@@ -317,11 +317,10 @@ kubectl -n flow-ws-team-a delete statefulset/runner-a pvc/data-runner-a-0
 4. 删掉 `replicas` 那一行，合并。工作区冻结启动。
 5. 逐个核对没结束的 Run（`flow-cli run list --status running --limit 500`，一次最多列 500 条）：
 
-   - 详情页标着 Runner 名称的不用管。放行后，Runner 会把快照之后的进度补上来。
-   - 其余的，到对方系统查它在快照之后有没有继续往前走。走了就取消，没走就留着。
+   - 包括已分配和仍在排队的 Runner 任务。确认旧 Master 已停止，核对 Runner 记录、离线许可和下游操作。无法排除重复执行时取消根 Run。
    - 快照之后才创建的 Run 这里看不到。它们做过什么，只能在对方系统里查。
 
-6. 删掉 `frozen` 那一行，合并，工作区恢复运行。
+6. 删掉 `frozen` 那一行并合并。本地 Run 恢复执行，Runner 任务仍等待核对。按 [恢复步骤](OPS.md#64-从备份或快照恢复之后) 查看 `restore_holds` 并逐条放行。
 
 调用方在快照之后发起的请求，如果用同一个 `Idempotency-Key` 重试，会再执行一次，因为那条记录已经丢了。
 放行前先告诉它们。

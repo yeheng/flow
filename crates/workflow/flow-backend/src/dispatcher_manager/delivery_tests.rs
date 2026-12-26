@@ -186,6 +186,7 @@ async fn pending_cancel_blocks_lease_and_recovers_in_order_without_restart() {
         run_id: run.clone(),
         path: vec![],
     };
+    manager.authorize(&backend, &agent, &trigger).await.unwrap();
     sqlx::query(
         "CREATE TEMP TRIGGER fail_delivery BEFORE INSERT ON workflow_commands
                      BEGIN SELECT RAISE(ABORT, 'dispatch unavailable'); END",
@@ -223,6 +224,12 @@ async fn pending_cancel_blocks_lease_and_recovers_in_order_without_restart() {
         manager.authorize(&backend, &agent, &trigger).await,
         Err(DispatchError::Conflict(_))
     ));
+    manager
+        .acknowledge_command(&agent, &commands[1].command_id, Some("storage unavailable"))
+        .await
+        .unwrap();
+    assert_eq!(manager.commands(&agent).await.unwrap().len(), 2);
+    assert!(manager.authorize(&backend, &agent, &trigger).await.is_err());
     manager
         .acknowledge_command(&agent, &commands[1].command_id, None)
         .await
@@ -520,5 +527,134 @@ async fn adjudication_waits_for_ownership_decision() {
     );
     drop(guard);
     assert_eq!(decision.await.unwrap().result["status"], "queued");
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrade_retries_failed_cancels_and_refuses_undated_approvals() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, _, offer) = offered_run(root.path()).await;
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let agent = "a".repeat(64);
+    manager
+        .acknowledge(&agent, &offer.assignment_id)
+        .await
+        .unwrap();
+    backend
+        .run_cancel(&offer.run.run_id, Some("cancel"))
+        .await
+        .unwrap();
+    let cancel = manager.commands(&agent).await.unwrap().remove(0);
+    sqlx::query("UPDATE workflow_commands SET acknowledged=1,error='storage unavailable'")
+        .execute(&manager.pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE workflow_operation_grants DROP COLUMN deadline_ms")
+        .execute(&manager.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO workflow_operation_grants VALUES(?, 'old', ?, 'n', 'fp', 'pending')")
+        .bind(&offer.assignment_id)
+        .bind(&offer.run.run_id)
+        .execute(&manager.pool)
+        .await
+        .unwrap();
+    backend.close().await.unwrap();
+    drop(backend);
+
+    let backend = JournalBackend::open(root.path(), Default::default())
+        .await
+        .unwrap();
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    assert_eq!(
+        manager.commands(&agent).await.unwrap()[0].command_id,
+        cancel.command_id
+    );
+    assert!(manager.pending_operations().await.unwrap().is_empty());
+    assert!(manager
+        .decide_operation(&offer.assignment_id, "old", "fp", true)
+        .await
+        .is_err());
+    backend.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn restored_offers_and_unassigned_runs_stay_held_after_thaw() {
+    let root = tempfile::tempdir().unwrap();
+    let (backend, report, offer) = offered_run(root.path()).await;
+    let run = &offer.run.run_id;
+    let queued = backend
+        .run_start(
+            &offer.run.workflow_id,
+            None,
+            json!(null),
+            "manual",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let queued = queued.result["run_id"].as_str().unwrap();
+    backend.close().await.unwrap();
+    drop(backend);
+    let saved = tempfile::tempdir().unwrap();
+    let backup = saved.path().join("pair");
+    flow_journal::maintenance::backup_offline(root.path(), &backup).unwrap();
+
+    let frozen = JournalBackend::open(&backup, Default::default())
+        .await
+        .unwrap();
+    frozen.freeze().await.unwrap();
+    let manager = frozen.workflow_dispatcher().await.unwrap();
+    let holds = manager.restore_holds().await.unwrap();
+    assert_eq!(holds.len(), 2);
+    let stale = holds[0]["review_id"].as_str().unwrap();
+    assert!(manager.confirm_restore(&frozen, run, stale).await.is_err());
+    frozen.freeze().await.unwrap();
+    frozen.close().await.unwrap();
+    drop(frozen);
+
+    let backend = JournalBackend::open(&backup, Default::default())
+        .await
+        .unwrap();
+    let manager = backend.workflow_dispatcher().await.unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    for agent in [&a, &b] {
+        manager.report(agent, report.clone()).await.unwrap();
+        assert!(manager.pickup(&backend, agent).await.unwrap().is_none());
+    }
+    assert_eq!(
+        manager.run_status(run).await.unwrap()["state"],
+        "awaiting_review"
+    );
+    assert!(manager.acknowledge(&a, &offer.assignment_id).await.is_err());
+    assert!(manager.confirm_restore(&backend, run, stale).await.is_err());
+    backend.run_cancel(queued, Some("stop")).await.unwrap();
+    backend.reconcile_delivery().await.unwrap();
+    let holds = manager.restore_holds().await.unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0]["run_id"], *run);
+    manager
+        .confirm_restore(&backend, run, holds[0]["review_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let picked = manager.pickup(&backend, &a).await.unwrap().unwrap();
+    assert_eq!(picked.assignment_id, offer.assignment_id);
+    manager
+        .acknowledge(&a, &picked.assignment_id)
+        .await
+        .unwrap();
+    let trigger = crate::workflow_run::TriggerAuthorization {
+        assignment_id: picked.assignment_id,
+        run_id: run.clone(),
+        path: vec![],
+    };
+    manager.authorize(&backend, &a, &trigger).await.unwrap();
+    backend.freeze().await.unwrap();
+    assert!(manager.authorize(&backend, &a, &trigger).await.is_err());
+    backend.run_cancel(run, Some("cancel-held")).await.unwrap();
+    assert!(backend.run_status(run).await.unwrap().unwrap().terminal());
+    assert!(manager.commands(&a).await.unwrap().is_empty());
     backend.close().await.unwrap();
 }

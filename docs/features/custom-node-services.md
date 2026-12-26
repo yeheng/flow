@@ -1,6 +1,46 @@
-# 自定义节点包的常驻服务与 Web UI
+# 自定义节点的开发、安装与管理
 
-在「设置 → 自定义节点与服务 → 常驻服务」启动、停止服务或打开界面。服务绑定运行后，
+## 先跑一个节点
+
+已有节点包时，直接打开 **设置 → 自定义节点与服务 → 安装节点包**。桌面版选择解压后的目录，Web 版填写服务器可读取的目录。核对来源与权限后点击「确认授权」。节点名称会出现在「已启用节点」中，画布同步更新。
+
+从零开发时，在 Flow 源码仓库根目录使用 Rust 工具链执行以下命令。
+
+```sh
+cargo flow-node new hello-flow
+PACKAGE="$(cargo flow-node build hello-flow)"
+cargo flow-node check "$PACKAGE"
+echo "$PACKAGE"
+```
+
+安装最后一行打印的目录。在「工作流」导入 `hello-flow/example.workflow.json` 并运行，节点 `n` 的输出应为 `{"message":"HELLO FLOW"}`。
+
+- **开发**　修改 `hello-flow/src/main.rs` 中的回调即可处理 JSON 参数。SDK 的 `serve_node` 处理握手和一次 `node/invoke` 调用。清单中的 `name` 用作单节点的显示名称，`node_types` 是工作流保存的类型标识。多节点包按类型名区分。可用 `[[ui.params]]` 配置参数表单。
+- **构建**　示例工程依赖本机仓库里的 SDK，迁移源码时需更新 Cargo.toml 中的路径。仅构建可信源码。`build` 编译当前平台的 Rust 模板，把清单和可执行文件放在 `target/<包 ID>-<摘要前缀>/`。将整个输出目录交给用户，保留执行权限。用户无需安装 Rust。
+- **校验**　`check` 复用受管安装的文件、清单及大小校验，并检查入口执行权限。其他语言、额外资源和常驻服务可用自己的构建工具准备目录，直接交给 `check`。校验不会执行节点，实际握手和依赖仍需通过试运行验证。
+- **更新与回退**　重新构建后，选择新目录并勾选「替换已有节点包」。按提示停止常驻服务、等待依赖旧版本的运行结束，重新审核变化的内容，再点「检查已发布工作流」。回退时选择保留的旧构建目录，再次替换。同内容的授权和暂停状态都会恢复。
+
+## 启用与暂停
+
+「已启用节点」列出已加载、当前内容已授权、入口有执行权限且未暂停或排空的节点。数量按节点类型计算，仅提供服务的包不计入。随应用安装的节点和环境变量指定的入口也会标明来源，卸载按钮只用于目录安装的包。远程执行时用「检查调度」另行确认 Agent 就绪情况。
+
+暂停会阻止依赖该内容版本的新运行，包括子工作流依赖。已经开始的运行、只读回归和独立的常驻服务不受影响。恢复沿用已审核的权限。修改权限不会解除暂停。暂停记录随授权存储，旧记录默认为未暂停。降级到不识别此字段的主控时，暂停限制将失效。
+
+管理员可在 `flow-cli journal custom-nodes list` 里核实来源和 `content_hash`，用该值替换下面的 `HASH`。示例节点没有额外能力。其他包可重复传入 `--capability ID`，必须包含所有必需能力。旧包仍需在管理页面明确确认风险。
+
+```sh
+flow-cli journal custom-nodes install --source "$PACKAGE"
+flow-cli journal custom-nodes list
+flow-cli journal custom-nodes grant hello-flow --hash HASH
+flow-cli journal custom-nodes pause hello-flow --hash HASH
+flow-cli journal custom-nodes resume hello-flow --hash HASH
+```
+
+对应写入方法为 `permissions.grant` 和 `custom_nodes.set_enabled {request_id, plugin_id, content_hash, enabled}`。启停只适用于已授权的节点包。内容哈希过期时刷新列表重新核对。
+
+## 常驻服务与 Web UI
+
+在「设置 → 自定义节点与服务 → 常驻服务」按名称选择服务包，点击「启动服务」。如需绑定，先展开「绑定工作流运行」，同时填写运行 ID 和节点 ID。服务绑定运行后，
 运行详情页显示服务页签。切回运行视图或切换运行时销毁页面桥。关闭页面后，服务仍可
 接收调用。停止服务或关闭后端会回收进程树并撤销页面地址。再次启动生成新的实例 ID，
 旧实例的调用被拒绝，退出前未确认的请求不会隐式重放。
@@ -58,7 +98,7 @@ flow-cli journal custom-nodes uninstall resident-echo --stop-first
 
 管理员在设置页打开节点包的「审核权限」，核对来源、版本、内容哈希和能力范围。必需项不可取消，可选项可以全部关闭。没有必需项时，提交空列表表示允许调用且不授予额外能力。未声明权限的旧包需单独确认。审核期间包内容发生变化时，刷新清单并重新审核。保存后可用「检查调度」核对本地加载或远程 Agent 就绪情况。仅提供常驻服务的包由管理员启动。
 
-启动自动授权仅认发行目录内置入口与嵌入清单的组合。请限制发行目录的写权限。目录安装或环境变量指定的替代版本不会因同名获得授权。节点进程仍受宿主账号和系统策略约束。
+本地模式下，清单、授权和运行以实际执行器旁的节点程序为准。若主控和执行器分开部署且两侧程序内容不同，需审核执行器一侧的版本。启动自动授权仅认发行目录内置入口与嵌入清单的组合。请限制发行目录的写权限。目录安装或环境变量指定的替代版本不会因同名获得授权。节点进程仍受宿主账号和系统策略约束。
 
 ### 通用 invoke 与回归
 
@@ -75,7 +115,7 @@ flow-cli journal custom-nodes deploy --source /srv/staging/ocr-node \
   --replace --agent worker-a --agent worker-b --timeout 60
 ```
 
-主控沿用现有安装校验、授权和排空规则。发布成功后，Agent 探测新包并通过现有连接更新清单。命令等指定 Agent 都报告当前发布代际及匹配的节点类型、包 ID 和内容哈希后返回 `activation=ready`，随后可以启动依赖自定义节点包的工作流。没有指定 Agent 时，命令返回 `activation=published`。安装权限和执行授予沿用现有入口。
+主控沿用现有安装校验、授权和排空规则。发布成功后，Agent 探测新包并通过现有连接更新清单。命令等指定 Agent 都报告当前发布代际及匹配的节点类型、包 ID 和内容哈希后返回 `activation=ready`，启动依赖工作流前还需确认当前内容已授权、未暂停。没有指定 Agent 时，命令返回 `activation=published`。安装权限和执行授予沿用现有入口。
 
 超时会列出尚未就绪的 Agent，已完成的发布会保留。网络错误可用同一 `--request-id` 和参数继续确认。排空冲突需要等阻塞 Run 收尾后用新请求 ID 重试。管理员也可通过 `custom_nodes.deployment` 查询当前包和 Agent 状态。每台机器拥有独立节点包目录的部署可继续由运维分别发布包。
 

@@ -76,6 +76,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::flow_info,
+            commands::flow_pick_node_directory,
             commands::flow_open_client,
             commands::flow_close_client,
             commands::flow_call,

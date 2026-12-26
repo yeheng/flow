@@ -20,17 +20,19 @@ use flow_custom_node_catalog::{content_hash_path, default_routes, BUNDLED_ROUTES
 
 /// 扫描自定义节点目录（FLOW_CUSTOM_NODES_DIR → <FLOW_HOME>/custom-nodes）。
 ///
-/// harness 的内置副本**不**在这里注入：发现函数只看显式部署；内置
-/// 兜底仅 harness 配置解析使用（custom_node_config），动态类型/列表只认
-/// 已部署 manifest——没部署的自定义节点包不该出现在调色板里。
+/// 目录扫描只返回显式部署。管理清单另行展示执行器可用的随附节点。
 impl crate::journal::JournalBackend {
+    pub(crate) fn custom_node_executor(&self) -> Option<std::path::PathBuf> {
+        self.plugin_executor_program
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     /// Defaults match the actual IPC executor program; remote/unstarted hosts add none.
     pub fn custom_node_defaults(&self) -> BTreeMap<String, String> {
-        let program = self
-            .plugin_executor_program
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        default_routes(program.as_deref(), |name| std::env::var_os(name))
+        default_routes(self.custom_node_executor().as_deref(), |name| {
+            std::env::var_os(name)
+        })
     }
     pub fn plugin_snapshot(&self) -> crate::custom_node_catalog::CustomNodeSnapshot {
         installed_snapshot_with_defaults(&self.custom_node_defaults())
@@ -242,7 +244,7 @@ pub fn manifest_to_node_type_desc(manifest: &CustomNodeManifest, form: &ParamsFo
     }
     json!({
         "type": form.node_type,
-        "label": if manifest.package.name.is_empty() {
+        "label": if manifest.package.name.is_empty() || manifest.package.name == manifest.package.id || manifest.package.node_types.len() != 1 {
             form.node_type.clone()
         } else {
             manifest.package.name.clone()
@@ -300,6 +302,7 @@ pub fn custom_node_list_entry_with_grant(
             "legacy_confirmed": grant.legacy_confirmed,
             "granted_at": grant.granted_at,
         })),
+        "paused": grant.is_some_and(|g| g.paused),
         "grant_state": if grant.is_some() {
             "granted"
         } else if hash_mismatch {
@@ -415,26 +418,51 @@ pub fn bundled_or_discovered_with_plugins(
     plugin_id: &str,
     plugins: &[DiscoveredCustomNode],
 ) -> Option<CustomNodeIdentity> {
-    if let Some(found) = plugins
-        .iter()
-        .find(|plugin| plugin.manifest.package.id == plugin_id)
-    {
-        let legacy = matches!(
-            found.manifest.permissions,
-            flow_config::custom_node_manifest::ManifestPermissions::Legacy
-        );
-        let capabilities = match &found.manifest.permissions {
-            flow_config::custom_node_manifest::ManifestPermissions::Legacy => None,
-            flow_config::custom_node_manifest::ManifestPermissions::Declared(section) => {
-                Some(section.capabilities.clone())
-            }
-        };
-        return Some(CustomNodeIdentity {
-            plugin_id: plugin_id.to_string(),
-            content_hash: found.content_hash.clone(),
-            legacy,
-            capabilities,
-        });
+    resolved_identity(plugin_id, plugins, None)
+}
+
+pub(crate) fn executor_node(
+    route: &flow_custom_node_catalog::BundledRoute,
+    executor: &std::path::Path,
+) -> Option<(&'static str, DiscoveredCustomNode)> {
+    let override_path = route.binary_override(|name| std::env::var_os(name));
+    let distributed = override_path.is_none()
+        && std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| exe.parent() == executor.parent());
+    let entry = route.binary(Some(executor), override_path)?;
+    let raw = route.manifest_for_binary(&entry);
+    let manifest = parse(raw).ok()?;
+    let content_hash = content_hash_path(raw.as_bytes(), &entry).ok()?;
+    let origin = if distributed && !entry.is_symlink() {
+        "bundled"
+    } else {
+        "override"
+    };
+    Some((
+        origin,
+        DiscoveredCustomNode {
+            source: entry,
+            manifest,
+            content_hash,
+        },
+    ))
+}
+
+/// Local admission and review must use exactly the binary shown in the catalog.
+/// Remote workers retain the controller's expected distribution identity.
+pub(crate) fn resolved_identity(
+    plugin_id: &str,
+    plugins: &[DiscoveredCustomNode],
+    executor: Option<&std::path::Path>,
+) -> Option<CustomNodeIdentity> {
+    if let Some(found) = plugins.iter().find(|p| p.manifest.package.id == plugin_id) {
+        return Some(identity(&found.manifest, found.content_hash.clone()));
+    }
+    if let Some(executor) = executor {
+        let route = BUNDLED_ROUTES.iter().find(|r| r.plugin_id == plugin_id)?;
+        let (_, node) = executor_node(route, executor)?;
+        return Some(identity(&node.manifest, node.content_hash));
     }
     bundled_identity(plugin_id, ManifestPermissionsSource::Discovered)
 }
@@ -482,22 +510,21 @@ pub(crate) fn bundled_identity(
         }
     };
     let content_hash = content_hash_path(manifest_text.as_bytes(), &entry).ok()?;
-    let legacy = matches!(
-        manifest.permissions,
-        flow_config::custom_node_manifest::ManifestPermissions::Legacy
-    );
+    Some(identity(&manifest, content_hash))
+}
+
+fn identity(manifest: &CustomNodeManifest, content_hash: String) -> CustomNodeIdentity {
+    use flow_config::custom_node_manifest::ManifestPermissions;
     let capabilities = match &manifest.permissions {
-        flow_config::custom_node_manifest::ManifestPermissions::Legacy => None,
-        flow_config::custom_node_manifest::ManifestPermissions::Declared(section) => {
-            Some(section.capabilities.clone())
-        }
+        ManifestPermissions::Legacy => None,
+        ManifestPermissions::Declared(section) => Some(section.capabilities.clone()),
     };
-    Some(CustomNodeIdentity {
-        plugin_id: plugin_id.to_string(),
+    CustomNodeIdentity {
+        plugin_id: manifest.package.id.clone(),
         content_hash,
-        legacy,
+        legacy: capabilities.is_none(),
         capabilities,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -635,6 +662,47 @@ required = true
 #[cfg(test)]
 mod executor_default_tests {
     use super::*;
+    #[tokio::test]
+    async fn manual_grant_and_pause_follow_the_listed_executor_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend =
+            crate::journal::JournalBackend::open(&dir.path().join("journal"), Default::default())
+                .await
+                .unwrap();
+        let entry = dir
+            .path()
+            .join(format!("flow-llm-node{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&entry, b"distinct external executor sibling").unwrap();
+        *backend.plugin_executor_program.write().unwrap() = Some(dir.path().join("flow-executor"));
+        let row = backend
+            .custom_nodes_view()
+            .await
+            .into_iter()
+            .find(|r| r["id"] == "llm")
+            .unwrap();
+        assert_ne!(row["grant_state"], "granted");
+        let hash = row["content_hash"].as_str().unwrap();
+        backend
+            .plugin_grant_checked("llm", None, false, "grant", Some(hash))
+            .await
+            .unwrap();
+        backend
+            .set_custom_node_enabled(
+                "llm",
+                hash,
+                false,
+                "pause",
+                flow_dto::permission::Principal::LocalAdmin,
+            )
+            .await
+            .unwrap();
+        let frozen =
+            crate::policy::freeze_custom_nodes(&backend, BTreeSet::from(["llm".to_string()]), None)
+                .await
+                .unwrap();
+        assert_eq!(frozen.paused.as_deref(), Some("llm"));
+        backend.close().await.unwrap();
+    }
     #[test]
     fn defaults_follow_actual_executor_and_explicit_missing_override_does_not_fall_back() {
         let temp = tempfile::tempdir().unwrap();

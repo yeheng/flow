@@ -100,6 +100,15 @@ impl JournalBackend {
         })
         .await
         .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))??;
+        let key = flow_domain::journal_state::PluginGrant::key(plugin_id, &package.content_hash);
+        let paused = self
+            .inspect(|state| {
+                state
+                    .plugin_grants
+                    .get(&key)
+                    .is_some_and(|grant| grant.paused)
+            })
+            .await;
         let node_types = package.manifest.package.node_types;
         let manager = self.custom_node_remote_manager.read().unwrap().upgrade();
         let mode = if manager.is_some() { "remote" } else { "local" };
@@ -122,6 +131,7 @@ impl JournalBackend {
             "bundle_digest": bundle_digest,
             "node_types": node_types,
             "draining": draining,
+            "paused": paused,
             "publication_revision": revision,
             "mode": mode,
             "agents": agents,
@@ -403,7 +413,8 @@ impl JournalBackend {
                 if old.is_some() && !replace && !same {
                     return Err(OperationError::Conflict("custom-node package already installed".into()));
                 }
-                let result = install_result(&bundle, grant_state, old.is_some() && !same, same);
+                let mut result = install_result(&bundle, grant_state, old.is_some() && !same, same);
+                result["paused"] = json!(grants.get(&key).is_some_and(|grant| grant.paused));
                 if !same || crate::custom_node_operation::is_draining(op.root(), &op.receipt.plugin_id)? {
                     op.record_drain(old.as_ref())?;
                 }

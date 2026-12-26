@@ -42,9 +42,14 @@ export async function listNodeTypes(): Promise<NodeTypeDesc[]> {
 }
 
 /** custom_nodes.list：已部署自定义节点包（manifest 发现；id/版本/节点类型/配置面/投影） */
-export async function listCustomNodes(): Promise<CustomNodePackageInfo[]> {
-  const r = await client.call<{ plugins: CustomNodePackageInfo[]; can_grant: boolean }>("custom_nodes.list", {});
-  return r.plugins.map((p) => ({ ...p, can_grant: r.can_grant }));
+export function listCustomNodes() {
+  return client.call<{ plugins: CustomNodePackageInfo[]; can_grant: boolean }>("custom_nodes.list", {});
+}
+
+export function setCustomNodeEnabled(pkg: CustomNodePackageInfo, enabled: boolean) {
+  return client.call("custom_nodes.set_enabled", {
+    plugin_id: pkg.id, content_hash: pkg.content_hash, enabled,
+  });
 }
 
 export interface CustomNodeMutationResult {
@@ -52,6 +57,8 @@ export interface CustomNodeMutationResult {
   executor_reload_required: boolean;
   replaced?: boolean;
   idempotent?: boolean;
+  grant_state?: string;
+  node_types?: string[];
   removed?: boolean;
   already_absent?: boolean;
   trash?: string | null;
@@ -77,6 +84,7 @@ export function customNodeDeployment(pluginId: string) {
     content_hash: string;
     mode: "local" | "remote";
     draining: boolean;
+    paused?: boolean;
     agents: Record<string, string>;
   }>("custom_nodes.deployment", { plugin_id: pluginId });
 }
@@ -234,8 +242,9 @@ export async function startRun(
   workflowId: string,
   input?: unknown,
   version?: number,
+  environmentId = selectedEnvironment.value,
 ): Promise<{ run_id: string; workflow_version: number }> {
-  const params: Record<string, unknown> = { workflow_id: workflowId };
+  const params: Record<string, unknown> = { workflow_id: workflowId, environment_id: environmentId };
   if (input !== undefined) params.input = input;
   if (version !== undefined) params.version = version;
   return client.call("run.start", params);
@@ -270,7 +279,7 @@ export async function runStats(workflowId?: string): Promise<RunStats> {
 }
 
 export interface WorkflowAgentRun {
-  state: "waiting_for_matching_agent" | "assigned" | "awaiting_authorization" | "received" | "execution_unknown" | "finished";
+  state: "waiting_for_matching_agent" | "assigned" | "awaiting_review" | "awaiting_authorization" | "received" | "execution_unknown" | "finished";
   agent_id?: string;
   agent_online?: boolean;
   last_seen_ms?: number | null;

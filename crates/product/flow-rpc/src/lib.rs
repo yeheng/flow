@@ -475,15 +475,27 @@ pub(crate) fn node_types(
     // 自定义节点包声明的动态节点类型附在编译类型之后：编译 11 类顺序与快照
     // 逐字节稳定（前端按下标渲染），自定义节点包条目按 id 排序追加。
     for plugin in plugins {
-        for form in &plugin.manifest.ui.params_forms {
-            if NodeType::parse(&form.node_type).is_none() {
-                types.push(
-                    flow_backend::custom_node_registry::manifest_to_node_type_desc(
-                        &plugin.manifest,
-                        form,
-                    ),
-                );
+        for name in &plugin.manifest.package.node_types {
+            if NodeType::parse(name).is_some() {
+                continue;
             }
+            let empty = flow_config::custom_node_manifest::ParamsFormDecl {
+                node_type: name.clone(),
+                fields: Vec::new(),
+            };
+            let form = plugin
+                .manifest
+                .ui
+                .params_forms
+                .iter()
+                .find(|form| form.node_type == *name)
+                .unwrap_or(&empty);
+            types.push(
+                flow_backend::custom_node_registry::manifest_to_node_type_desc(
+                    &plugin.manifest,
+                    form,
+                ),
+            );
         }
     }
     json!(types)

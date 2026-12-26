@@ -155,6 +155,23 @@ pub fn flow_unsubscribe(
     Ok(())
 }
 
+/// 只返回用户选择的目录，安装和校验仍走受管 RPC。
+#[tauri::command]
+pub async fn flow_pick_node_directory(app: tauri::AppHandle) -> Result<Option<String>> {
+    let (chosen, path) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |file| {
+        let _ = chosen.send(file);
+    });
+    let Some(file) = path.await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    path.into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "目录路径不是有效的 UTF-8".into())
+}
+
 /// 下载一次运行的输出到用户选择的位置。
 #[tauri::command]
 pub async fn flow_download(

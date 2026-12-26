@@ -10,3 +10,6 @@ web/src-tauri/gen/
 docs/refactor-evidence/
 /dist/
 web/src-tauri/bin/
+!/.cargo/
+/.cargo/*
+!/.cargo/config.toml

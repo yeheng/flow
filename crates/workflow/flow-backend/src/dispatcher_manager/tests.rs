@@ -397,6 +397,36 @@ async fn renewals_and_approval_waits_do_not_write() {
     let approved = version().await;
     assert!(ask().await.is_ok());
     assert_eq!(version().await, approved, "a repeated grant must not write");
+
+    let mut expired = operation;
+    expired.operation_id = "expired".into();
+    assert!(matches!(
+        manager
+            .authorize_operation(&backend, &credential, &expired)
+            .await,
+        Err(DispatchError::ApprovalPending)
+    ));
+    let pending = manager.pending_operations().await.unwrap();
+    sqlx::query("UPDATE workflow_operation_grants SET deadline_ms=1 WHERE operation_id='expired'")
+        .execute(&manager.pool)
+        .await
+        .unwrap();
+    assert!(manager.pending_operations().await.unwrap().is_empty());
+    assert!(manager
+        .decide_operation(
+            &offered.assignment_id,
+            "expired",
+            pending[0]["fingerprint"].as_str().unwrap(),
+            true
+        )
+        .await
+        .is_err());
+    assert!(matches!(
+        manager
+            .authorize_operation(&backend, &credential, &expired)
+            .await,
+        Err(DispatchError::Unauthorized)
+    ));
     backend.close().await.unwrap();
 }
 

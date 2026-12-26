@@ -511,19 +511,27 @@ pub(crate) async fn load_version(
 ///
 /// 命令的裁决闭包可能引用尚未装载的定义版本（workflow.update、webhook
 /// patch 等），不预装就会在 reducer 里看到「版本不存在」而拒绝合法迁移。
-pub(crate) async fn prepare_command(backend: &JournalBackend, request: &Value) -> Result<()> {
+pub(crate) async fn prepare_command(
+    backend: &JournalBackend,
+    scope: &str,
+    request: &Value,
+) -> Result<()> {
     if let (Some(workflow), Some(version)) =
         (request["workflow_id"].as_str(), request["version"].as_u64())
     {
         load_version(backend, workflow, version).await?;
     }
-    if let Some(patch) = request.get("patch") {
+    let update = if scope == "webhook.set_enabled" {
+        Some((&request["token"], &Value::Null))
+    } else {
+        request.get("patch").map(|patch| (&request["key"], patch))
+    };
+    if let Some((key, patch)) = update {
         // patch 语义是「合并」：未给出的字段沿用旧值，因此解析版本与
         // 工作流时要回落到旧配置里已固定的值。
         let previous = backend
             .inspect(|state| {
-                request["key"]
-                    .as_str()
+                key.as_str()
                     .and_then(|key| state.webhooks.get(key))
                     .cloned()
             })

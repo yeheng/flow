@@ -946,11 +946,14 @@ mod tests {
         );
     }
 
-    /// 变体索引越界（目录 28 个变体）必须明确拒绝。
+    /// 变体索引越界（目录 37 个变体）必须明确拒绝。
     #[test]
     fn postcard_decode_rejects_unknown_variant_index() {
-        assert!(postcard::from_bytes::<Message>(&[28]).is_err());
-        assert!(postcard::from_bytes::<Message>(&[200]).is_err());
+        assert!(matches!(
+            postcard::from_bytes::<Message>(&[36, 0]),
+            Ok(Message::JobPrepared { .. })
+        ));
+        assert!(postcard::from_bytes::<Message>(&[37, 0]).is_err());
     }
 
     /// `Routed` 嵌套深度炸弹：每层包络在 wire 上仅约 7 字节，1 MiB 的

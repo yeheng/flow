@@ -67,6 +67,16 @@ pub enum JournalError {
     #[error("storage: {0}")]
     Storage(String),
 }
+impl JournalError {
+    pub fn is_command_rejection(&self) -> bool {
+        use flow_journal::Error::*;
+        matches!(
+            self,
+            Self::Journal(Invalid(_) | Forbidden(_) | NotFound(_) | Limit(_) | Conflict(_))
+        )
+    }
+}
+
 impl From<serde_json::Error> for JournalError {
     fn from(e: serde_json::Error) -> Self {
         Self::Journal(e.into())
@@ -956,7 +966,7 @@ impl JournalBackend {
             }
         }
         self.load_selected(selected).await?;
-        crate::journal_history::prepare_command(self, request).await?;
+        crate::journal_history::prepare_command(self, scope, request).await?;
         let decision = self
             .update_state(|state| {
                 let result = decide(state);
@@ -1317,6 +1327,7 @@ impl JournalBackend {
     /// 触发过的定时时刻同样没有记录，所以一并作废，放行后不补跑。调用方不得再启动执行。
     pub async fn freeze(&self) -> Result<()> {
         self.frozen.store(true, Ordering::Relaxed);
+        self.hold_restored_runs().await?;
         self.restart_schedules().await
     }
 

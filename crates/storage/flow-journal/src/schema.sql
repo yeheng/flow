@@ -1,6 +1,6 @@
 -- v5（09 §10.2）：transactions 增加 prev_digest / chain_digest——
 -- 链值 = SHA-256(prev_chain ‖ digest(body))，把「改了数据会被读时发现」
--- 升级为「改了任何一帧，其后全部链断」。v4 旧库由打开路径原地迁移。
+-- 升级为「改了任何一帧，其后全部链断」。打开时拒绝旧格式，离线升级工具只接受 v3。
 PRAGMA user_version=5;
 CREATE TABLE store_meta (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),

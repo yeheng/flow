@@ -628,61 +628,78 @@ pub fn effective_permissions(
 }
 
 impl JournalBackend {
-    /// `plugins.list`：已部署自定义节点包 + 内容身份 + 授予状态（UI 授予页的
-    /// 唯一数据源；未部署的内置自定义节点包不出现在这里）。
+    /// 已安装目录与执行器实际使用的默认入口共用同一份授权状态。
     pub async fn custom_nodes_view(&self) -> Vec<Value> {
         let _catalog = self.custom_node_catalog_lock.read().await;
-        let defaults = self.custom_node_defaults();
-        let (snapshot, draining) = match tokio::task::spawn_blocking(move || {
-            let snapshot = crate::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults);
-            let mut draining = std::collections::BTreeSet::new();
-            if let Some(root) = flow_config::custom_node_fs::custom_nodes_root() {
-                for row in &snapshot.rows {
-                    match crate::custom_node_operation::is_draining(&root, &row.id) {
-                        Ok(false) => {}
-                        Ok(true) => { draining.insert(row.id.clone()); }
-                        Err(error) => {
-                            tracing::warn!(%error, plugin_id = %row.id, "cannot read plugin drain state");
-                            draining.insert(row.id.clone());
-                        }
-                    }
-                }
-            }
-            (snapshot, draining)
-        }).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                tracing::warn!(%error, "plugin scan worker failed");
-                return Vec::new();
-            }
-        };
+        let executor = self.custom_node_executor();
         let grants = self.inspect(|state| state.plugin_grants.clone()).await;
         let running = self
             .services
             .lock()
             .await
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, service)| service.alive())
+            .map(|(id, _)| id.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        snapshot.rows.iter().map(|row| {
-            let value = if let Some(plugin) = &row.plugin {
-                let key = flow_domain::journal_state::PluginGrant::key(
-                    &plugin.manifest.package.id, &plugin.content_hash,
-                );
+        tokio::task::spawn_blocking(move || {
+            use crate::custom_node_catalog::{default_routes, DiscoveredCustomNode, BUNDLED_ROUTES};
+            let defaults = default_routes(executor.as_deref(), |key| std::env::var_os(key));
+            let snapshot = crate::custom_node_registry::installed_snapshot_cached_with_defaults(&defaults);
+            let root = flow_config::custom_node_fs::custom_nodes_root();
+            let describe = |plugin: &DiscoveredCustomNode, entry: &std::path::Path| {
+                let id = &plugin.manifest.package.id;
+                let key = flow_domain::journal_state::PluginGrant::key(id, &plugin.content_hash);
                 let exact = grants.get(&key);
-                let hash_mismatch = exact.is_none() && grants.values()
-                    .any(|grant| grant.plugin_id == plugin.manifest.package.id);
-                crate::custom_node_registry::custom_node_list_entry_with_grant(plugin, exact, hash_mismatch)
-            } else {
-                json!({"name": row.id, "grant_state": "unavailable",
-                    "version": row.manifest.as_ref().map(|m| m.package.version.clone()).unwrap_or_default(),
-                    "node_types": row.manifest.as_ref().map(|m| m.package.node_types.clone()).unwrap_or_default()})
+                let hash_mismatch = exact.is_none() && grants.values().any(|g| &g.plugin_id == id);
+                let mut value = crate::custom_node_registry::custom_node_list_entry_with_grant(plugin, exact, hash_mismatch);
+                #[cfg(unix)]
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    entry.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                };
+                #[cfg(not(unix))]
+                let executable = entry.is_file();
+                value["entry_executable"] = json!(executable);
+                value
             };
-            let mut value = row.annotate(value);
-            value["running"] = json!(running.contains(&row.id));
-            value["draining"] = json!(draining.contains(&row.id));
-            value
-        }).collect()
+            let mut rows = Vec::new();
+            for row in &snapshot.rows {
+                let value = if let Some(plugin) = &row.plugin {
+                    describe(plugin, &plugin.entry())
+                } else {
+                    json!({"name": row.id, "grant_state": "unavailable",
+                        "version": row.manifest.as_ref().map(|m| &m.package.version).cloned().unwrap_or_default(),
+                        "node_types": row.manifest.as_ref().map(|m| &m.package.node_types).cloned().unwrap_or_default()})
+                };
+                let mut value = row.annotate(value);
+                value["origin"] = json!("directory");
+                value["running"] = json!(running.contains(&row.id));
+                value["draining"] = json!(root.as_ref().is_some_and(|root| {
+                    crate::custom_node_operation::is_draining(root, &row.id).unwrap_or_else(|error| {
+                        tracing::warn!(%error, plugin_id = %row.id, "cannot read plugin drain state");
+                        true
+                    })
+                }));
+                rows.push(value);
+            }
+            for route in BUNDLED_ROUTES {
+                if !defaults.contains_key(route.node_type) || snapshot.rows.iter().filter_map(|row| row.plugin.as_ref())
+                    .any(|p| p.manifest.package.id == route.plugin_id) {
+                    continue;
+                }
+                let Some((origin, plugin)) = executor.as_deref().and_then(|path| crate::custom_node_registry::executor_node(route, path)) else {
+                    continue;
+                };
+                let mut value = describe(&plugin, &plugin.source);
+                value["origin"] = json!(origin);
+                value["load_state"] = json!("loaded");
+                rows.push(value);
+            }
+            rows
+        }).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "plugin scan worker failed");
+            Vec::new()
+        })
     }
 }
 
@@ -717,19 +734,8 @@ impl JournalBackend {
         request_id: &str,
         expected_hash: Option<&str>,
     ) -> Result<CommandReceipt> {
-        let selected_id = plugin_id.to_owned();
-        let defaults = self.custom_node_defaults();
-        let identity = tokio::task::spawn_blocking(move || {
-            let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
-            let plugins: Vec<_> = snapshot
-                .rows
-                .into_iter()
-                .filter_map(|row| row.plugin)
-                .collect();
-            crate::custom_node_registry::bundled_or_discovered_with_plugins(&selected_id, &plugins)
-        })
-        .await
-        .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))?;
+        let _catalog = self.custom_node_catalog_lock.write().await;
+        let identity = self.node_identity(plugin_id, false).await?;
         let Some(identity) = identity else {
             return Err(
                 flow_journal::Error::NotFound(format!("plugin {plugin_id} not deployed")).into(),
@@ -740,6 +746,83 @@ impl JournalBackend {
         }
         self.record_plugin_grant(identity, capability_ids, legacy_confirm, request_id, false)
             .await
+    }
+
+    async fn node_identity(
+        &self,
+        plugin_id: &str,
+        require_nodes: bool,
+    ) -> Result<Option<crate::custom_node_registry::CustomNodeIdentity>> {
+        let selected_id = plugin_id.to_owned();
+        let executor = self.custom_node_executor();
+        tokio::task::spawn_blocking(move || {
+            let defaults = crate::custom_node_catalog::default_routes(executor.as_deref(), |key| {
+                std::env::var_os(key)
+            });
+            let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
+            let plugins: Vec<_> = snapshot
+                .rows
+                .into_iter()
+                .filter_map(|row| row.plugin)
+                .collect();
+            if require_nodes
+                && plugins.iter().any(|p| {
+                    p.manifest.package.id == selected_id && p.manifest.package.node_types.is_empty()
+                })
+            {
+                return None;
+            }
+            crate::custom_node_registry::resolved_identity(
+                &selected_id,
+                &plugins,
+                executor.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| JournalError::Storage(error.to_string()))
+    }
+
+    /// Only an existing grant for the current content can be paused or resumed.
+    pub async fn set_custom_node_enabled(
+        &self,
+        plugin_id: &str,
+        hash: &str,
+        enabled: bool,
+        request_id: &str,
+        actor: Principal,
+    ) -> Result<CommandReceipt> {
+        let request = json!({"plugin_id":plugin_id, "content_hash":hash, "enabled":enabled});
+        let scope = "custom_nodes.set_enabled";
+        if let Some(receipt) = self
+            .deduped_command(scope, Some(request_id), &request)
+            .await?
+        {
+            return Ok(receipt);
+        }
+        let _catalog = self.custom_node_catalog_lock.write().await;
+        let current = self.node_identity(plugin_id, true).await?;
+        if current.is_none_or(|p| p.content_hash != hash) {
+            return Err(conflict("已安装节点包发生变化，请刷新清单").into());
+        }
+        self.command(scope, Some(request_id), &request, |state| {
+            let key = flow_domain::journal_state::PluginGrant::key(plugin_id, hash);
+            let mut grant = state
+                .plugin_grants
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| forbidden("请先审核权限"))?;
+            let mut events = Vec::new();
+            if grant.paused == enabled {
+                grant.paused = !enabled;
+                let mut event =
+                    Event::new(EventKind::PluginGrantUpserted, serde_json::to_value(grant)?);
+                event.payload["grant_origin"] = json!("admin");
+                event.payload["changed_by"] = json!(actor);
+                events.push(event);
+            }
+            Ok((events, request.clone()))
+        })
+        .await
     }
 
     async fn record_plugin_grant(
@@ -769,6 +852,11 @@ impl JournalBackend {
                 }
             }
             let mut grant = build_grant(&identity, &capability_ids, legacy_confirm)?;
+            let key = flow_domain::journal_state::PluginGrant::key(
+                &identity.plugin_id,
+                &identity.content_hash,
+            );
+            grant.paused = state.plugin_grants.get(&key).is_some_and(|old| old.paused);
             grant.granted_at = crate::journal_commands::now();
             let mut event = Event::new(
                 EventKind::PluginGrantUpserted,
@@ -808,8 +896,10 @@ impl JournalBackend {
                     continue;
                 }
             };
-            let key =
-                flow_domain::journal_state::PluginGrant::key(plugin_id, &identity.content_hash);
+            let key = flow_domain::journal_state::PluginGrant::key(
+                &identity.plugin_id,
+                &identity.content_hash,
+            );
             let already = self
                 .inspect(|state| state.plugin_grants.contains_key(&key))
                 .await;
@@ -852,6 +942,7 @@ fn build_grant(
             )));
         }
         return Ok(flow_domain::journal_state::PluginGrant {
+            paused: false,
             plugin_id: identity.plugin_id.clone(),
             content_hash: identity.content_hash.clone(),
             capabilities: Vec::new(),
@@ -900,6 +991,7 @@ fn build_grant(
         })
         .collect();
     Ok(flow_domain::journal_state::PluginGrant {
+        paused: false,
         plugin_id: identity.plugin_id.clone(),
         content_hash: identity.content_hash.clone(),
         capabilities,

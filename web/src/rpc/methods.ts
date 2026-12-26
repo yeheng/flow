@@ -1,5 +1,6 @@
 export const WRITE_METHODS = new Set([
   "permissions.grant",
+  "custom_nodes.set_enabled",
   "custom_nodes.install",
   "custom_nodes.uninstall",
   "agents.invite",
@@ -10,6 +11,7 @@ export const WRITE_METHODS = new Set([
   "agents.rotate",
   "agents.offline",
   "agents.permission",
+  "agents.confirm_restore",
   "agents.decide_operation",
   "services.start",
   "services.stop",

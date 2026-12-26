@@ -1,0 +1,2 @@
+[alias]
+flow-node = "run --quiet --locked -p flow-backend --example flow-node --"

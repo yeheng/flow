@@ -1943,7 +1943,7 @@ impl DispatchRunner {
                     .await;
             }
             NodeAuthorization::Allowed(_) => {
-                fault::checkpoint("auth_persist:after").await;
+                fault::checkpoint_for("auth_persist:after", &self.attempt.run_id).await;
                 if self.node.execution_slot() == flow_domain::ExecutionSlot::Plugin {
                     // The executor enforces the actual invoke timeout. Leave room for
                     // setup, journal ACKs and shutdown even after a long approval.
@@ -2829,13 +2829,18 @@ fn prepare_node_permission(
     (request, needs)
 }
 
+pub(crate) enum WorkflowPermit {
+    Pending { deadline: i64 },
+    Granted(Vec<PermitCredential>),
+}
+
 /// Derive the same request requirements on the master from the pinned definition.
 pub(crate) async fn workflow_operation_requirements(
     backend: &Arc<JournalBackend>,
     mut run: Run,
     command: &crate::workflow_run::AgentOperation,
     approved: bool,
-) -> Result<Option<Vec<PermitCredential>>> {
+) -> Result<WorkflowPermit> {
     let execution = run
         .execution
         .as_ref()
@@ -2911,7 +2916,9 @@ pub(crate) async fn workflow_operation_requirements(
             )
             .into())
         }
-        NodeAuthorization::Pending { .. } if !approved => return Ok(None),
+        NodeAuthorization::Pending { deadline, .. } if !approved => {
+            return Ok(WorkflowPermit::Pending { deadline })
+        }
         _ => {}
     }
     credentials::with_run_scope(backend, &run, async {
@@ -2927,7 +2934,7 @@ pub(crate) async fn workflow_operation_requirements(
                 }
             }
         }
-        Ok(Some(issued))
+        Ok(WorkflowPermit::Granted(issued))
     })
     .await
 }

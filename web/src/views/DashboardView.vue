@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { selectedEnvironment } from "../state/environments";
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import * as api from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { activeCount, perWorkflowRates, successRate, type WorkflowRate } from "../state/dashboard";
-import { editor, refreshWorkflows } from "../state/editor";
+import { editor } from "../state/editor";
 import { RUN_STATUS_OPTIONS } from "../state/run-list";
 import { sourceLabel, runBadgeClass, runStatusLabel } from "../state/labels";
 import { approvalSummary } from "../state/approvals";
@@ -12,7 +14,7 @@ import { usePolling } from "../state/polling";
 import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
 import type { ApprovalItem, RunRecord, RunStats } from "../types";
-import { CircleX, Clock3, ChevronRight, Activity, CircleCheck, ListTree, Workflow } from "@lucide/vue";
+import { CircleX, Clock3, ChevronRight, Activity, CircleCheck, ListTree, Workflow, Play, ShoppingBag, Calculator, ReceiptText } from "@lucide/vue";
 import AppButton from "../components/AppButton.vue";
 import RunPreview from "../components/RunPreview.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
@@ -64,6 +66,40 @@ const firstRun = computed(
   () => loaded.value && !error.value && stats.value.total === 0 && editor.workflows.length === 0,
 );
 
+const router = useRouter();
+const starting = ref(false);
+
+async function runExample(): Promise<void> {
+  if (starting.value || !firstRun.value) return;
+  starting.value = true;
+  const environment = selectedEnvironment.value;
+  try {
+    // 按 ID 新建，避免按名称导入时改写另一个窗口刚创建的同名流程。
+    const id = await api.createWorkflow("示例 · 计算订单金额");
+    const version = await api.updateWorkflow(id, {
+      nodes: [
+        { id: "start", type: "start", name: "接收订单", params: {} },
+        {
+          id: "total",
+          type: "script",
+          name: "单价 × 数量",
+          params: { code: "return { 金额: (input?.单价 ?? 12) * (input?.数量 ?? 3) };" },
+        },
+        { id: "end", type: "end", name: "输出金额", params: {} },
+      ],
+      edges: [{ from: "start", to: "total" }, { from: "total", to: "end" }],
+    });
+    await api.publishWorkflow(id, version);
+    const { run_id } = await api.startRun(id, { 单价: 12, 数量: 3 }, version, environment);
+    await router.push(`/runs/${run_id}`);
+  } catch (e) {
+    toast.error(`示例启动失败：${errText(e)}`);
+    await refresh();
+  } finally {
+    starting.value = false;
+  }
+}
+
 const capacityTitle = computed(
   () =>
     `非终态上限 ${RUN_CAP}（平台上限，加执行节点不提高）；在飞派发上限 ${DISPATCH_CAP}。口径见 OPS.md`,
@@ -83,7 +119,7 @@ async function refresh(): Promise<void> {
   refreshing.value = true;
   void refreshApprovals();
   try {
-    if (editor.workflows.length === 0) await refreshWorkflows();
+    if (editor.workflows.length === 0) editor.workflows = await api.listWorkflows();
     [stats.value, runs.value] = await Promise.all([api.runStats(), api.listRuns({ limit: 10 })]);
     error.value = "";
     hasData.value = true;
@@ -147,7 +183,32 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <BasicPage class="space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
+  <div v-if="!loaded" class="page text-muted-foreground" role="status">加载中…</div>
+  <div v-else-if="firstRun && !approvalError && !pendingApprovals.length" class="page flex">
+    <Card class="m-auto w-full max-w-xl py-10 text-center shadow-none">
+      <CardHeader class="gap-3">
+        <CardTitle class="text-2xl">运行第一个工作流</CardTitle>
+        <CardDescription>试算一笔订单，3 件商品，每件 12 元。无需密钥或外部服务。</CardDescription>
+      </CardHeader>
+      <CardContent class="space-y-7">
+        <ol class="flex items-center justify-center gap-3 text-sm sm:gap-6">
+          <li><ShoppingBag />接收订单</li>
+          <li aria-hidden="true" class="text-muted-foreground"><ChevronRight /></li>
+          <li><Calculator />单价 × 数量</li>
+          <li aria-hidden="true" class="text-muted-foreground"><ChevronRight /></li>
+          <li><ReceiptText />输出金额</li>
+        </ol>
+        <div class="flex flex-wrap items-center justify-center gap-5">
+          <AppButton variant="primary" class="h-10 px-5" :disabled="starting" @click="runExample">
+            <Play />{{ starting ? "正在启动…" : "运行示例" }}
+          </AppButton>
+          <RouterLink class="link first-run-cta" to="/workflows">新建或导入工作流</RouterLink>
+        </div>
+        <p class="text-muted-foreground text-sm">运行后会打开详情。示例会保存并发布，之后可以编辑或删除。</p>
+      </CardContent>
+    </Card>
+  </div>
+  <BasicPage v-else class="space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
     <template #actions>
       <span v-if="updated" class="muted">上次同步 {{ updated }}</span>
       <AppButton :disabled="refreshing" @click="refresh()">{{refreshing ? "刷新中…" : "刷新"}}</AppButton>
@@ -160,20 +221,6 @@ onUnmounted(() => {
       </span>
       <AppButton @click="refresh()">重试</AppButton>
     </div>
-
-    <Card v-if="firstRun" class="border-dashed shadow-none">
-      <CardHeader>
-        <CardTitle>从这里开始</CardTitle>
-        <CardDescription>
-          Flow 把流程编排成可发布的 DAG：编辑画布 → 发布 → 运行，在运行详情看节点、日志与输入输出；
-          外部操作结果不明时会挂起等你裁决。
-        </CardDescription>
-      </CardHeader>
-      <CardContent class="flex flex-wrap items-baseline gap-3">
-        <RouterLink class="link first-run-cta" to="/workflows">新建或导入工作流</RouterLink>
-        <span class="text-muted-foreground text-sm">从左侧「工作流」进入，点「新建」即可开始。</span>
-      </CardContent>
-    </Card>
 
     <div v-if="hasData" class="cards grid gap-3 grid-cols-2 lg:grid-cols-4">
       <Card class="gap-2 py-4 shadow-sm">
@@ -236,7 +283,7 @@ v-for="([time,count],index) in hours" :key="time" tabindex="0"
             </div>
           </div>
         </template>
-        <p v-else class="muted">{{ !loaded ? "加载中…" : hours.length ? "最近 24 个小时段没有运行" : "暂无小时统计" }}</p>
+        <p v-else class="muted">{{ hours.length ? "最近 24 个小时段没有运行" : "暂无小时统计" }}</p>
       </Card>
       <Card class="gap-2 p-5">
         <CardTitle>待处理</CardTitle>
@@ -330,8 +377,7 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
             </tbody>
           </table>
         </div>
-        <p v-if="!loaded" class="wf-empty px-6">加载中…</p>
-        <p v-else-if="!error && !recent.length" class="wf-empty px-6">{{status ? "最近记录中没有匹配项" : "暂无运行记录"}}</p>
+        <p v-if="!error && !recent.length" class="wf-empty px-6">{{status ? "最近记录中没有匹配项" : "暂无运行记录"}}</p>
       </CardContent>
     </Card>
 
@@ -365,8 +411,7 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
             </tbody>
           </table>
         </div>
-        <p v-if="!loaded" class="wf-empty px-6">加载中…</p>
-        <p v-else-if="!error && rates.length === 0" class="wf-empty px-6">暂无数据</p>
+        <p v-if="!error && rates.length === 0" class="wf-empty px-6">暂无数据</p>
       </CardContent>
     </Card>
   </BasicPage>
@@ -396,6 +441,11 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
   .attention {padding-block:6px}
   .bars > div:nth-child(19) small {display:none}
   .recent {margin-inline:10px}
+}
+
+ol li:not([aria-hidden]) svg {
+  margin: 0 auto 0.6rem;
+  color: var(--signal);
 }
 
 .first-run-cta {

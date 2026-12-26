@@ -56,6 +56,7 @@ async function checkDeployment() {
     const d = await customNodeDeployment(props.pkg.id);
     if (d.content_hash !== props.pkg.content_hash) readiness.value = "内容已变化，请刷新清单";
     else if (d.draining) readiness.value = "正在排空，暂停新调度";
+    else if (d.paused) readiness.value = "节点包已暂停，请刷新清单";
     else if (d.mode === "local") readiness.value = "本地已加载 · 派发时复核权限和内容";
     else {
       const ready = Object.keys(d.agents).filter((id) => d.agents[id] === "ready");
@@ -71,11 +72,21 @@ async function checkDeployment() {
 
 <template>
   <AppButton :disabled="disabled || busy" @click="review">审核权限</AppButton>
-  <template v-if="pkg.grant && !pkg.draining">
+  <template
+    v-if="
+      pkg.grant &&
+      !pkg.draining &&
+      !pkg.paused &&
+      pkg.origin !== 'override' &&
+      pkg.origin !== 'bundled'
+    "
+  >
     <AppButton variant="ghost" :disabled="busy || disabled" @click="checkDeployment"
       >检查调度</AppButton
     >
-    <div role="status" class="text-xs text-muted-foreground">{{ readiness }}</div>
+    <div v-if="readiness" role="status" class="w-full text-xs text-muted-foreground">
+      {{ readiness }}
+    </div>
   </template>
   <Dialog
     :open="open"

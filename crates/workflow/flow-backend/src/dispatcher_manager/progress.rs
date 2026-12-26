@@ -56,6 +56,9 @@ impl DispatcherManager {
     }
 
     pub async fn run_status(&self, run_id: &str) -> Result<serde_json::Value> {
+        if self.held_for_restore(run_id).await? {
+            return Ok(serde_json::json!({"state":"awaiting_review"}));
+        }
         let Some(row) = sqlx::query(
             "SELECT a.agent_id, a.received, a.finished, n.last_seen_ms, n.state, p.body,
                     EXISTS (SELECT 1 FROM workflow_triggers t

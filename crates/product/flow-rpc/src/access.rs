@@ -95,6 +95,7 @@ pub fn required_scope(method: &str) -> &'static str {
         "run.approve" | "run.deny" => "approve",
         "config.update"
         | "permissions.grant"
+        | "custom_nodes.set_enabled"
         | "custom_nodes.install"
         | "custom_nodes.uninstall"
         | "custom_nodes.deployment" => "admin",

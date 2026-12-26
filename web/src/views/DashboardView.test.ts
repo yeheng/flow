@@ -5,7 +5,14 @@ import { toast } from "../state/toast";
 import type { RunRecord, RunStats } from "../types";
 import DashboardView from "./DashboardView.vue";
 
+const push = vi.hoisted(() => vi.fn());
+vi.mock("vue-router", () => ({ useRouter: () => ({ push }) }));
 vi.mock("../api/flow", () => ({
+  listWorkflows: vi.fn(async () => []),
+  createWorkflow: vi.fn(),
+  updateWorkflow: vi.fn(),
+  publishWorkflow: vi.fn(),
+  startRun: vi.fn(),
   runStats: vi.fn(),
   listRuns: vi.fn(),
   approvalsList: vi.fn(async () => ({ items: [], server_time: 0 })),
@@ -16,7 +23,6 @@ vi.mock("../rpc/client", () => ({
 }));
 vi.mock("../state/editor", () => ({
   editor: { workflows: [] },
-  refreshWorkflows: vi.fn(async () => {}),
 }));
 vi.mock("../state/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -60,6 +66,37 @@ beforeEach(() => {
 
 afterEach(() => {
   wrappers.splice(0).forEach((w) => w.unmount());
+});
+
+describe("首次使用", () => {
+  beforeEach(() => {
+    vi.mocked(api.runStats).mockResolvedValue({ total: 0, by_status: {}, by_workflow: [] });
+  });
+
+  it("仅在点击后创建、发布并运行一次示例，打开对应详情", async () => {
+    vi.mocked(api.createWorkflow).mockResolvedValue("example");
+    vi.mocked(api.updateWorkflow).mockResolvedValue(1);
+    vi.mocked(api.startRun).mockResolvedValue({ run_id: "result", workflow_version: 1 });
+    const w = create();
+    await flushPromises();
+    expect(w.find(".cards").exists()).toBe(false);
+    expect(api.createWorkflow).not.toHaveBeenCalled();
+    const button = w.get("[data-slot='card-content'] button");
+    await Promise.all([button.trigger("click"), button.trigger("click")]);
+    await flushPromises();
+    expect(api.createWorkflow).toHaveBeenCalledTimes(1);
+    expect(api.publishWorkflow).toHaveBeenCalledWith("example", 1);
+    expect(api.startRun).toHaveBeenCalledWith("example", { 单价: 12, 数量: 3 }, 1, "default");
+    expect(push).toHaveBeenCalledWith("/runs/result");
+  });
+
+  it("工作流列表加载失败时不显示空工作区引导", async () => {
+    vi.mocked(api.listWorkflows).mockRejectedValueOnce(new Error("offline"));
+    const w = create();
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toContain("offline");
+    expect(w.text()).not.toContain("运行示例");
+  });
 });
 
 describe("dashboard refresh failures", () => {

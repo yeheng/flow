@@ -1,3 +1,4 @@
+import { selectedEnvironment } from "./environments";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Timeline, WorkflowDetail } from "../types";
 
@@ -342,7 +343,11 @@ describe("startRun 前置校验", () => {
     });
     vi.mocked(api.startRun).mockResolvedValueOnce({ run_id: "snapshot", workflow_version: 1 });
     vi.mocked(api.runTimeline).mockResolvedValue({ ...timeline("snapshot"), status: "succeeded" });
-    await startRun();
+    selectedEnvironment.value = "staging";
+    const started = startRun();
+    selectedEnvironment.value = "default";
+    await started;
+    expect(api.startRun).toHaveBeenCalledWith("wf-snapshot", { project: "original" }, 1, "staging");
     monitor.inputText = '{"project":"next"}';
     expect(monitor.runInput).toEqual({ project: "original" });
     await detachRun();

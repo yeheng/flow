@@ -43,6 +43,7 @@ const worker = ref<api.WorkflowAgentRun | null>(null);
 const workerLabels: Record<api.WorkflowAgentRun["state"], string> = {
   waiting_for_matching_agent: "等待匹配节点",
   assigned: "已分配",
+  awaiting_review: "恢复后等待管理员核对",
   awaiting_authorization: "等待执行授权",
   received: "已接收任务",
   execution_unknown: "等待节点重连",

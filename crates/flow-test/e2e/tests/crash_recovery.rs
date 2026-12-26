@@ -465,6 +465,11 @@ async fn a_restored_snapshot_does_nothing_until_released() {
             let invoked: Value = invoked.await.json().await.unwrap();
             let cancelled = invoked["run_id"].as_str().unwrap();
             let resumed = start_run(&client, &workflows[2], json!({})).await;
+            let mut delegated = linear_def("return input;");
+            delegated["semantics"] = json!(2);
+            delegated["runs_on"] = json!({"tags":["pool:restore"]});
+            let (workflow, _) = publish_workflow(&client, "delegated", delegated).await;
+            let queued = start_run(&client, &workflow, json!({})).await;
             let snapshot = ctx.snapshot();
 
             // 快照之后它们都发了出去，然后卷没了。
@@ -484,6 +489,10 @@ async fn a_restored_snapshot_does_nothing_until_released() {
             ctx.restore(&snapshot, &[ONE_SLOT, ("FLOW_FROZEN", "1")])
                 .await;
             let client = ctx.client().await;
+            let registry = call_json(&client, "agents.list", json!({})).await;
+            let hold = &registry["restore_holds"][0];
+            assert_eq!(hold["run_id"], queued);
+            let review = json!({"run_id":queued, "review_id":hold["review_id"]});
             for run in [&busy, cancelled, &resumed] {
                 let run = call_json(&client, "run.get.view", json!({"run_id": run})).await;
                 assert_eq!(run["run"]["status"], json!("running"), "{run}");
@@ -495,6 +504,7 @@ async fn a_restored_snapshot_does_nothing_until_released() {
                 ),
                 ("workflow.create", json!({"name": "new"})),
                 ("agents.invite", json!({"agent_id": "runner"})),
+                ("agents.confirm_restore", review.clone()),
             ] {
                 let refused = call_err(&client, method, params).await;
                 assert_eq!(refused.code(), -32012, "{method}: {refused}");
@@ -528,6 +538,15 @@ async fn a_restored_snapshot_does_nothing_until_released() {
 
             ctx.restart_with(&[ONE_SLOT]).await;
             let client = ctx.client().await;
+            let params = json!({"run_id": queued});
+            let view = call_json(&client, "run.get.view", params.clone()).await;
+            assert_eq!(view["workflow_agent"]["state"], "awaiting_review");
+            call_json(&client, "agents.confirm_restore", review).await;
+            let view = call_json(&client, "run.get.view", params).await;
+            assert_eq!(
+                view["workflow_agent"]["state"],
+                "waiting_for_matching_agent"
+            );
             // 没取消的接着跑，调用又发了一次——所以放行前要先核对。
             let run = wait_run_terminal(&client, &resumed, TIMEOUT).await;
             assert_eq!(run["run"]["status"], json!("succeeded"), "{run}");

@@ -532,6 +532,7 @@ async fn dispatch_admitted(
         | Method::AgentsOffline
         | Method::AgentsPermission
         | Method::AgentsOperations
+        | Method::AgentsConfirmRestore
         | Method::AgentsDecideOperation => {
             return crate::workflow_agents::admin(b, method, p).await
         }
@@ -927,6 +928,21 @@ async fn dispatch_admitted(
                 .map_err(invalid)?;
             return Ok(json!({"value": value}));
         }
+        Method::CustomNodesSetEnabled => {
+            if !caller.permission_admin {
+                return Err(invalid("custom-node changes require admin"));
+            }
+            b.set_custom_node_enabled(
+                text(&p, "plugin_id")?,
+                text(&p, "content_hash")?,
+                p["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| invalid("enabled must be a boolean"))?,
+                request.ok_or_else(|| invalid("request_id required"))?,
+                caller.principal.clone(),
+            )
+            .await
+        }
         Method::CustomNodesInstall => {
             if !caller.permission_admin {
                 return Err(invalid("plugin install requires admin"));
@@ -970,7 +986,28 @@ async fn dispatch_admitted(
                 .map_err(plugin_failure);
         }
         Method::CustomNodesList => {
-            return Ok(json!({"plugins": b.custom_nodes_view().await, "can_grant": caller.permission_admin}));
+            let mut plugins = b.custom_nodes_view().await;
+            for plugin in &mut plugins {
+                let labels: Vec<_> = plugin["node_types"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| match flow_domain::NodeType::parse(name) {
+                        Some(kind) => crate::node_types::descriptor(kind)["label"].clone(),
+                        None if plugin["node_types"]
+                            .as_array()
+                            .is_some_and(|types| types.len() == 1)
+                            && plugin["name"] != plugin["id"] =>
+                        {
+                            plugin["name"].clone()
+                        }
+                        None => json!(name),
+                    })
+                    .collect();
+                plugin["node_labels"] = json!(labels);
+            }
+            return Ok(json!({"plugins": plugins, "can_grant": caller.permission_admin}));
         }
         Method::CustomNodesDeployment => {
             if !caller.permission_admin {
@@ -1032,7 +1069,9 @@ async fn dispatch_admitted(
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 request.ok_or_else(|| invalid("request_id required"))?,
-                p.get("content_hash").map(|_| text(&p, "content_hash")).transpose()?,
+                p.get("content_hash")
+                    .map(|_| text(&p, "content_hash"))
+                    .transpose()?,
             )
             .await
         }

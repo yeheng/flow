@@ -1186,6 +1186,9 @@ impl JournalBackend {
         let plugins =
             crate::policy::freeze_custom_nodes(self, plugin_types, agent_plugin_id).await?;
         if !regression_run {
+            if let Some(id) = plugins.paused {
+                return Err(flow_journal::Error::Forbidden(format!("节点包 {id} 已暂停")).into());
+            }
             if let Some(plugin_id) = plugins.draining.first() {
                 return Err(flow_journal::Error::Conflict(format!(
                     "plugin {plugin_id} is draining"
@@ -1212,6 +1215,10 @@ impl JournalBackend {
                 // 而不是按旧快照执行一次已经不该发生的调用。
                 if config["enabled"] != true
                     || config["workflow_id"] != workflow_id
+                    || config["environment_id"]
+                        .as_str()
+                        .filter(|id| *id != "default")
+                        != environment_id
                     || (source == "schedule" && config["input"] != request["input"])
                 {
                     return Err(invalid("trigger disabled or changed before commit"));
@@ -2090,6 +2097,50 @@ mod atomic_command_tests {
 mod environment_tests {
     use super::*;
     #[tokio::test]
+    async fn toggle_webhook_after_publishing_new_version() {
+        let root = tempfile::tempdir().unwrap();
+        let b = JournalBackend::open(root.path(), Default::default())
+            .await
+            .unwrap();
+        let make = |id: &str| {
+            json!({
+                "semantics": 2,
+                "nodes": [{"id":id,"type":"start"},{"id":"e","type":"end"}],
+                "edges": [{"from":id,"to":"e"}],
+            })
+        };
+        let wf = b
+            .workflow_import("cold", make("start1"), true, None)
+            .await
+            .unwrap();
+        let id = wf.result["workflow_id"].as_str().unwrap();
+        b.config_change(
+            "webhook.change",
+            EventKind::WebhookChanged,
+            "tok",
+            json!({
+                "workflow_id":id,"enabled":true,"invoke_version":1,"invoke_key_hash":"a".repeat(64)
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        b.workflow_update(id, make("start2"), None).await.unwrap();
+        b.workflow_publish(id, 2, None).await.unwrap();
+        for enabled in [false, true] {
+            let args = json!({"token":"tok","enabled":enabled});
+            let cmd = ProductCommand::parse("webhook.set_enabled", &args).unwrap();
+            b.product_command(cmd, &args, if enabled { "enable" } else { "disable" })
+                .await
+                .unwrap();
+            let config = b.webhook_config("tok").await.unwrap();
+            assert_eq!(config["enabled"], enabled);
+            assert_eq!(config["invoke_version"], 1);
+        }
+        b.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn runs_pin_revision_and_block_deletion() {
         let dir = flow_test_support::io::TempDir::new("environment-runs");
         let b = JournalBackend::open(dir.path(), Default::default())
@@ -2189,6 +2240,24 @@ mod environment_tests {
                 .result,
             trigger.result
         );
+        // 模拟预检读到 dev 后，提交前配置已切回 default。
+        assert!(b
+            .start_with_regression(
+                id,
+                None,
+                Value::Null,
+                "schedule",
+                Some("timer"),
+                Some("tick-2"),
+                None,
+                None,
+                None,
+                Some("dev")
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("trigger disabled or changed"));
         let next = b
             .trigger_start("schedule", "timer", "tick-2", Value::Null)
             .await

@@ -1,5 +1,7 @@
 # flow 运维手册
 
+个人电脑上直接使用 Flow，见[桌面版安装与第一次运行](../README.md)。桌面版随应用启动和退出。
+
 > 状态：**当前代码实际语义**（2026-12-25）。设计与语义见 [DESIGN.md](DESIGN.md)；
 > 本文只讲**怎么部署、怎么跑、坏了怎么办**。业务接口、回归和证据资产工具见 [EXECUTION.md](EXECUTION.md)。
 > 给多个团队各部署一个工作区，见 [KUBERNETES.md](KUBERNETES.md)。
@@ -130,6 +132,7 @@ SQLite 同时恢复注册、分配、待投递命令和已回传事实。离线�
 在执行时由 master 按权限即时提供。每次外部操作都要 master 当场授权，断网期间一律等待；
 离线许可只覆盖不碰外部系统的步骤。已经发出的操作不受断网影响，Runner 会收完结果，
 重连后回传。交接按轮询进行，所以委托的 Run 开始和结束各多几秒，步骤之间没有额外延迟。
+远程操作的审批期限从首次申请计算，重试与重启不延长。升级前缺少截止时间的待审批请求按过期处理。
 运行详情显示分配状态。已同步的节点和审计事实通过 `run.agent_facts` 按游标读取。
 
 ### 1.3 部署自定义节点
@@ -461,9 +464,9 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 
 1. 用 `FLOW_FROZEN=1` 启动。此时只能查看和取消 run：不派发、不触发定时任务、不接 Runner，
    `/invoke` 和 `/hooks` 返回 503。
-2. 逐个看没结束的 run。详情页标着 Runner 名称的不用管，放行后 Runner 会补上之后的进度。
-   其余的到对方系统核对：备份之后又往前走了的就取消，没有就留着。
-3. 去掉 `FLOW_FROZEN`，重新启动。
+2. 逐个核对未结束的 Run，包括快照中还没分配 Runner 的任务。先停掉旧 Master，核对所有可能接手的 Runner 和下游系统。快照之后可能已改派、签发离线许可或产生外部操作。无法排除重复执行时取消根 Run。取消不会撤回已发出的外部操作或离线许可。
+3. 去掉 `FLOW_FROZEN` 并重启。本地 Run 恢复执行。委托给 Runner 的 Run 继续等待核对，普通重启不会解除等待。
+4. 管理员用 `flow-cli journal agents list` 查看 `restore_holds`。确认可以安全继续后，用 `flow-cli journal agents confirm-restore RUN_ID REVIEW_ID` 逐条放行。每次冻结启动都会换发核对编号。待核对期间保留配套的 `workflow-dispatch.sqlite`，不要降级到不识别核对状态的程序。
 
 冻结期间错过的定时触发，放行后最多补最近一次。备份之后、冻结之前的不补，因为分不清是否已经触发过。
 
@@ -564,7 +567,7 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 
 ### 9.1 SQLite 存储格式
 
-本地业务库为 flow.sqlite，格式版本 4。旧 JSONL/派生库目录不自动转换。SQLite v3 使用 `flow-journal-tool upgrade OLD NEW` 离线复制到新目录，源目录不修改；升级后执行 `check-projection` 再切换数据目录。完整结构与恢复契约见 [ADR 0002](adr/0002-sqlite-persistence.md)。
+本地业务库为 `flow.sqlite`，格式版本 5。v4 库不能直接打开，当前升级工具仅支持 v3。旧 JSONL/派生库目录不自动转换。SQLite v3 使用 `flow-journal-tool upgrade OLD NEW` 离线复制到新目录，源目录不修改；升级后执行 `check-projection` 再切换数据目录。完整结构与恢复契约见 [ADR 0002](adr/0002-sqlite-persistence.md)。
 
 ### 9.2 协议版本
 

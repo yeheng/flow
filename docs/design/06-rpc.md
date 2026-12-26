@@ -6,16 +6,16 @@
 
 ### 11.1 方法面
 
-`flow-rpc/src/journal_v2.rs` 注册 **83 个方法** + 2 个订阅（`run.subscribe`、`services.subscribe`）。
+`flow-rpc/src/journal_v2.rs` 注册 **85 个方法** + 2 个订阅（`run.subscribe`、`services.subscribe`）。
 所有方法共用一个入口：`flow_dto::rpc::Method` 目录和 `admit_call` 准入门。
 
-方法按访问性质分两张清单——`READ_METHODS` 39 项 / `WRITE_METHODS` 44 项。
+方法按访问性质分两张清单——`READ_METHODS` 39 项 / `WRITE_METHODS` 46 项。
 **09 权限模型引入了分档**：`FLOW_JOURNAL_TOKEN` 恒为隐式 admin key；
 `[[api_keys]]` 按 scope 裁决（读=read，写=write，`run.approve/deny`=approve，
 `config.update` / `permissions.grant` / `custom_nodes.install` / `uninstall` /
 `deployment` / `agents.*`=admin；审批 key 无法写 workflow，见 09 §9/§13.4）。
 `agents.list` 和 `agents.operations` 在目录里是读方法，档位仍是 admin：它们是
-Runner 管理面板的一部分。
+Runner 管理面板的一部分。冻结恢复后，`agents.list` 返回 `restore_holds`。解冻后管理员可用 `agents.confirm_restore` 提交 `run_id` 和本次冻结的 `review_id` 逐条放行。
 **权限块变更另需 admin**：非 admin 主体提交的 `workflow.update` / `workflow.import`
 若改变权限摘要，一律 `-32020`（09 §9）。
 key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不用重启，

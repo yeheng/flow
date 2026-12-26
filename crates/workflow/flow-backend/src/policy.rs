@@ -108,6 +108,7 @@ pub(crate) struct FrozenCustomNodes {
     pub ceilings: Vec<flow_dto::permission::PluginCeiling>,
     pub projections: Vec<AgentPluginSnapshot>,
     pub draining: BTreeSet<String>,
+    pub paused: Option<String>,
 }
 
 /// Resolve runtime identity and grants from one discovery result for the run closure.
@@ -123,11 +124,15 @@ pub(crate) async fn freeze_custom_nodes(
             ceilings: Vec::new(),
             projections: Vec::new(),
             draining: BTreeSet::new(),
+            paused: None,
         });
     }
     let agent_plugin_id = agent_plugin_id.map(str::to_owned);
-    let defaults = backend.custom_node_defaults();
+    let executor = backend.custom_node_executor();
     let (bindings, identities, projections, draining) = tokio::task::spawn_blocking(move || {
+        let defaults = crate::custom_node_catalog::default_routes(executor.as_deref(), |key| {
+            std::env::var_os(key)
+        });
         let snapshot = crate::custom_node_registry::installed_snapshot_with_defaults(&defaults);
         let plugins: Vec<_> = snapshot
             .rows
@@ -148,7 +153,7 @@ pub(crate) async fn freeze_custom_nodes(
             };
             let Some(id) = id else { continue };
             let Some(identity) =
-                crate::custom_node_registry::bundled_or_discovered_with_plugins(id, &plugins)
+                crate::custom_node_registry::resolved_identity(id, &plugins, executor.as_deref())
             else {
                 continue;
             };
@@ -201,9 +206,10 @@ pub(crate) async fn freeze_custom_nodes(
     .await
     .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))?
     .map_err(|error| crate::journal::JournalError::Storage(error.to_string()))?;
-    let state_ceilings = backend
+    let (state_ceilings, paused) = backend
         .inspect(|state| {
-            identities
+            let mut paused = None;
+            let ceilings = identities
                 .iter()
                 .filter_map(|(plugin_id, identity)| {
                     // I35：只认 (plugin_id, 当前内容哈希) 的精确授予——
@@ -216,6 +222,9 @@ pub(crate) async fn freeze_custom_nodes(
                             &identity.content_hash,
                         ))
                         .cloned()?;
+                    if grant.paused {
+                        paused = Some(plugin_id.clone());
+                    }
                     let allow = if grant.legacy_confirmed {
                         Action::ALL
                             .iter()
@@ -236,10 +245,12 @@ pub(crate) async fn freeze_custom_nodes(
                         allow,
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (ceilings, paused)
         })
         .await;
     Ok(FrozenCustomNodes {
+        paused,
         bindings,
         ceilings: state_ceilings,
         projections,

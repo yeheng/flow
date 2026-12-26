@@ -25,9 +25,14 @@ use serde_json::Value;
 ///   本质上就是一次手动启动；regress 额外带上 baseline 以区分不同基线。
 /// - `run.cancel` / `run.signal` / `run.adjudicate` 按 `run_id` 定位，
 ///   同一 run 上的同类操作天然幂等。
+/// - permissions.grant 按节点包 ID 隔离。
 /// - 其余方法用方法名本身作为作用域。
 pub fn command_scope(method: &str, params: &Value) -> String {
     match method {
+        "permissions.grant" => format!(
+            "permissions.grant:{}",
+            params["plugin_id"].as_str().unwrap_or("")
+        ),
         "run.start" => "run.start:manual:".into(),
         "run.regress" => format!(
             "run.start:manual:regression:{}",
@@ -120,6 +125,7 @@ methods! {
         PermissionsAuditPage => "permissions.audit.page",
     }
     write {
+        CustomNodesSetEnabled => "custom_nodes.set_enabled",
         CustomNodesInstall => "custom_nodes.install",
         CustomNodesUninstall => "custom_nodes.uninstall",
         AgentsInvite => "agents.invite",
@@ -130,6 +136,7 @@ methods! {
         AgentsRotate => "agents.rotate",
         AgentsOffline => "agents.offline",
         AgentsPermission => "agents.permission",
+        AgentsConfirmRestore => "agents.confirm_restore",
         AgentsDecideOperation => "agents.decide_operation",
         ServicesStart => "services.start",
         ServicesStop => "services.stop",

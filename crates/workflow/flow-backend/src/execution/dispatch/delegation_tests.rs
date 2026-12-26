@@ -259,20 +259,19 @@ async fn draining_holds_a_new_operation() {
 #[tokio::test]
 async fn disconnect_after_authorization_delays_the_same_permit() {
     let _scenario = SCENARIO.lock().await;
-    let gates = fault::register(&["auth_persist:after"]);
     let mut dispatch = Dispatch::start().await;
+    // Concurrent dispatches can reach the global checkpoint before this run commits.
+    let point = format!("auth_persist:after:{}", dispatch.run_id);
+    let gates = fault::register(&[&point]);
     let online = dispatch.delegated.stay_online(&dispatch.run_id).await;
     dispatch.request_operation("op").await;
     answer(dispatch.credentials_call().await, 200);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        fault::wait_reached("auth_persist:after"),
-    )
-    .await
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), fault::wait_reached(&point))
+        .await
+        .unwrap();
     drop(online);
     dispatch.delegated.disconnect(&dispatch.run_id).await;
-    gates["auth_persist:after"].send_replace(false);
+    gates[&point].send_replace(false);
 
     dispatch.assert_waiting().await;
     let authorized = dispatch.run().await.nodes["n"].operation.clone().unwrap();

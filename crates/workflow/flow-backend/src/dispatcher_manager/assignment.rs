@@ -19,9 +19,64 @@ enum OfferPlan {
 }
 
 impl DispatcherManager {
+    pub(super) async fn held_for_restore(&self, run: &str) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM workflow_restore_holds WHERE run_id=?)",
+            )
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await?,
+        )
+    }
+
+    pub async fn restore_holds(&self) -> Result<Vec<serde_json::Value>> {
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT run_id, review_id, agent_id FROM workflow_restore_holds
+             LEFT JOIN workflow_assignments USING (run_id) ORDER BY run_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(run_id, review_id, agent_id)| {
+                serde_json::json!({
+                    "run_id": run_id, "review_id": review_id, "agent_id": agent_id
+                })
+            })
+            .collect())
+    }
+
+    pub async fn confirm_restore(
+        &self,
+        backend: &JournalBackend,
+        run: &str,
+        review: &str,
+    ) -> Result<()> {
+        let _assignment = backend.workflow_assignment.lock().await;
+        if backend.frozen()
+            || !backend
+                .run_status(run)
+                .await?
+                .is_some_and(|s| !s.terminal())
+        {
+            return Err(DispatchError::Conflict("restored run cannot be released"));
+        }
+        let changed =
+            sqlx::query("DELETE FROM workflow_restore_holds WHERE run_id=? AND review_id=?")
+                .bind(run)
+                .bind(review)
+                .execute(&self.pool)
+                .await?;
+        if changed.rows_affected() == 0 {
+            return Err(DispatchError::Conflict("unknown or stale restore review"));
+        }
+        Ok(())
+    }
+
     pub async fn assigned_run(&self, credential: &str, assignment: &str) -> Result<String> {
         sqlx::query_scalar(
-            "SELECT run_id FROM workflow_assignments WHERE assignment_id = ? AND received = 1
+            "SELECT run_id FROM workflow_released_assignments WHERE assignment_id = ? AND received = 1
              AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                               AND state IN ('active','draining'))",
         )
@@ -49,7 +104,7 @@ impl DispatcherManager {
     pub async fn outstanding_runs(&self, credential: &str) -> Result<Vec<String>> {
         let id = self.authenticate(credential).await?;
         Ok(sqlx::query_scalar(
-            "SELECT run_id FROM workflow_assignments WHERE agent_id = ? AND received = 1 AND finished = 0
+            "SELECT run_id FROM workflow_released_assignments WHERE agent_id = ? AND received = 1 AND finished = 0
              ORDER BY assignment_id",
         )
         .bind(id)
@@ -72,7 +127,7 @@ impl DispatcherManager {
         // last slot. Fetch capacity and receipt state for this identity only.
         let row = sqlx::query(
             "SELECT state, labels, slot_limit, report, last_seen_ms,
-                    (SELECT bundle FROM workflow_assignments
+                    (SELECT bundle FROM workflow_released_assignments
                      WHERE agent_id = a.agent_id AND received = 0 AND finished = 0
                      ORDER BY assignment_id LIMIT 1) AS outstanding,
                     (SELECT count(*) FROM workflow_assignments
@@ -176,6 +231,9 @@ impl DispatcherManager {
                         .is_some_and(|r| !r.terminal() && r.last_run_seq == seq))
                 })
                 .await?;
+            if backend.frozen() {
+                return Ok(None);
+            }
             if !unchanged {
                 continue;
             }
@@ -276,6 +334,8 @@ impl DispatcherManager {
                 SELECT 1 FROM workflow_execution_policies
                 WHERE agent_id = ? AND workflow_id = ? AND allowed = 1
             ) AND NOT EXISTS (
+                SELECT 1 FROM workflow_restore_holds WHERE run_id = ?
+            ) AND NOT EXISTS (
                 SELECT 1 FROM workflow_assignment_rejections
                 WHERE run_id = ? AND agent_id = ? AND (report IS NULL OR report = ?)
             ) AND (
@@ -285,6 +345,7 @@ impl DispatcherManager {
         )
         .bind(agent)
         .bind(&run.workflow_id)
+        .bind(&run.run_id)
         .bind(&run.run_id)
         .bind(agent)
         .bind(report)
@@ -387,6 +448,7 @@ impl DispatcherManager {
         let rejected: Option<(String, String)> = sqlx::query_as(
             "DELETE FROM workflow_assignments
              WHERE assignment_id = ? AND received = 0 AND finished = 0
+               AND run_id NOT IN (SELECT run_id FROM workflow_restore_holds)
                AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                                AND report = ? AND state IN ('active','draining'))
              RETURNING run_id, agent_id",
@@ -416,6 +478,7 @@ impl DispatcherManager {
     pub async fn acknowledge(&self, credential: &str, assignment: &str) -> Result<()> {
         let changed = sqlx::query(
             "UPDATE workflow_assignments SET received = 1 WHERE assignment_id = ?
+             AND run_id NOT IN (SELECT run_id FROM workflow_restore_holds)
              AND agent_id = (SELECT agent_id FROM workflow_agents WHERE credential_hash = ?
                               AND state IN ('active','draining'))",
         )
