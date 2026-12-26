@@ -177,17 +177,18 @@ jobs:
       - name: test
         run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
 
-  # macOS 腿：不挡发布。步骤与 plugin-test 相同，改动要同步。
+  # macOS ARM64 运行器容量不足时，任务尚未启动就会被取消。
+  # 插件测试、发行包和桌面端统一使用 Intel 运行器，ARM64 产物交叉编译。
   plugin-test-macos:
-    name: plugin crates (macos-latest)
-    runs-on: macos-latest
+    name: plugin crates (macos-26-intel)
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: plugin-macos-latest
+          key: plugin-macos-26-intel
       - name: test
         run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
 
@@ -325,10 +326,10 @@ jobs:
 
   # ---- macOS 的服务端、CLI 与 Runner 二进制 ----
   # 不挡发布（理由同 plugin-test）。步骤与 build 相同，只留下 macOS 用得上的，
-  # 改动要同步。macos-13 Intel runner 已退役：aarch64 原生编，x86_64 在 arm 机上交叉编。
+  # 改动要同步。x86_64 原生编译，aarch64 交叉编译。
   build-macos:
     name: build (${{ matrix.target }})
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -430,7 +431,7 @@ jobs:
       matrix:
         include:
           - name: macos-aarch64
-            runner: macos-latest
+            runner: macos-26-intel
             target: aarch64-apple-darwin
             bundles: app
           - name: windows-x86_64

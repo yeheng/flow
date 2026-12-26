@@ -86,13 +86,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 与 CI 共用 Intel 运行器镜像，按 target 交叉编译 ARM64 应用和随包二进制。
           - name: macos-aarch64
-            runner: macos-latest
+            runner: macos-26-intel
             target: aarch64-apple-darwin
             bundles: app
-          # macos-13 的 Intel runner 已退役，Intel 包在 arm 机器上交叉编译。
           - name: macos-x86_64
-            runner: macos-latest
+            runner: macos-26-intel
             target: x86_64-apple-darwin
             bundles: app
           - name: windows-x86_64
