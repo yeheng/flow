@@ -919,9 +919,8 @@ mod tests {
         // fresh turn starts — it just never finishes on the pending
         // provider, so the timeout elapsing is the pass condition.
         drop(first);
-        let mut third = Box::pin(host.run_turn("third", |_ev| {}));
-        let raced =
-            tokio::time::timeout(std::time::Duration::from_millis(200), third.as_mut()).await;
+        let third = host.run_turn("third", |_ev| {});
+        let raced = tokio::time::timeout(std::time::Duration::from_millis(200), third).await;
         assert!(
             raced.is_err(),
             "third turn should be in flight, not rejected"

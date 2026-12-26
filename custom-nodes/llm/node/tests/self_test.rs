@@ -38,6 +38,11 @@ async fn mock_server(response: &'static str) -> (String, tokio::task::JoinHandle
 
 async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
     let mut config = SpawnConfig::new(plugin_bin());
+    // SDK 会清空环境，和生产执行器一样为 Windows 网络栈保留 SystemRoot。
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        config = config.env("SystemRoot", root);
+    }
     config.new_session = false;
     // 非 unix 回连承载必须提供会话令牌（生产 spawn 同款），否则 spawn 失败。
     config.challenge =
@@ -154,10 +159,10 @@ async fn happy_path_returns_binary_frames_then_digest() {
                "credential": "sk-test", "timeout_ms": 5000}),
     )
     .await;
-    server.await.unwrap();
-
+    // 连接失败时 mock 还在 accept，先检查 RPC 结果再等待服务端退出。
     match message {
         Message::Response(response) => {
+            assert!(response.error.is_none(), "{:?}", response.error);
             let result = response.result.expect("成功响应");
             assert_eq!(result["status"], 200);
             assert_eq!(result["body_bytes"], body.len() as u64);
@@ -174,6 +179,7 @@ async fn happy_path_returns_binary_frames_then_digest() {
         other => panic!("期望成功响应：{other:?}"),
     }
     session.shutdown().await.unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -222,12 +228,13 @@ async fn no_redirect_following() {
     let (url, server) = mock_server(response).await;
     let mut session = open_plugin().await;
     let (message, _) = invoke(&mut session, json!({"method": "GET", "url": url})).await;
-    server.await.unwrap();
     match message {
         Message::Response(response) => {
+            assert!(response.error.is_none(), "{:?}", response.error);
             assert_eq!(response.result.expect("result")["status"], 302);
         }
         other => panic!("{other:?}"),
     }
     session.shutdown().await.unwrap();
+    server.await.unwrap();
 }

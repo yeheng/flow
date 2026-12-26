@@ -30,11 +30,18 @@ expect() {
   "$@" > "$WORK/out" 2>&1 || fail "$*"
   grep -q -- "$text" "$WORK/out" || fail "输出里没有「${text}」：$*"
 }
-# 命令必须失败，而且输出里要有给定的文字。
+# 返回失败让 eventually 能等到权限变更生效，单独调用时由 set -e 终止脚本。
 refuse() {
   local why=$1; shift
-  if "$@" > "$WORK/out" 2>&1; then fail "本应被拒绝：$*"; fi
-  grep -q -- "$why" "$WORK/out" || fail "失败原因里没有「${why}」：$*"
+  if "$@" > "$WORK/refused" 2>&1; then
+    echo "本应被拒绝：$*" >&2
+  elif grep -q -- "$why" "$WORK/refused"; then
+    return 0
+  else
+    echo "失败原因里没有「${why}」：$*" >&2
+  fi
+  cat "$WORK/refused" >&2
+  return 1
 }
 eventually() { for _ in $(seq 1 30); do if "$@" > "$WORK/out" 2>&1; then return; fi; sleep 0.5; done; fail "等不到：$*"; }
 # 流水线怎么部署，这里就怎么部署：用没有删除权限的账号。

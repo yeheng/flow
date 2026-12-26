@@ -158,7 +158,10 @@ pub struct CacheStats {
 impl CacheStats {
     /// `cache_read / input` over the session; `None` before any usage.
     pub fn hit_rate(&self) -> Option<f64> {
-        (self.input_tokens > 0).then(|| self.cache_read_tokens as f64 / self.input_tokens as f64)
+        if self.input_tokens == 0 {
+            return None;
+        }
+        Some(self.cache_read_tokens as f64 / self.input_tokens as f64)
     }
 }
 

@@ -109,163 +109,6 @@ pub async fn build_headless(
     Ok(host.with_stream_fn(stream_fn))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::settings::{EnvSettings, LlmGroup};
-    use tokio::sync::Mutex;
-
-    /// 三个 headless 测试都做进程 env 手术；并行会互相践踏（restore 回
-    /// 旧值可能覆盖另一个测试刚设置的值）。串行化本模块内的测试。
-    static ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
-    fn scratch() -> tempfile::TempDir {
-        tempfile::tempdir().expect("scratch dir")
-    }
-
-    fn env_snapshot(names: &[&str]) -> Vec<(String, Option<std::ffi::OsString>)> {
-        names
-            .iter()
-            .map(|n| (n.to_string(), std::env::var_os(n)))
-            .collect()
-    }
-
-    fn env_restore(snapshot: Vec<(String, Option<std::ffi::OsString>)>) {
-        for (name, value) in snapshot {
-            match value {
-                Some(v) => std::env::set_var(&name, v),
-                None => std::env::remove_var(&name),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn headless_refuses_env_borne_key() {
-        let roots = scratch();
-        let saved = env_snapshot(&["CONGA_LLM_KEY"]);
-        let _guard = ENV_LOCK.lock().await;
-        std::env::set_var("CONGA_LLM_KEY", "sk-env");
-        let err = headless_prepare(roots.path(), roots.path()).unwrap_err();
-        assert!(err.to_string().contains("CONGA_LLM_KEY"), "{err}");
-        env_restore(saved);
-    }
-
-    #[tokio::test]
-    async fn headless_pins_state_root_and_project_dir() {
-        let roots = scratch();
-        let project = scratch();
-        let saved = env_snapshot(&["CONGA_CONFIG_DIR", "CONGA_PROJECT_DIR", "CONGA_LLM_KEY"]);
-        let _guard = ENV_LOCK.lock().await;
-        std::env::remove_var("CONGA_LLM_KEY");
-        headless_prepare(roots.path(), project.path()).unwrap();
-        assert_eq!(
-            agent_core::storage::config_dir(),
-            roots.path().join("conga")
-        );
-        assert_eq!(crate::project_dir(), project.path());
-        env_restore(saved);
-    }
-
-    #[tokio::test]
-    async fn headless_with_takes_typed_config_and_restores_env_pins() {
-        let roots = scratch();
-        let saved = env_snapshot(&["CONGA_CONFIG_DIR", "CONGA_PROJECT_DIR", "CONGA_LLM_KEY"]);
-        let _guard = ENV_LOCK.lock().await;
-        std::env::remove_var("CONGA_LLM_KEY");
-        let spec = HeadlessSpec {
-            base_url: "https://inline.example/v1".into(),
-            model: "inline-model".into(),
-            api: "openai".into(),
-            proxy: None,
-            max_turns: Some(9),
-            max_tool_calls_per_turn: None,
-            max_tokens: Some(1234),
-            tool_timeout_secs: None,
-        };
-        let session = build_headless_with(
-            "sk-inline",
-            &spec,
-            roots.path(),
-            roots.path(),
-            Mode::FullAuto,
-        )
-        .await
-        .expect("inline headless assembly");
-        // 钉根在位（turn 进行中懒读的路径都落在 roots 内）
-        assert_eq!(
-            agent_core::storage::config_dir(),
-            roots.path().join("conga")
-        );
-        assert_eq!(crate::project_dir(), roots.path());
-        // 毒化 settings 不生效（stream_fn 注入缝与 env 变体同一条）
-        let poisoned = EnvSettings {
-            llm: Some(LlmGroup {
-                base_url: "https://settings.example/v1".into(),
-                api_key: "sk-settings".into(),
-                model: "settings-model".into(),
-                api: "openai".into(),
-            }),
-            fast_llm: None,
-            system_prompt: None,
-            max_tokens: None,
-        };
-        let (cfg, _) = session.host.resolve_turn_provider(&poisoned);
-        assert_eq!(cfg.provider.model, "inline-model");
-        assert_eq!(cfg.provider.base_url, "https://inline.example/v1");
-        assert_eq!(cfg.provider.api_key, "sk-inline");
-        assert_eq!(cfg.tunables.max_turns, 9);
-        assert_eq!(cfg.tunables.max_tokens, 1234);
-        drop(session);
-        // pin 释放后环境恢复
-        assert_ne!(
-            agent_core::storage::config_dir(),
-            roots.path().join("conga")
-        );
-        env_restore(saved);
-    }
-
-    #[tokio::test]
-    async fn headless_settings_file_cannot_reach_the_provider() {
-        // The poison: a settings override that would win on the CLI path.
-        let poisoned = EnvSettings {
-            llm: Some(LlmGroup {
-                base_url: "https://settings.example/v1".into(),
-                api_key: "sk-settings".into(),
-                model: "settings-model".into(),
-                api: "openai".into(),
-            }),
-            fast_llm: None,
-            system_prompt: Some("# hijacked\n".into()),
-            max_tokens: Some(1),
-        };
-        let roots = scratch();
-        let saved = env_snapshot(&[
-            "CONGA_CONFIG_DIR",
-            "CONGA_PROJECT_DIR",
-            "CONGA_LLM_KEY",
-            "CONGA_LLM_BASE_URL",
-            "CONGA_LLM_MODEL",
-            "CONGA_LLM_API",
-        ]);
-        let _guard = ENV_LOCK.lock().await;
-        std::env::remove_var("CONGA_LLM_KEY");
-        std::env::set_var("CONGA_LLM_BASE_URL", "https://env.example/v1");
-        std::env::set_var("CONGA_LLM_MODEL", "env-model");
-        std::env::remove_var("CONGA_LLM_API");
-        headless_prepare(roots.path(), roots.path()).unwrap();
-        let host = build_headless("sk-param", roots.path(), Mode::FullAuto)
-            .await
-            .expect("headless assembly");
-        // With stream_fn injected, resolve_turn_provider short-circuits to
-        // the assembled cfg — even when handed poisoned settings directly.
-        let (cfg, _) = host.resolve_turn_provider(&poisoned);
-        assert_eq!(cfg.provider.model, "env-model");
-        assert_eq!(cfg.provider.base_url, "https://env.example/v1");
-        assert_eq!(cfg.provider.api_key, "sk-param");
-        env_restore(saved);
-    }
-}
-
 // ---- in-process variant (flow-executor inline execution) ----
 
 /// RAII pin for the lazily-read global knobs conga consults mid-turn
@@ -482,4 +325,161 @@ pub async fn build_headless_with(
         host: host.with_stream_fn(stream_fn),
         _pin: pin,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{EnvSettings, LlmGroup};
+    use tokio::sync::Mutex;
+
+    /// 三个 headless 测试都做进程 env 手术；并行会互相践踏（restore 回
+    /// 旧值可能覆盖另一个测试刚设置的值）。串行化本模块内的测试。
+    static ENV_LOCK: Mutex<()> = Mutex::const_new(());
+
+    fn scratch() -> tempfile::TempDir {
+        tempfile::tempdir().expect("scratch dir")
+    }
+
+    fn env_snapshot(names: &[&str]) -> Vec<(String, Option<std::ffi::OsString>)> {
+        names
+            .iter()
+            .map(|n| (n.to_string(), std::env::var_os(n)))
+            .collect()
+    }
+
+    fn env_restore(snapshot: Vec<(String, Option<std::ffi::OsString>)>) {
+        for (name, value) in snapshot {
+            match value {
+                Some(v) => std::env::set_var(&name, v),
+                None => std::env::remove_var(&name),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn headless_refuses_env_borne_key() {
+        let roots = scratch();
+        let saved = env_snapshot(&["CONGA_LLM_KEY"]);
+        let _guard = ENV_LOCK.lock().await;
+        std::env::set_var("CONGA_LLM_KEY", "sk-env");
+        let err = headless_prepare(roots.path(), roots.path()).unwrap_err();
+        assert!(err.to_string().contains("CONGA_LLM_KEY"), "{err}");
+        env_restore(saved);
+    }
+
+    #[tokio::test]
+    async fn headless_pins_state_root_and_project_dir() {
+        let roots = scratch();
+        let project = scratch();
+        let saved = env_snapshot(&["CONGA_CONFIG_DIR", "CONGA_PROJECT_DIR", "CONGA_LLM_KEY"]);
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("CONGA_LLM_KEY");
+        headless_prepare(roots.path(), project.path()).unwrap();
+        assert_eq!(
+            agent_core::storage::config_dir(),
+            roots.path().join("conga")
+        );
+        assert_eq!(crate::project_dir(), project.path());
+        env_restore(saved);
+    }
+
+    #[tokio::test]
+    async fn headless_with_takes_typed_config_and_restores_env_pins() {
+        let roots = scratch();
+        let saved = env_snapshot(&["CONGA_CONFIG_DIR", "CONGA_PROJECT_DIR", "CONGA_LLM_KEY"]);
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("CONGA_LLM_KEY");
+        let spec = HeadlessSpec {
+            base_url: "https://inline.example/v1".into(),
+            model: "inline-model".into(),
+            api: "openai".into(),
+            proxy: None,
+            max_turns: Some(9),
+            max_tool_calls_per_turn: None,
+            max_tokens: Some(1234),
+            tool_timeout_secs: None,
+        };
+        let session = build_headless_with(
+            "sk-inline",
+            &spec,
+            roots.path(),
+            roots.path(),
+            Mode::FullAuto,
+        )
+        .await
+        .expect("inline headless assembly");
+        // 钉根在位（turn 进行中懒读的路径都落在 roots 内）
+        assert_eq!(
+            agent_core::storage::config_dir(),
+            roots.path().join("conga")
+        );
+        assert_eq!(crate::project_dir(), roots.path());
+        // 毒化 settings 不生效（stream_fn 注入缝与 env 变体同一条）
+        let poisoned = EnvSettings {
+            llm: Some(LlmGroup {
+                base_url: "https://settings.example/v1".into(),
+                api_key: "sk-settings".into(),
+                model: "settings-model".into(),
+                api: "openai".into(),
+            }),
+            fast_llm: None,
+            system_prompt: None,
+            max_tokens: None,
+        };
+        let (cfg, _) = session.host.resolve_turn_provider(&poisoned);
+        assert_eq!(cfg.provider.model, "inline-model");
+        assert_eq!(cfg.provider.base_url, "https://inline.example/v1");
+        assert_eq!(cfg.provider.api_key, "sk-inline");
+        assert_eq!(cfg.tunables.max_turns, 9);
+        assert_eq!(cfg.tunables.max_tokens, 1234);
+        drop(session);
+        // pin 释放后环境恢复
+        assert_ne!(
+            agent_core::storage::config_dir(),
+            roots.path().join("conga")
+        );
+        env_restore(saved);
+    }
+
+    #[tokio::test]
+    async fn headless_settings_file_cannot_reach_the_provider() {
+        // The poison: a settings override that would win on the CLI path.
+        let poisoned = EnvSettings {
+            llm: Some(LlmGroup {
+                base_url: "https://settings.example/v1".into(),
+                api_key: "sk-settings".into(),
+                model: "settings-model".into(),
+                api: "openai".into(),
+            }),
+            fast_llm: None,
+            system_prompt: Some("# hijacked\n".into()),
+            max_tokens: Some(1),
+        };
+        let roots = scratch();
+        let saved = env_snapshot(&[
+            "CONGA_CONFIG_DIR",
+            "CONGA_PROJECT_DIR",
+            "CONGA_LLM_KEY",
+            "CONGA_LLM_BASE_URL",
+            "CONGA_LLM_MODEL",
+            "CONGA_LLM_API",
+        ]);
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("CONGA_LLM_KEY");
+        std::env::set_var("CONGA_LLM_BASE_URL", "https://env.example/v1");
+        std::env::set_var("CONGA_LLM_MODEL", "env-model");
+        std::env::remove_var("CONGA_LLM_API");
+        headless_prepare(roots.path(), roots.path()).unwrap();
+        let host = build_headless("sk-param", roots.path(), Mode::FullAuto)
+            .await
+            .expect("headless assembly");
+        // With stream_fn injected, resolve_turn_provider short-circuits to
+        // the assembled cfg — even when handed poisoned settings directly.
+        let (cfg, _) = host.resolve_turn_provider(&poisoned);
+        assert_eq!(cfg.provider.model, "env-model");
+        assert_eq!(cfg.provider.base_url, "https://env.example/v1");
+        assert_eq!(cfg.provider.api_key, "sk-param");
+        env_restore(saved);
+    }
 }
