@@ -1,56 +1,53 @@
-# flow playwright 自定义节点包
+# 在 Flow 中运行 Playwright
 
-[playwright](https://playwright.dev) 节点：在工作流里跑一段浏览器自动化脚本。
-部署后节点面板出现「Playwright 浏览器」节点（集成分组）；节点参数里配置
-JS 脚本，run 时节点包进程拉起 `node runtime/wrapper.js`（cwd = 自定义节点包根），
-用 Playwright 打开浏览器执行脚本，输出落 journal 供下游节点消费。
+## 第一次运行
 
-```
-start ──▶ playwright ──▶ script（读 nodes.pw.result）──▶ end
-```
+1. 在执行工作流的电脑上安装 Node.js 20 或更高版本。下载与 Flow 同版本、对应系统的 `Flow-Playwright-<版本>-<平台>.zip`。Mac Apple 芯片选 `macos-aarch64`，Intel 选 `macos-x86_64`，Windows x64 选 `windows-x86_64`，Linux x64 选 `linux-x86_64`。
+2. 完整解压到可写目录，在含 `setup.cjs` 的目录打开终端或 PowerShell，运行 `node setup.cjs`。脚本会检查本机浏览器，必要时下载 Chromium，并用节点程序打开离线页面。包内已有锁定版本的 Playwright，无需另装 npm 依赖。
+3. 在 **设置 → 自定义节点与服务 → 安装节点包** 选择打印的 `playwright` 子目录。确认路径、来源和权限后授权 `pw-exec`。示例不需要勾选可选能力。
+4. 在 **工作流 → 导入** 选择与 `setup.cjs` 同级的 `chromium.workflow.json`，运行后检查节点 `pw` 的 `result.title`，预期为 `Flow OK`。复制示例并修改脚本即可开始使用。
 
-## 布局
+**只安装可信包和运行可信脚本。** 安装脚本会启动包内程序。节点中的 JavaScript 以执行账号身份运行，可读写文件、联网和启动进程。权限审核无法隔离脚本中的系统操作。
 
-```
-custom-nodes/playwright/
-  node/            # Rust 节点包进程（flow-playwright-node）：协议壳 + 超时执法
-    custom-node.toml      # manifest：节点类型 / 参数表单 / 权限声明
-    src/lib.rs       # 契约常量 + 执行核心（spawn node、整组击杀、信封解析）
-    src/main.rs      # 通道引导 + initialize 握手 + 会话循环
-    tests/self_test.rs
-  runtime/           # Node 执行环境（部署时随自定义节点包拷走）
-    wrapper.js       # 执行器：stdin 收参数 → 跑脚本 → stdout 哨兵行回信封
-    package.json     # 依赖 playwright（npm install 装进部署目录，不入库不入内容哈希）
-```
+### 其他浏览器和重复安装
 
-## 安装
+在解压目录运行 `node setup.cjs firefox` 或 `node setup.cjs webkit`，分别生成 `firefox.workflow.json` 和 `webkit.workflow.json`。同一个节点支持三种浏览器。使用同一 Node 路径时，补装浏览器无需替换节点包。再次准备会保留已编辑的示例和已存在的清单。请勿在 Flow 管理的安装目录里执行 npm 安装或手动改文件。
+
+### 从源码准备
+
+需要 Rust、Node.js 20+ 和 npm。在 Flow 仓库根目录运行以下命令，macOS、Windows PowerShell 和 Linux 用法相同。
 
 ```sh
-# 1. 构建（仓库根）
-cargo build -p flow-playwright-node
-
-# 2. 部署到 <flow_home>/custom-nodes/playwright/（幂等脚本，已装则跳过）
-scripts/install-custom_nodes.sh
-
-# 3. 装 Node 依赖与浏览器（在部署目录里，一次性）
-cd ~/.flow/custom-nodes/playwright/runtime
-npm install                     # 网络不畅可加 --ignore-scripts 跳过 fsevents 编译
-npx playwright install chromium # 只下无头壳可加 --only-shell
-
-# 4. 授予自定义节点包（管理员）：Web 设置页操作，或 JSON-RPC
-#    {"method": "permissions.grant", "params": {"plugin_id": "playwright", "request_id": "<id>"}}
+node custom-nodes/playwright/build.cjs
 ```
 
-浏览器下载慢/卡住时：直连 `cdn.playwright.dev` 在部分网络下极慢，可改用
-npmmirror 的 chrome-for-testing 镜像手动落位（版本号按报错提示替换）：
+这条命令只编译 Playwright 节点，将锁定的依赖装入新的 `dist/Flow-Playwright-*/` 目录并执行准备和自检。通过后直接继续第 3 步。下载中断时可在打印的目录里重试 `node setup.cjs`。可用 `cargo flow-node check "<生成的 playwright 目录>"` 另行验证受管安装约束。
+
+### 服务和远程 Agent
+
+- 用实际执行账号运行准备命令。Web 安装页需要主控可读的包目录。也可在已配置连接的 CLI 执行以下命令，先核对安装回执中的 `content_hash`，用它替换 `HASH`。
 
 ```sh
-curl -L -o shell.zip "https://cdn.npmmirror.com/binaries/chrome-for-testing/<ver>/mac-arm64/chrome-headless-shell-mac-arm64.zip"
-unzip shell.zip -d ~/Library/Caches/ms-playwright/chromium_headless_shell-<rev>/
-touch ~/Library/Caches/ms-playwright/chromium_headless_shell-<rev>/INSTALLATION_COMPLETE
+flow-cli journal custom-nodes install --source "/srv/staging/playwright"
+flow-cli journal custom-nodes grant playwright --hash HASH --capability pw-exec
+flow-cli workflow import chromium.workflow.json
+flow-cli run start "Playwright 示例 · chromium"
 ```
 
-要求：本机 `node`（PATH 可见，执行器环境白名单含 PATH/HOME）。
+- 默认使用当前账号的浏览器缓存。自定义缓存时，把 `PLAYWRIGHT_BROWSERS_PATH` 设为包目录以外的绝对路径，准备命令和服务或 Agent 进程采用同一设置。更改服务环境后重启服务。
+- 每台执行机都要有对应的 Node 和浏览器。共享同一份节点包的执行机需要兼容的系统架构、相同的 Node 绝对路径和相同的包内容。将生成的目录交给主控安装或发布。
+- Linux 缺系统库时，在支持的发行版上由管理员审核并运行 `node playwright/runtime/node_modules/playwright/cli.js install-deps chromium`，再用执行账号重试。没有桌面的服务保留默认无头模式。
+- 仅检查环境时，在解压目录运行 `./playwright/bin/flow-playwright-node --check chromium`，PowerShell 用 `.\playwright\bin\flow-playwright-node.exe --check chromium`。此命令不会下载浏览器。无网部署需预先准备对应平台和版本的缓存。
+
+## 排错
+
+| 现象 | 处理 |
+| --- | --- |
+| 找不到 node 或 Node 路径变了 | 确认 `node -v`，重新打开终端。路径变更后在新目录解压准备，替换节点包、重新审核，并同步更新旧工作流中的 executable |
+| 终端能运行，服务提示找不到浏览器 | 检查服务账号、缓存目录与访问权限。以执行账号运行 `node setup.cjs chromium` |
+| 下载超时 | 在准备命令的环境里设置可用的 HTTPS_PROXY 或可信的 PLAYWRIGHT_DOWNLOAD_HOST，再重试 |
+| 找不到清单、入口或拒绝执行 | 确认已完整解压、使用正确平台包、自检通过并选中含 custom-node.toml 的子目录。核对系统执行权限 |
+| 浏览器有头模式失败 | 需要图形桌面和完整浏览器。仅有无头壳时在解压目录运行 `node playwright/runtime/node_modules/playwright/cli.js install chromium` |
 
 ## 节点参数
 
@@ -58,8 +55,8 @@ touch ~/Library/Caches/ms-playwright/chromium_headless_shell-<rev>/INSTALLATION_
 | --- | --- | --- | --- | --- |
 | `script` | code(js) | 是 | — | JS 函数体，见下方契约 |
 | `browser` | enum | 否 | `chromium` | `chromium` / `firefox` / `webkit` |
-| `headless` | boolean | 否 | `true` | 有头模式需要完整浏览器（`npx playwright install chromium` 不带 `--only-shell`） |
-| `timeout_ms` | number | 否 | `60000` | 1000..600000；**自定义节点包侧强制执行**（到点整组击杀 node+浏览器，runtime 对自定义节点不掐表） |
+| `headless` | boolean | 否 | `true` | 有头模式需要完整浏览器 |
+| `timeout_ms` | number | 否 | `60000` | 1000..600000；宿主与节点均会限制执行时长 |
 
 ### 脚本契约
 
@@ -79,7 +76,7 @@ return {
 
 返回值必须是可 JSON 序列化的（`undefined` → `null`，BigInt → 字符串）；
 循环引用报错不静默丢数据。进程工作目录 = 自定义节点包根（`~/.flow/custom-nodes/playwright`），
-脚本里的相对路径从这里解析；`require('playwright')` 也可直接用。
+脚本里的相对路径从这里解析。
 
 ### 输出（下游引用）
 
@@ -91,75 +88,23 @@ nodes.pw = {
   "browser": "chromium",
   "headless": true,
   "duration_ms": 1823,
-  "logs": [{"level": "log", "text": "..."}],   // 上限 64 KiB，超限从旧到新截
+  "logs": [{"level": "log", "text": "..."}],   // 最多 200 条，超限截断
   "result": { "title": "Example Domain" }      // 脚本 return 值
 }
 ```
 
 下游 script 节点直接 `nodes.pw.result.title`。
 
-## 工作流权限块（必写）
+## 工作流权限
 
-playwright 节点是副作用节点：定义必须带顶层 `permissions`，且要覆盖自定义节点包
-声明的必需能力 `pw-exec`（exec，`program = "node"`，
-`argv_exact = ["runtime/wrapper.js"]`）。workflow 层镜像写法（`executable`
-填执行机上的 node 绝对路径，`which node` 查）：
-
-```jsonc
-{
-  "name": "playwright-demo",
-  "definition": {
-    "semantics": 2,
-    "permissions": {
-      "version": 1,
-      "mode": "execute",
-      "allow": [
-        {
-          "id": "run-node",
-          "action": "exec",
-          "executable": "/opt/homebrew/bin/node",
-          "argv_exact": ["runtime/wrapper.js"],
-          "approval": "auto"
-        }
-      ]
-    },
-    "nodes": [
-      { "id": "start", "type": "start" },
-      { "id": "pw", "type": "playwright", "name": "取标题", "params": {
-        "script": "await page.goto('https://example.com');\nreturn { title: await page.title() };",
-        "timeout_ms": 30000
-      }},
-      { "id": "end", "type": "end" }
-    ],
-    "edges": [
-      { "from": "start", "to": "pw" },
-      { "from": "pw", "to": "end" }
-    ]
-  }
-}
-```
-
-自定义节点包未部署 / 未授予 / 定义没写权限块 → `run.start` 拒绝（`-32020`）。
+新建工作流时，复制生成示例中的 `definition.permissions`。需要执行模式、`action = "exec"`、与节点包清单完全相同的 Node 绝对路径和 `argv_exact = ["runtime/wrapper.js"]`。Windows 使用 `C:/Program Files/nodejs/node.exe` 这样的正斜杠路径。旧版脚本直接部署的包仍从 PATH 查找 node。
 
 ## 已知约束（读一遍再写脚本）
 
-1. **脚本里别写 JS 模板字面量 `` `${x}` ``**：引擎对自定义节点参数做全量
-   `${}` 模板展开（展开失败 = 节点直接失败）。反面是 feature：上游数据可以
-   注进脚本文本，如 `"await page.goto('${nodes.fetch.body.url}')"`。要字面
-   `$` 就用 `'$' + '{x}'` 拼接。
-2. **非沙箱**：脚本是全权 Node 代码（能读文件、发请求、起进程）。权限模型
-   按副作用节点对待；无 OS 沙箱的平台不承诺进程内细粒度执法（net/file 上限
-   是 manifest 信息性声明）。
-3. **输出 ≤ 8 MiB**（journal 捕获预算）：超限报 `-32021`，logs 先截、
-   `result` 不截（不静默给你半截数据）。
-4. **超时单钟**：只有自定义节点包掐表，到点 SIGKILL 整个进程组（node + 浏览器），
-   信封不会送达——超时的 run 拿到 `-32023`。**仅 unix 整组击杀**；
-   Windows 退化为只杀 node，浏览器子进程可能残留（见 6）。
-5. **stdout 是结果通道**：wrapper 在 stdout 末行打 `__FLOW_PW__<JSON>`；
-   脚本里 `console.log` 已被捕获，但直接 `process.stdout.write` 会污染通道，
-   别用。
-6. 浏览器进程偶发残留（被 SIGKILL 时没机会清理；或 Windows 上只杀了 node）
-   是已知代价；下次同版本安装会复用浏览器缓存目录，不受影响。
+1. **模板展开**　Flow 会先展开脚本里的 `${...}`，包括 JS 模板字面量。不要把不可信输入直接插入脚本。需要字面量时可用 `'$' + '{x}'` 拼接。
+2. **输出**　节点输出上限为 8 MiB。优先截日志，结果本身超限会报 `-32021`。
+3. **超时**　节点在 Unix 尝试终止进程组，Windows 只终止 Node，浏览器子进程可能残留。宿主也可能先超时。macOS 的 Firefox 使用独立临时目录，强制终止时可能来不及清理。
+4. **日志**　用 `console.log` 记录调试信息。直接调用 `process.stdout.write` 会干扰节点读取结果。
 
 ## 契约速查（错误码）
 
@@ -168,8 +113,8 @@ playwright 节点是副作用节点：定义必须带顶层 `permissions`，且�
 | `-32020` | 脚本失败 / 浏览器崩溃 / wrapper 未回信封且非退出码 3（不确定类） |
 | `-32021` | 输出超过 8 MiB 捕获上限 |
 | `-32022` | 参数畸形（spawn 前拦截；正常由发布期 manifest 表单先拦，运行期不可达） |
-| `-32023` | 超时（进程组已击杀） |
-| `-32024` | 环境缺失（确定类，直接失败）：node 不在 PATH / runtime 未拷 / playwright 未 npm install（wrapper 退出码 3） |
+| `-32023` | 节点侧超时 |
+| `-32024` | 环境缺失（确定类，直接失败）：Node 无法启动、runtime 缺失或浏览器启动失败 |
 
 脚本失败时节点按 Uncertain 收口（副作用状态未知，run 挂起等裁决）；
 错误详情（自定义节点包名 + 脚本错误 + 堆栈 + 捕获的 console）会透传进 run

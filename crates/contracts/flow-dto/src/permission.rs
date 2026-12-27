@@ -1552,15 +1552,25 @@ fn validate_relative_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 绝对路径：以 / 开头、无 `.`/`..` 组件、无重复分隔符（规范化形态）。
+/// 跨主控和执行机使用 / 分隔符，保留盘符和大小写做精确匹配。
 fn validate_absolute_path(path: &str) -> Result<(), String> {
-    if !path.starts_with('/') {
-        return Err(format!("executable 必须是绝对路径：{path}"));
-    }
+    let relative = match path.as_bytes() {
+        [b'/', ..] => &path[1..],
+        [drive, b':', b'/', ..]
+            if drive.is_ascii_alphabetic() && !path[3..].contains(['\\', ':']) =>
+        {
+            &path[3..]
+        }
+        _ => {
+            return Err(format!(
+                "executable 必须是绝对路径（如 /usr/bin/node 或 C:/Node/node.exe）：{path}"
+            ))
+        }
+    };
     if path.len() > MAX_FIELD_BYTES {
         return Err("executable 超过 512 字节".into());
     }
-    for component in path[1..].split('/') {
+    for component in relative.split('/') {
         if matches!(component, "" | "." | "..") {
             return Err(format!("executable 必须规范化（无 ./..// 组件）：{path}"));
         }
@@ -1739,6 +1749,31 @@ mod tests {
             "url_prefix": "https://c.d/"
         }));
         assert!(!wide.covers(&other_host));
+    }
+
+    #[test]
+    fn windows_exec_requires_normalized_drive_path_and_exact_match() {
+        let exec = |path: &str| {
+            parse_capability(&json!({
+                "id":"run-node", "action":"exec", "executable":path,
+                "argv_exact":["runtime/wrapper.js"], "approval":"auto"
+            }))
+        };
+        let node = exec("C:/Program Files/nodejs/node.exe").unwrap();
+        assert!(!node
+            .pattern
+            .covers(&exec("D:/Program Files/nodejs/node.exe").unwrap().pattern));
+        for invalid in [
+            "C:node.exe",
+            "1:/node.exe",
+            "C:/",
+            "C://node.exe",
+            "C:/../node.exe",
+            r"C:/tools\..\node.exe",
+            "C:/node:other",
+        ] {
+            assert!(exec(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

@@ -5,6 +5,6 @@
   "description": "Flow Playwright 自定义节点的 Node 执行环境（wrapper.js + playwright 依赖）；部署时随节点包拷入 <flow_home>/custom-nodes/playwright/runtime/",
   "main": "wrapper.js",
   "dependencies": {
-    "playwright": "^1.55.0"
+    "playwright": "1.66.0"
   }
 }

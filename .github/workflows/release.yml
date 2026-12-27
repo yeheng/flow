@@ -248,3 +248,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.prepare.outputs.tag }}" staging/* --clobber
+
+      - name: 单独打包 Playwright 节点和锁定的 JS 依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=$(node custom-nodes/playwright/build.cjs ${{ matrix.target }})
+          NAME="Flow-Playwright-${APP_VERSION}-${{ matrix.name }}"
+          if [ "${{ runner.os }}" = Windows ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" - "$DIR" "$NAME" <<'PY'
+          import hashlib, pathlib, sys, zipfile
+          root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+          output = pathlib.Path('staging', name + '.zip')
+          with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
+              for file in sorted(root.rglob('*')):
+                  assert not file.is_symlink(), file
+                  if file.is_file():
+                      archive.write(file, name + '/' + file.relative_to(root).as_posix())
+          digest = hashlib.sha256(output.read_bytes()).hexdigest()
+          output.with_suffix('.zip.sha256').write_text(f'{digest}  {output.name}\n', encoding='ascii')
+          PY
+          # Intel runner 无法启动交叉编译的 arm64 节点。
+          if [ "${{ matrix.name }}" != macos-aarch64 ]; then
+            node "$DIR/setup.cjs"
+            test -s "$DIR/chromium.workflow.json"
+          fi
+
+      - name: 上传 Playwright 节点包
+        if: needs.prepare.outputs.verify_only != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ needs.prepare.outputs.tag }}" staging/Flow-Playwright-* --clobber

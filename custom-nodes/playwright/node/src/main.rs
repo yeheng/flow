@@ -8,7 +8,7 @@
 //! 握手 → invoke → shutdown），本进程循环只是防御性地多接几轮。
 //!
 //! 环境事实：节点包进程环境是宿主白名单注入的（PATH/HOME/TMPDIR 在内，
-//! 见 flow-node-runtime `plugin_env`）——node 从 PATH 解析，playwright
+//! 见 flow-node-runtime `plugin_env`）。playwright
 //! 浏览器缓存落在 HOME 下的默认位置。runtime 目录不经环境变量，按
 //! `current_exe() → ../runtime` 定位（部署布局由 install-custom-nodes.sh 钉死）。
 
@@ -21,7 +21,8 @@ use flow_custom_node_sdk::protocol::handshake::{
 };
 use flow_custom_node_sdk::protocol::jsonrpc::{Error, ErrorCode, Id, Message, Request};
 use flow_playwright_node::{
-    fit_output_budget, plugin_root_near, run_playwright, InvokeError, InvokeParams, INVOKE_METHOD,
+    fit_output_budget, node_executable, plugin_root_near, run_playwright, InvokeError,
+    InvokeParams, INVOKE_METHOD,
 };
 
 fn app_error(code: i64, message: impl Into<String>) -> Error {
@@ -40,8 +41,41 @@ fn main() {
         .enable_all()
         .build()
         .expect("plugin runtime");
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--check")) {
+        let browser = args.next().unwrap_or_else(|| "chromium".into());
+        if let Err(error) = runtime.block_on(check_browser(&browser.to_string_lossy())) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Playwright {} OK", browser.to_string_lossy());
+        return;
+    }
     let code = runtime.block_on(serve_from_env());
     std::process::exit(code);
+}
+
+async fn check_browser(browser: &str) -> Result<(), String> {
+    let params = InvokeParams::validate(&serde_json::json!({
+        "browser": browser,
+        "script": "await page.setContent('<title>Flow OK</title>'); return await page.title();"
+    }))?;
+    let result = execute(&params).await.map_err(|error| error.message)?;
+    if result["result"] != "Flow OK" {
+        return Err("浏览器自检没有返回预期标题".into());
+    }
+    Ok(())
+}
+
+async fn execute(params: &flow_playwright_node::ValidatedParams) -> Result<Value, InvokeError> {
+    let env_error = |message| InvokeError {
+        code: flow_playwright_node::ENVIRONMENT_ERROR,
+        message,
+    };
+    let exe = std::env::current_exe().map_err(|e| env_error(e.to_string()))?;
+    let root = plugin_root_near(&exe).ok_or_else(|| env_error("找不到节点包目录".into()))?;
+    let node = node_executable(&root).map_err(env_error)?;
+    run_playwright(params, &root, &node).await
 }
 
 async fn serve_from_env() -> i32 {
@@ -189,16 +223,13 @@ where
             return write_message(writer, &error).await;
         }
     };
-    // 自定义节点包根按部署布局定位（current_exe → 上两级）。
-    let plugin_root = plugin_root_near(&std::env::current_exe().unwrap_or_default())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
     tracing::info!(
         "playwright/invoke：browser={} headless={} timeout={}ms",
         validated.browser,
         validated.headless,
         validated.timeout.as_millis()
     );
-    let outcome = run_playwright(&validated, &plugin_root, "node").await;
+    let outcome = execute(&validated).await;
     let envelope = match outcome {
         Ok(envelope) => match fit_output_budget(envelope) {
             Ok(envelope) => envelope,

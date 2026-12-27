@@ -17,10 +17,7 @@
 //!   超时（不确定类）；`-32024` 环境缺失（node 解释器起不来 / runtime
 //!   未拷 / wrapper 以退出码 3 收尾，确定类：直接失败，不进 Uncertain）。
 //!
-//! 超时纪律：runtime 的 `plugin_node` 不掐表（`let _ = timeout_ms;`），
-//! 本自定义节点包是**唯一的一只钟**——到点杀整个进程组（node + 浏览器子进程），
-//! 不留孤儿。wrapper.js 侧不设第二只钟（与 runtime 对反向裁决的纪律
-//! 一致：单钟，不猜）。
+//! 节点和宿主各自限制执行时间，wrapper.js 不再额外设置脚本计时器。
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -150,10 +147,40 @@ pub fn plugin_root_near(exe: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// 使用安装时审核过的解释器，兼容旧包通过 PATH 启动 node。
+pub fn node_executable(root: &Path) -> Result<String, String> {
+    use flow_config::custom_node_manifest::{manifest_path, parse, ManifestPermissions};
+    use flow_dto::permission::ResourcePattern;
+
+    let path = manifest_path(root);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let manifest = parse(&text).map_err(|e| e.to_string())?;
+    if let ManifestPermissions::Declared(permissions) = manifest.permissions {
+        for cap in permissions.capabilities {
+            if cap.required && cap.capability.id == "pw-exec" {
+                match cap.capability.pattern {
+                    ResourcePattern::Exec {
+                        executable,
+                        argv_exact,
+                    } if argv_exact == [WRAPPER_ARG] && Path::new(&executable).is_absolute() => {
+                        return Ok(executable)
+                    }
+                    ResourcePattern::ExecProgram {
+                        program,
+                        argv_exact,
+                    } if program == "node" && argv_exact == [WRAPPER_ARG] => return Ok(program),
+                    _ => break,
+                }
+            }
+        }
+    }
+    Err("节点清单缺少匹配 runtime/wrapper.js 的 pw-exec 权限，请重新安装节点包".into())
+}
+
 /// 跑一次浏览器自动化：spawn `node runtime/wrapper.js`（cwd = 自定义节点包根，
 /// stdin 喂参数），收哨兵信封。
 ///
-/// - `node_bin`：Node 解释器（生产走 PATH 的 `node`；测试可注入 stub）；
+/// - `node_bin`：Node 解释器（安装时绑定的路径或旧包的 `node`；测试可注入 stub）；
 /// - 返回成功信封（`status` 字段区分 success/failed，failed 由调用方
 ///   映射为 `SCRIPT_ERROR`）。
 pub async fn run_playwright(
@@ -167,7 +194,7 @@ pub async fn run_playwright(
         return Err(InvokeError::new(
             ENVIRONMENT_ERROR,
             format!(
-                "playwright runtime 缺失（{} 不存在）：部署时拷入 runtime/ 并安装依赖，见自定义节点包 README",
+                "playwright runtime 缺失（{} 不存在）：请从完整解压目录运行 node setup.cjs 并重新安装节点包",
                 wrapper.display()
             ),
         ));
@@ -196,7 +223,7 @@ pub async fn run_playwright(
     let mut child = command.spawn().map_err(|error| {
         InvokeError::new(
             ENVIRONMENT_ERROR,
-            format!("无法启动 {node_bin}：{error}（本机需要 Node.js）"),
+            format!("无法启动 {node_bin}：{error}（请检查执行机的 Node.js 20+ 路径，路径变更后需重新运行 node setup.cjs 并替换节点包）"),
         )
     })?;
     // 三路管道真并发（stdin 写 + stdout/stderr 读）：
@@ -250,13 +277,13 @@ pub async fn run_playwright(
         Ok(result) => result
             .map_err(|error| InvokeError::new(SCRIPT_ERROR, format!("node 进程失败：{error}")))?,
         Err(_) => {
-            // 唯一的一只钟到点：整组 SIGKILL（浏览器是孙进程，单杀 node
+            // 节点超时：整组 SIGKILL（浏览器是孙进程，单杀 node
             // 会留孤儿）。kill_on_drop 兜底收尸。
             kill_process_group(&mut child);
             return Err(InvokeError::new(
                 TIMEOUT_ERROR,
                 format!(
-                    "playwright 执行超时（{}ms）已终止进程组",
+                    "playwright 执行超时（{}ms），已请求终止子进程",
                     params.timeout.as_millis()
                 ),
             ));
@@ -272,22 +299,17 @@ pub async fn run_playwright(
             //（playwright 未安装 / stdin 非法 JSON）——确定类，直接失败，
             // 不该进 Uncertain 让 run 挂起等裁决。其余（崩溃 / 被信号杀 /
             // 未预期退出）仍是不确定类。
-            let tail = stderr.trim();
-            let mut message = "wrapper 未返回结果信封".to_string();
-            if !tail.is_empty() {
-                let tail = tail
-                    .chars()
-                    .rev()
-                    .take(STDERR_TAIL_BYTES)
-                    .collect::<Vec<_>>();
-                let tail: String = tail.into_iter().rev().collect();
-                message.push_str("；stderr 尾巴：");
-                message.push_str(&tail);
+            let detail = truncate_chars(stderr.trim(), STDERR_TAIL_BYTES);
+            if exit_code == Some(WRAPPER_EXIT_ENVIRONMENT) {
+                return Err(InvokeError::new(
+                    ENVIRONMENT_ERROR,
+                    format!("Playwright 环境未就绪：{detail}"),
+                ));
             }
-            return Err(match exit_code {
-                Some(WRAPPER_EXIT_ENVIRONMENT) => InvokeError::new(ENVIRONMENT_ERROR, message),
-                _ => InvokeError::new(SCRIPT_ERROR, message),
-            });
+            return Err(InvokeError::new(
+                SCRIPT_ERROR,
+                format!("wrapper 未返回结果信封（{status}）：{detail}"),
+            ));
         }
     };
     if envelope["status"] == "failed" {
@@ -318,10 +340,9 @@ pub fn parse_envelope(stdout: &str) -> Option<Value> {
 /// 文档已声明）。幂等：进程已死时错误吞掉。
 fn kill_process_group(child: &mut tokio::process::Child) {
     #[cfg(unix)]
-    {
-        // 负 pgid = 整组（node 是组长，浏览器是同组孙进程）。
-        let pgid = child.id().unwrap_or(0) as i32;
-        let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    if let Some(pid) = child.id() {
+        // wait 已回收时不能传 0，否则会误杀宿主所在进程组。
+        let _ = unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
     }
     let _ = child.start_kill();
 }
@@ -522,31 +543,16 @@ mod tests {
         );
     }
 
-    /// 超时路径：node_bin 换成休眠 stub，超时必须整组击杀并回
-    /// TIMEOUT_ERROR。这钉住「自定义节点包是唯一一只钟」的契约。
     #[tokio::test]
     async fn timeout_kills_stub_and_reports() {
-        let dir = std::env::temp_dir();
-        let stub = dir.join(format!("flow-pw-stub-{}.sh", std::process::id()));
-        std::fs::write(&stub, "#!/bin/sh\nsleep 30\n").unwrap();
-        make_executable(&stub);
-        let params = ValidatedParams {
-            script: "return 1;".into(),
-            browser: "chromium".to_string(),
-            headless: true,
-            timeout: Duration::from_millis(500),
+        let Some(mut guard) = node_wrapper_fixture("setTimeout(() => {}, 30000)") else {
+            return;
         };
-        // wrapper 存在性检查在前：放一个假 wrapper 让流程走到 spawn。
-        let plugin_root = dir.join(format!("flow-pw-root-{}", std::process::id()));
-        let runtime = plugin_root.join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        std::fs::write(runtime.join("wrapper.js"), "// stub").unwrap();
-        let error = run_playwright(&params, &plugin_root, stub.to_str().unwrap())
+        guard.params.timeout = Duration::from_millis(500);
+        let error = run_playwright(&guard.params, &guard.root, "node")
             .await
-            .expect_err("stub 必须超时");
+            .unwrap_err();
         assert_eq!(error.code, TIMEOUT_ERROR);
-        let _ = std::fs::remove_file(&stub);
-        let _ = std::fs::remove_dir_all(&plugin_root);
     }
 
     /// 环境缺失路径：runtime 目录不存在 → ENVIRONMENT_ERROR（确定类，
@@ -703,14 +709,4 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
-
-    #[cfg(unix)]
-    fn make_executable(path: &Path) {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mut perms = std::fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(path, perms).unwrap();
-    }
-    #[cfg(not(unix))]
-    fn make_executable(_path: &Path) {}
 }

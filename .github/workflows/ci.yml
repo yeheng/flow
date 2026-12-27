@@ -175,7 +175,7 @@ jobs:
         with:
           key: plugin-${{ matrix.os }}
       - name: test
-        run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
+        run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node -p flow-playwright-node --all-targets --locked
 
   # macOS ARM64 运行器容量不足时，任务尚未启动就会被取消。
   # 插件测试、发行包和桌面端统一使用 Intel 运行器，ARM64 产物交叉编译。
@@ -190,7 +190,7 @@ jobs:
         with:
           key: plugin-macos-26-intel
       - name: test
-        run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node --all-targets --locked
+        run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node -p flow-playwright-node --all-targets --locked
 
   # ---- 服务端、CLI 与 Runner 二进制：Linux / Windows 五个 target ----
   # 产物打 zip（内含版本号）+ sha256 上传 artifact，合入即可下载试用；

@@ -19,7 +19,9 @@
 // - console 被捕获进 logs（用户 console.* 与页面 console 事件都收），镜像到 stderr。
 'use strict';
 
-const { Readable } = require('stream');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const SENTINEL = '__FLOW_PW__';
 const LOGS_MAX_ENTRIES = 200;
@@ -47,9 +49,7 @@ class LogSink {
   }
   captureConsole() {
     for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-      const original = console[level].bind(console);
       console[level] = (...args) => {
-        original(...args);
         this.push(level, args.map(fmt).join(' '));
       };
     }
@@ -95,20 +95,45 @@ async function main() {
 
   let playwright;
   try {
-    playwright = require('playwright');
+    playwright = require('./node_modules/playwright');
   } catch (error) {
     process.stderr.write(
-      `wrapper: playwright 未安装（${error.message}）：在插件 runtime 目录执行 npm install，见插件 README\n`,
+      `wrapper: 无法加载 Playwright（${error.message}），请从完整的解压目录运行 node setup.cjs 后重新安装节点包\n`,
     );
     process.exit(3);
   }
 
   const envelope = { status: 'failed', browser: browserName, headless, duration_ms: 0, logs: logs.entries, result: null, error: '尚未执行' };
-  let browser = null;
+  let browser;
+  let firefoxHome;
+  function cleanProfile() {
+    if (!firefoxHome) return;
+    try {
+      fs.rmSync(firefoxHome, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      process.stderr.write(`wrapper: 清理 Firefox 临时目录失败：${error.message}\n`);
+    }
+  }
   try {
     const engine = playwright[browserName];
     if (!engine) throw new Error(`playwright 不支持浏览器 ${browserName}`);
-    browser = await engine.launch({ headless });
+    const options = { headless };
+    // macOS Firefox also needs a writable profile root outside Playwright's -profile directory.
+    if (process.platform === 'darwin' && browserName === 'firefox') {
+      firefoxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-firefox-'));
+      options.env = { ...process.env, CFFIXED_USER_HOME: firefoxHome };
+    }
+    browser = await engine.launch(options);
+  } catch (error) {
+    // Only startup failures are definite. Never retry a script that may have run.
+    const lines = String(error.message || error).split('Call log:')[0].split('\n');
+    const reason = [lines[0], ...lines.filter(line => line.includes('[err]')).slice(-3)].join('\n').slice(0, 1400);
+    process.stderr.write(`无法启动 ${browserName}：${reason}\n请用执行 Flow 的账号在解压目录运行 node setup.cjs ${browserName}，核对浏览器缓存和系统依赖。${headless ? '' : ' 有头模式需要图形桌面。'}\n`);
+    cleanProfile();
+    process.exitCode = 3;
+    return;
+  }
+  try {
     const context = await browser.newContext();
     const page = await context.newPage();
     // 页面侧 console / 未捕获异常也进 logs（浏览器自动化的主排障面）。
@@ -126,19 +151,17 @@ async function main() {
     envelope.status = 'failed';
     envelope.error = error && error.stack ? String(error.stack).split('\n').slice(0, 8).join('\n') : String(error);
   } finally {
-    if (browser) {
-      try {
-        await browser.close();
-      } catch (error) {
-        process.stderr.write(`wrapper: 关闭浏览器失败：${error && error.message}\n`);
-      }
+    try {
+      await browser.close();
+    } catch (error) {
+      process.stderr.write(`wrapper: 关闭浏览器失败：${error && error.message}\n`);
     }
+    cleanProfile();
     envelope.duration_ms = Date.now() - started;
     envelope.logs = logs.entries;
     // 信封最后打：行内单行 JSON（换行会把信封劈成两行，Rust 侧按行解析）。
-    process.stdout.write(`${SENTINEL}${JSON.stringify(JSON.parse(JSON.stringify(envelope, (k, v) => (v === undefined ? null : v))))}\n`);
+    process.stdout.write(`${SENTINEL}${JSON.stringify(envelope)}\n`, () => process.exit(0));
   }
-  process.exit(0);
 }
 
 process.on('unhandledRejection', (reason) => {

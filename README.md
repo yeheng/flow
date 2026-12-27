@@ -23,6 +23,14 @@
 
 退出应用后，定时任务和 Webhook 也会停止。需要全天运行时，参阅[单机服务部署](docs/OPS.md)。另有[多工作区部署](docs/KUBERNETES.md)和[源码开发说明](web/README.md)。
 
+## 使用 Playwright 浏览器节点
+
+1. 安装 Node.js 20 或更高版本。在同一版 Release 中下载匹配系统和芯片的 `Flow-Playwright-<版本>-<平台>.zip`，完整解压。在含 `setup.cjs` 的文件夹打开终端或 PowerShell，运行 `node setup.cjs`。首次使用会按需下载 Chromium。
+2. 自检通过后，打开 **设置 → 自定义节点与服务 → 安装节点包**，选择输出的 `playwright` 子目录。核对来源和 Node 路径后授权 `pw-exec`。脚本拥有当前用户的系统访问权限，只运行可信脚本。
+3. 在 **工作流 → 导入** 选择生成的 `chromium.workflow.json`。运行后应看到 `result.title` 为 `Flow OK`。
+
+如果所用版本没有独立包，在源码仓库根目录运行 `node custom-nodes/playwright/build.cjs` 完成第 1 步，需要 Rust 和 npm。详见[其他浏览器、服务部署和排错](custom-nodes/playwright/README.md)。
+
 ## 使用自定义节点
 
 进入 **设置 → 自定义节点与服务**，顶部列出已启用的节点名称。选择「安装节点包」，选中包含 `custom-node.toml` 的文件夹，再审核权限。启用后可直接在画布使用。仅提供常驻服务的包可在下方选择并启动。

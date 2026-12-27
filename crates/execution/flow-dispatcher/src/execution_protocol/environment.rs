@@ -18,6 +18,7 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
     "PATH",
     "HOME",
     "FLOW_HOME",
+    "PLAYWRIGHT_BROWSERS_PATH",
     "TMPDIR",
     "TMP",
     "LANG",
@@ -46,6 +47,7 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
     "PATH",
     "USERPROFILE",
     "FLOW_HOME",
+    "PLAYWRIGHT_BROWSERS_PATH",
     "APPDATA",
     "LOCALAPPDATA",
     "TEMP",
@@ -122,7 +124,7 @@ mod tests {
 
     #[test]
     fn platform_allowlist_keeps_runtime_paths_without_credentials_or_protocol_config() {
-        for name in ["PATH", "FLOW_HOME"] {
+        for name in ["PATH", "FLOW_HOME", "PLAYWRIGHT_BROWSERS_PATH"] {
             assert!(
                 EXECUTOR_ENV_WHITELIST.contains(&name),
                 "missing runtime path {name}"

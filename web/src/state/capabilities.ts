@@ -142,7 +142,16 @@ export function validateCapability(cap: Capability): string[] {
     case "exec": {
       const exe = str("executable");
       if (!exe) errors.push("executable 不能为空");
-      else if (!exe.startsWith("/")) errors.push("executable 必须是绝对路径");
+      else if (!exe.startsWith("/") && !/^[A-Za-z]:\/[^:\\]+$/.test(exe)) {
+        errors.push("executable 必须是绝对路径，如 /usr/bin/node 或 C:/Node/node.exe");
+      } else if (
+        exe
+          .split("/")
+          .slice(1)
+          .some((part) => ["", ".", ".."].includes(part))
+      ) {
+        errors.push("executable 路径中不能有空段、. 或 ..");
+      }
       break;
     }
     case "shell": {
@@ -172,7 +181,8 @@ export function validateCapability(cap: Capability): string[] {
       break;
     }
     case "llm_call": {
-      if (!listFilled("providers") && !listFilled("models")) errors.push("providers/models 至少填一项");
+      if (!listFilled("providers") && !listFilled("models"))
+        errors.push("providers/models 至少填一项");
       break;
     }
     case "send_email": {

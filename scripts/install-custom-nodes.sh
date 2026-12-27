@@ -28,15 +28,16 @@ for spec in "harness-agent:harness:flow-harness-node" "llm:llm:flow-llm-node" "p
   cp "$ROOT/custom-nodes/$source/node/custom-node.toml" "$stage/custom-node.toml"
   cp "$ROOT/target/$PROFILE/$binary" "$stage/bin/$binary"
   if [ "$id" = playwright ]; then
-    # Playwright 节点包多一个 Node 执行环境（wrapper.js + package.json；
-    # 依赖不入库也不入内容哈希，装进已部署目录后再 npm install）。
+    # 旧版直接安装仍保留 PATH 解析，使用与独立安装包相同的依赖锁。
     mkdir -p "$stage/runtime"
-    cp "$ROOT/custom-nodes/playwright/runtime/wrapper.js" "$ROOT/custom-nodes/playwright/runtime/package.json" "$stage/runtime/"
+    runtime="$ROOT/custom-nodes/playwright/runtime"
+    cp "$runtime/wrapper.js" "$runtime/package.json" "$runtime/package-lock.json" "$stage/runtime/"
   fi
   mv "$stage" "$NODE_ROOT/$id"
   echo "Installed: $NODE_ROOT/$id"
 done
 if [ -d "$NODE_ROOT/playwright/runtime" ] && [ ! -d "$NODE_ROOT/playwright/runtime/node_modules/playwright" ]; then
   echo "Playwright runtime dependencies missing. To finish setup:"
-  echo "  cd $NODE_ROOT/playwright/runtime && npm install && npx playwright install chromium"
+  echo "  cd \"$NODE_ROOT/playwright/runtime\" && npm ci --ignore-scripts --no-bin-links && node node_modules/playwright/cli.js install chromium"
+  echo "  ../bin/flow-playwright-node --check"
 fi

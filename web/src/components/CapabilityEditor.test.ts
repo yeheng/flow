@@ -69,7 +69,10 @@ describe("CapabilityEditor：动作切换与公共字段", () => {
 
   it("删除按钮 emit remove", async () => {
     const { w, removed } = create(newCapability("net", []));
-    await w.findAll("button").find((b) => b.text() === "删除")!.trigger("click");
+    await w
+      .findAll("button")
+      .find((b) => b.text() === "删除")!
+      .trigger("click");
     expect(removed()).toBe(true);
   });
 });
@@ -86,12 +89,19 @@ describe("CapabilityEditor：按动作的字段编辑", () => {
   });
 
   it("exec：argv 一行一项增删改", async () => {
-    const { w, cap } = create({ ...newCapability("exec", []), executable: "/bin/tar", argv_exact: ["czf", "a.tgz"] });
+    const { w, cap } = create({
+      ...newCapability("exec", []),
+      executable: "/bin/tar",
+      argv_exact: ["czf", "a.tgz"],
+    });
     const inputs = w.findAll(".cap-list-row input");
     expect(inputs).toHaveLength(2);
     await inputs[1].setValue("out.tgz");
     expect(cap().argv_exact).toEqual(["czf", "out.tgz"]);
-    await w.findAll(".cap-list-add").find((b) => b.text().includes("参数"))!.trigger("click");
+    await w
+      .findAll(".cap-list-add")
+      .find((b) => b.text().includes("参数"))!
+      .trigger("click");
     expect(cap().argv_exact).toEqual(["czf", "out.tgz", ""]);
   });
 
@@ -146,6 +156,15 @@ describe("CapabilityEditor：本地校验提示", () => {
   it("exec 非绝对路径实时提示", () => {
     const { w } = create({ ...newCapability("exec", []), executable: "curl" });
     expect(w.find(".cap-errors").text()).toContain("绝对路径");
+  });
+
+  it.each([
+    ["C:node.exe", true],
+    ["C:/../node.exe", true],
+    ["C:/Program Files/nodejs/node.exe", false],
+  ] as const)("校验 Windows 可执行路径 %s", (executable, invalid) => {
+    const { w } = create({ ...newCapability("exec", []), executable });
+    expect(w.find(".cap-errors").exists()).toBe(invalid);
   });
 
   it("合法条目不显示错误", () => {

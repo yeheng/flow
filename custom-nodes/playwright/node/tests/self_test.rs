@@ -11,10 +11,7 @@
 //! - 冒烟层（真浏览器）：需要 node + runtime 里装好 playwright + 浏览器
 //!   二进制；用仓库 `custom-nodes/playwright/runtime` 真.wrapper。
 
-#![allow(clippy::await_holding_lock)]
-
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flow_custom_node_sdk::ipc::SpawnConfig;
@@ -31,14 +28,22 @@ fn plugin_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_flow-playwright-node"))
 }
 
-/// 插件按部署布局解析 runtime：exe → 上两级 → runtime。测试 spawn 的
-/// 二进制在 target/debug 下，所以 fixture 落在 target/runtime。
-fn fixture_runtime() -> PathBuf {
-    let exe = plugin_bin();
-    exe.parent()
-        .and_then(|p| p.parent())
-        .expect("target dir")
-        .join("runtime")
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::create_dir(root.join("runtime")).unwrap();
+    std::fs::copy(
+        plugin_bin(),
+        root.join("bin").join(plugin_bin().file_name().unwrap()),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("custom-node.toml"),
+        include_str!("../custom-node.toml"),
+    )
+    .unwrap();
+    dir
 }
 
 /// 仓库源头的真 runtime（wrapper.js + package.json + node_modules）。
@@ -55,17 +60,13 @@ fn node_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// fixture 目录串行写：假 wrapper 与真 runtime 互换不能并发。
-static FIXTURE: Mutex<()> = Mutex::new(());
-
 /// 契约一致的迷你 wrapper（无浏览器）：跑 script 函数体，成功/失败
 /// 信封语义与真 wrapper 相同。node 缺席时返回 false（测试跳过）。
-fn install_fake_wrapper() -> bool {
+fn install_fake_wrapper(root: &Path) -> bool {
     if !node_available() {
         return false;
     }
-    let dir = fixture_runtime();
-    std::fs::create_dir_all(&dir).expect("创建 fixture runtime");
+    let dir = root.join("runtime");
     let fake = r#"'use strict';
 const chunks = [];
 process.stdin.on('data', (d) => chunks.push(d));
@@ -97,28 +98,8 @@ fn real_runtime_ready() -> bool {
     node_available() && repo_runtime().join("node_modules/playwright").is_dir()
 }
 
-/// 把 fixture runtime 指向仓库真 runtime（符号链接 node_modules + 拷贝
-/// wrapper.js）。失败 = 环境问题，调用方跳过。
-fn install_real_wrapper() -> bool {
-    let dir = fixture_runtime();
-    let repo = repo_runtime();
-    std::fs::create_dir_all(&dir).expect("创建 fixture runtime");
-    std::fs::copy(repo.join("wrapper.js"), dir.join("wrapper.js")).expect("拷真 wrapper");
-    let link = dir.join("node_modules");
-    let _ = std::fs::remove_dir_all(&link);
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(repo.join("node_modules"), &link).expect("链接 node_modules");
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::copy(repo.join("node_modules"), &link).ok();
-    }
-    true
-}
-
-async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
-    let mut config = SpawnConfig::new(plugin_bin());
+async fn open_plugin(root: &Path) -> flow_custom_node_sdk::ipc::Session {
+    let mut config = SpawnConfig::new(root.join("bin").join(plugin_bin().file_name().unwrap()));
     config.new_session = false;
     // 非 unix 回连承载必须提供会话令牌（生产 spawn 同款），否则 spawn 失败。
     config.challenge =
@@ -126,7 +107,18 @@ async fn open_plugin() -> flow_custom_node_sdk::ipc::Session {
     // 与生产同源：宿主 spawn 插件时环境是白名单注入（plugin_env：
     // PATH/HOME/TMPDIR…），插件再原样传给 node 子进程。测试注入同款
     // 最小集，否则插件里找不到 node。
-    for name in ["PATH", "HOME", "TMPDIR"] {
+    for name in [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "SYSTEMROOT",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "XDG_CACHE_HOME",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    ] {
         if let Some(value) = std::env::var_os(name) {
             config.env.push((name.into(), value));
         }
@@ -212,7 +204,8 @@ fn error_code_and_message(message: &Message) -> (i64, String) {
 
 #[tokio::test]
 async fn unknown_method_is_rejected_not_swallowed() {
-    let mut session = open_plugin().await;
+    let dir = fixture();
+    let mut session = open_plugin(dir.path()).await;
     let request = Message::Request(Request {
         jsonrpc: "2.0",
         id: Id::Number(9),
@@ -229,7 +222,8 @@ async fn unknown_method_is_rejected_not_swallowed() {
 #[tokio::test]
 async fn malformed_params_map_to_32022() {
     // 协议层：无需 node / runtime fixture（校验在最前面）。
-    let mut session = open_plugin().await;
+    let dir = fixture();
+    let mut session = open_plugin(dir.path()).await;
     let response = invoke(&mut session, json!({"browser": "ie"})).await;
     let (code, message) = error_code_and_message(&response);
     assert_eq!(code, -32022, "message: {message}");
@@ -238,12 +232,12 @@ async fn malformed_params_map_to_32022() {
 
 #[tokio::test]
 async fn happy_path_returns_output_envelope() {
-    let _guard = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
-    if !install_fake_wrapper() {
+    let dir = fixture();
+    if !install_fake_wrapper(dir.path()) {
         eprintln!("跳过：本机无 node");
         return;
     }
-    let mut session = open_plugin().await;
+    let mut session = open_plugin(dir.path()).await;
     let response = invoke(
         &mut session,
         json!({"script": "return 41 + 1;", "browser": "firefox", "headless": false}),
@@ -268,12 +262,12 @@ async fn happy_path_returns_output_envelope() {
 
 #[tokio::test]
 async fn script_failure_maps_to_32020_with_detail() {
-    let _guard = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
-    if !install_fake_wrapper() {
+    let dir = fixture();
+    if !install_fake_wrapper(dir.path()) {
         eprintln!("跳过：本机无 node");
         return;
     }
-    let mut session = open_plugin().await;
+    let mut session = open_plugin(dir.path()).await;
     let response = invoke(
         &mut session,
         json!({"script": "throw new Error('boom-42');"}),
@@ -288,16 +282,9 @@ async fn script_failure_maps_to_32020_with_detail() {
 /// 缺 runtime → 环境错误（确定类），message 带修复指引。
 #[tokio::test]
 async fn missing_runtime_maps_to_32024() {
-    let _guard = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
-    // 挪走 wrapper（测试完恢复）。
-    let dir = fixture_runtime();
-    std::fs::create_dir_all(&dir).expect("fixture 目录");
-    let wrapper = dir.join("wrapper.js");
-    let backup = dir.join("wrapper.js.bak");
-    std::fs::rename(&wrapper, &backup).ok();
-    let mut session = open_plugin().await;
+    let dir = fixture();
+    let mut session = open_plugin(dir.path()).await;
     let response = invoke(&mut session, json!({"script": "return 1;"})).await;
-    std::fs::rename(&backup, &wrapper).ok();
     let (code, message) = error_code_and_message(&response);
     assert_eq!(code, -32024, "message: {message}");
     assert!(
@@ -307,16 +294,56 @@ async fn missing_runtime_maps_to_32024() {
     session.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn browser_launch_failure_is_actionable_before_any_user_script_runs() {
+    if !node_available() {
+        return;
+    }
+    let dir = fixture();
+    let runtime = dir.path().join("runtime");
+    std::fs::copy(
+        repo_runtime().join("wrapper.js"),
+        runtime.join("wrapper.js"),
+    )
+    .unwrap();
+    let fake = runtime.join("node_modules/playwright");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("index.js"),
+        "exports.webkit = { launch() { throw Error('missing browser'); } };",
+    )
+    .unwrap();
+    let mut session = open_plugin(dir.path()).await;
+    let response = invoke(
+        &mut session,
+        json!({"script":"return 1;", "browser":"webkit"}),
+    )
+    .await;
+    let (code, message) = error_code_and_message(&response);
+    assert_eq!(code, -32024);
+    assert!(
+        message.contains("missing browser") && message.contains("node setup.cjs webkit"),
+        "{message}"
+    );
+    session.shutdown().await.unwrap();
+}
+
 /// 真浏览器冒烟：chromium 打开 data: 页面，脚本 return title。浏览器
 /// 二进制缺失（`Executable doesn't exist`）按环境跳过，其余失败照常红。
 #[tokio::test]
 async fn real_browser_smoke() {
-    let _guard = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
-    if !real_runtime_ready() || !install_real_wrapper() {
+    let dir = fixture();
+    if !real_runtime_ready() {
         eprintln!("跳过：playwright 未安装（npm install）或本机无 node");
         return;
     }
-    let mut session = open_plugin().await;
+    // 直接加载仓库的 wrapper，让 Node 从其自身目录解析依赖，Windows 无需创建符号链接。
+    std::fs::write(
+        dir.path().join("runtime/wrapper.js"),
+        format!("require({})", json!(repo_runtime().join("wrapper.js"))),
+    )
+    .unwrap();
+    let mut session = open_plugin(dir.path()).await;
     let script = r#"
         await page.goto('data:text/html,<title>flow-pw-smoke</title><h1>ok</h1>');
         return { title: await page.title(), heading: await page.locator('h1').textContent() };
