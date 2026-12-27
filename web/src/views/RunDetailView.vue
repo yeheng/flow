@@ -6,7 +6,7 @@ import { errText } from "../rpc/client";
 import { editor, ensureNodeTypes, refreshWorkflows } from "../state/editor";
 import { attachRun, detachRun, monitor, pokeTimeline } from "../state/monitor";
 import { devMode } from "../state/dev";
-import { runBadgeClass, runStatusLabel, sourceLabel, TERMINAL_RUN_STATUSES } from "../state/labels";
+import { runBadgeClass, runStatusLabel, shortRunId, sourceLabel, TERMINAL_RUN_STATUSES } from "../state/labels";
 import { fmtTime, runDuration } from "../state/time";
 import { regressionBaseline } from "../state/regression";
 import { openOverlay, overlaysOf } from "../state/overlays";
@@ -150,7 +150,7 @@ const cancelling = ref(false);
 async function onCancelRun(): Promise<void> {
   const current = record.value;
   if (!current || cancelling.value) return;
-  if (!(await confirmDialog(`确定取消 run ${current.id.slice(0, 8)}…？`, { danger: true }))) return;
+  if (!(await confirmDialog(`确定取消 run ${shortRunId(current.id)}？`, { danger: true }))) return;
   cancelling.value = true;
   try {
     await api.runCancel(current.id);
@@ -465,7 +465,7 @@ onUnmounted(() => {
         <span v-if="regressionBase" class="run-regression-source">
           回归自基线
           <RouterLink class="link" :to="`/runs/${regressionBase}`" :title="regressionBase">
-            {{ regressionBase.slice(0, 8) }}…
+            {{ shortRunId(regressionBase) }}
           </RouterLink>
           <!-- 候选终结后亮对比入口（不自动弹遮罩） -->
           <AppButton
@@ -555,7 +555,7 @@ onUnmounted(() => {
             <template v-else-if="candidates && candidates.length">
               <div v-for="c in candidates" :key="c.id" class="candidate-row">
                 <RouterLink class="link mono" :to="`/runs/${c.id}`" :title="c.id">
-                  {{ c.id.slice(0, 8) }}…
+                  {{ shortRunId(c.id) }}
                 </RouterLink>
                 <span class="badge" :class="runBadgeClass(c.status)">
                   {{ runStatusLabel(c.status) }}

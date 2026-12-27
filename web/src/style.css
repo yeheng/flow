@@ -242,18 +242,13 @@ input.code {
 }
 
 #content:has(> .page) { background: var(--workspace); }
-.page-header > aside { background: transparent; padding: 0; min-width: 0; }
+.page-header > aside { overflow: visible; background: transparent; padding: 0; min-width: 0; }
 .page .badge { background: color-mix(in srgb, currentColor 9%, var(--card)); border: 0; font-size: 13px; padding: 3px 9px; border-radius: 6px; white-space: nowrap; }
 .page :is(button, a, input, select, summary):focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 .page .data-table td { padding: 14px 16px; }
 .page .data-table th { padding-inline: 16px; font-size: 13px; }
 .nav .nav-active { color: var(--primary); font-weight: 600; }
 .nav [data-sidebar="menu-button"] { height: 40px; }
-@media (max-width: 767px) {
-  .page { padding: 16px 12px 32px; }
-  .page :is(input:not([type=checkbox]), select, textarea) { font-size: 16px; min-height: 44px; }
-  .page button { min-height: 40px; }
-}
 
 /* ---- 共享页面骨架与表格（列表页） ---- */
 
@@ -262,6 +257,12 @@ input.code {
   min-height: 0;
   overflow-y: auto;
   padding: 1.5rem clamp(1rem, 3vw, 3rem) 2.5rem;
+}
+
+@media (max-width: 767px) {
+  .page { padding: 16px 12px 32px; }
+  .page :is(input:not([type=checkbox]), select, textarea) { font-size: 16px; min-height: 44px; }
+  .page button { min-height: 40px; }
 }
 
 @media (min-width: 80rem) {
@@ -281,6 +282,7 @@ input.code {
 }
 
 .page-header h2 {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 1.5rem;
   font-weight: 700;
@@ -340,11 +342,11 @@ input.code {
   border-bottom: none;
 }
 
-.data-table td {
+.data-table tbody tr {
   transition: background 0.15s;
 }
 
-.data-table tbody tr:hover td {
+.data-table tbody tr:hover {
   background: color-mix(in oklch, var(--muted) 40%, transparent);
 }
 
@@ -370,11 +372,20 @@ input.code {
   :is(.run-page,.workflow-page,.recent) .data-table td {
     padding:0; border:none; font-size:13px; color:var(--text2);
   }
-  :is(.run-page,.recent) .data-table .wf-cell { flex:1 1 58%; min-width:0; }
-  :is(.run-page,.recent) .data-table td[title] { flex-basis:100%; order:1; }
-  :is(.run-page,.recent) .data-table td:nth-last-child(-n+3) {order:2;}
-  :is(.run-page,.recent) .data-table td.actions {margin-left:auto;}
-  :is(.run-page,.recent) .data-table td:has(.badge) {margin-left:auto;}
+  :is(.run-page,.workflow-page,.recent) .data-table tr:last-child { border-bottom: none; }
+  :is(.run-page,.recent) .data-table tr:has(.badge) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 10px;
+    padding-block: 8px;
+  }
+  :is(.run-page,.recent) .data-table .wf-cell { grid-column: span 2; min-width: 0; display: flex; align-items: center; }
+  :is(.run-page,.recent) .data-table td[title] { overflow-wrap: anywhere; }
+  :is(.run-page,.recent) .data-table td:has(.badge) { grid-column: 3; justify-self: end; }
+  :is(.run-page,.recent) .data-table td:nth-last-child(3) { justify-self: end; }
+  :is(.run-page,.recent) .data-table td:has(.copy-id) { grid-column: span 2; }
+  :is(.run-page,.recent) .data-table .actions { justify-self: end; }
+  :is(.run-page,.recent) .actions .link { display: inline-flex; align-items: center; min-height: 40px; }
   .workflow-page .data-table .wf-cell { flex:1 1 70%; min-width:0; }
   .workflow-page .data-table td:nth-child(2)::before { content:"最新 "; }
   .workflow-page .data-table td:nth-child(3)::before { content:"发布 "; }
@@ -388,6 +399,7 @@ input.code {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  overflow-wrap: anywhere;
   margin-bottom: 12px;
   padding: 0.75rem 1rem;
   border: 1px solid color-mix(in oklch, var(--destructive) 40%, transparent);
@@ -398,18 +410,20 @@ input.code {
 }
 
 /* copy-cell 按钮化：剥掉 button 默认外观，保持原可点击文本单元格样式 */
-.copy-id {
+button.copy-id {
   background: none;
   border: none;
   padding: 0;
-  color: inherit;
-  font: inherit;
-  font-family: var(--mono);
+  color: var(--text2);
+  font: 13px var(--mono);
+  white-space: nowrap;
+  min-height: 28px;
   text-align: left;
   cursor: pointer;
 }
 
-.copy-id:hover {
+button.copy-id:hover {
+  color: var(--signal);
   background: none;
   border-color: transparent;
   text-decoration: underline;

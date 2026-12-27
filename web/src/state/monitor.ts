@@ -10,7 +10,7 @@ import type {
   TimelineNode,
 } from "../types";
 import { dirty, editor } from "./editor";
-import { TERMINAL_RUN_STATUSES } from "./labels";
+import { shortRunId, TERMINAL_RUN_STATUSES } from "./labels";
 import { appendObservations, mergeObservationLoss } from "./monitor-logic";
 import { staleGuard } from "./stale";
 import { toast } from "./toast";
@@ -270,7 +270,7 @@ async function attach(runId: string, input?: unknown, signal?: AbortSignal): Pro
   let previousStatus: string | null = null;
   function notifyTerminal(status: string): void {
     if (!previousStatus || TERMINAL_RUN_STATUSES.has(previousStatus)) return;
-    const run = runId.slice(0, 8) + "…";
+    const run = shortRunId(runId);
     if (status === "succeeded") toast.success(`运行完成 · run ${run}`);
     else if (status === "failed") toast.error(`运行失败 · run ${run}`);
     else if (status === "cancelled") toast.info(`运行已取消 · run ${run}`);

@@ -18,7 +18,7 @@ import {
 } from "../state/monitor";
 import { editor } from "../state/editor";
 import { devMode } from "../state/dev";
-import { nodeStateLabel, runBadgeClass, runStatusLabel } from "../state/labels";
+import { nodeStateLabel, runBadgeClass, runStatusLabel, shortRunId } from "../state/labels";
 import { friendlyDuration } from "../state/time";
 import { confirmDialog, formDialog } from "../state/modal";
 import { assembleInput, inputFieldText, parseInputFields } from "../state/run-input";
@@ -335,9 +335,9 @@ const legacyBlocked = computed(() => {
         <span v-if="monitor.breadcrumb.length" class="run-depth">
           子 run（第 {{ monitor.breadcrumb.length }} 层）
         </span>
-        <span class="run-id" :title="monitor.runId ?? ''"
-          >run {{ monitor.runId?.slice(0, 8) }}…</span
-        >
+        <span v-if="monitor.runId" class="run-id" :title="monitor.runId">
+          run {{ shortRunId(monitor.runId) }}
+        </span>
         <button v-if="monitor.runId" class="run-copy" title="复制 run id" @click="copyRunId">
           复制
         </button>

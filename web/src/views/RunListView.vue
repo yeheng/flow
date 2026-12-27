@@ -14,13 +14,13 @@ import {
   RUN_STATUS_OPTIONS,
   serializeRunFilters,
 } from "../state/run-list";
-import { runBadgeClass, runStatusLabel, sourceLabel, TERMINAL_RUN_STATUSES } from "../state/labels";
+import { runBadgeClass, runStatusLabel, shortRunId, sourceLabel, TERMINAL_RUN_STATUSES } from "../state/labels";
 import { regressionBaseline } from "../state/regression";
 import { fmtTime, runDuration } from "../state/time";
 import { staleGuard } from "../state/stale";
 import { usePolling } from "../state/polling";
 import { toast } from "../state/toast";
-import { copyWithToast } from "../state/clipboard";
+import RunIdButton from "../components/RunIdButton.vue";
 import type { RunRecord } from "../types";
 import AppButton from "../components/AppButton.vue";
 import RunPreview from "../components/RunPreview.vue";
@@ -182,7 +182,7 @@ async function loadMore(): Promise<void> {
 
 async function onCancel(r: RunRecord): Promise<void> {
   if (cancellingId.value) return;
-  if (!(await confirmDialog(`确定取消 run ${r.id.slice(0, 8)}…？`, { danger: true }))) return;
+  if (!(await confirmDialog(`确定取消 run ${shortRunId(r.id)}？`, { danger: true }))) return;
   cancellingId.value = r.id;
   try {
     await api.runCancel(r.id);
@@ -192,10 +192,6 @@ async function onCancel(r: RunRecord): Promise<void> {
   } finally {
     cancellingId.value = null;
   }
-}
-
-async function copyRunId(id: string): Promise<void> {
-  await copyWithToast(id, "run id");
 }
 
 /** 筛选变化 → 同步路由 query（空值不入 URL），再回到第一页 */
@@ -304,9 +300,7 @@ watch(() => props.workflowId, resetAndRefresh);
           <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
           <td>{{ runDuration(r.started_at, r.ended_at) }}</td>
           <td>
-            <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
-              {{ r.id.slice(0, 8) }}…
-            </button>
+            <RunIdButton :id="r.id" />
           </td>
           <td class="actions">
             <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>

@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { selectedEnvironment } from "../state/environments";
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { useRouter } from "vue-router";
 import * as api from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { activeCount, perWorkflowRates, successRate, type WorkflowRate } from "../state/dashboard";
 import { editor } from "../state/editor";
 import { RUN_STATUS_OPTIONS } from "../state/run-list";
-import { sourceLabel, runBadgeClass, runStatusLabel } from "../state/labels";
+import { sourceLabel, runBadgeClass, runStatusLabel, shortRunId } from "../state/labels";
 import { approvalSummary } from "../state/approvals";
 import { fmtTime, runDuration } from "../state/time";
 import { usePolling } from "../state/polling";
 import { toast } from "../state/toast";
-import { copyWithToast } from "../state/clipboard";
+import RunIdButton from "../components/RunIdButton.vue";
 import type { ApprovalItem, RunRecord, RunStats } from "../types";
-import { CircleX, Clock3, ChevronRight, Activity, CircleCheck, ListTree, Workflow, Play, ShoppingBag, Calculator, ReceiptText } from "@lucide/vue";
+import { CircleX, Clock3, ChevronRight, ArrowRight, RefreshCw, Play, ShoppingBag, Calculator, ReceiptText } from "@lucide/vue";
 import AppButton from "../components/AppButton.vue";
 import RunPreview from "../components/RunPreview.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
@@ -28,10 +29,11 @@ const runs = ref<RunRecord[]>([]);
 const updated = ref("");
 const refreshing = ref(false);
 const status = ref("");
-const recent = computed(() => runs.value.filter(r => !status.value || r.status === status.value));
+const recent = computed(() => runs.value.filter((r) => !status.value || r.status === status.value));
 const hours = computed(() => stats.value.hourly ?? []);
-const peak = computed(() => Math.max(0,...hours.value.map(([,count]) => count)));
-const hourLabel = (time: string) => new Date(time).toLocaleTimeString("zh-CN", {hour:"2-digit",minute:"2-digit"});
+const peak = computed(() => Math.max(0, ...hours.value.map(([, count]) => count)));
+const hourLabel = (time: string) =>
+  new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const inbox = ref<HTMLElement>();
 const approvalError = ref("");
 const approvalUpdated = ref("");
@@ -135,10 +137,6 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function copyRunId(id: string): Promise<void> {
-  await copyWithToast(id, "run id");
-}
-
 // ---- 待审批收件箱：进入页面拉一次 + 60s 轮询 + 手动刷新 ----
 
 const approvals = ref<ApprovalItem[]>([]);
@@ -185,33 +183,36 @@ onUnmounted(() => {
 <template>
   <div v-if="!loaded" class="page text-muted-foreground" role="status">加载中…</div>
   <div v-else-if="firstRun && !approvalError && !pendingApprovals.length" class="page flex">
-    <Card class="m-auto w-full max-w-xl py-10 text-center shadow-none">
-      <CardHeader class="gap-3">
-        <CardTitle class="text-2xl">运行第一个工作流</CardTitle>
+    <Card class="m-auto w-full max-w-xl gap-8 py-8 text-center sm:py-10 shadow-none">
+      <CardHeader class="gap-1 text-balance">
+        <CardTitle class="text-2xl leading-snug">运行第一个工作流</CardTitle>
         <CardDescription>试算一笔订单，3 件商品，每件 12 元。无需密钥或外部服务。</CardDescription>
       </CardHeader>
-      <CardContent class="space-y-7">
-        <ol class="flex items-center justify-center gap-3 text-sm sm:gap-6">
+      <CardContent class="space-y-5 px-3 sm:px-6">
+        <ol class="steps mx-auto grid max-w-sm items-start text-sm font-medium">
           <li><ShoppingBag />接收订单</li>
-          <li aria-hidden="true" class="text-muted-foreground"><ChevronRight /></li>
+          <li aria-hidden="true" class="text-muted-foreground"><ArrowRight class="rtl:rotate-180" /></li>
           <li><Calculator />单价 × 数量</li>
-          <li aria-hidden="true" class="text-muted-foreground"><ChevronRight /></li>
+          <li aria-hidden="true" class="text-muted-foreground"><ArrowRight class="rtl:rotate-180" /></li>
           <li><ReceiptText />输出金额</li>
         </ol>
-        <div class="flex flex-wrap items-center justify-center gap-5">
-          <AppButton variant="primary" class="h-10 px-5" :disabled="starting" @click="runExample">
+        <div class="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 pt-3">
+          <AppButton variant="primary" class="h-11 has-[>svg]:px-5" :disabled="starting" @click="runExample">
             <Play />{{ starting ? "正在启动…" : "运行示例" }}
           </AppButton>
-          <RouterLink class="link first-run-cta" to="/workflows">新建或导入工作流</RouterLink>
+          <RouterLink class="link inline-flex min-h-10 items-center font-semibold" to="/workflows">新建或导入工作流</RouterLink>
         </div>
-        <p class="text-muted-foreground text-sm">运行后会打开详情。示例会保存并发布，之后可以编辑或删除。</p>
+        <p class="text-muted-foreground text-sm text-balance">运行后会打开详情。示例会保存并发布，之后可以编辑或删除。</p>
       </CardContent>
     </Card>
   </div>
-  <BasicPage v-else class="space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
+  <BasicPage v-else class="dashboard space-y-4" title="仪表盘" description="工作流、运行和待审批的当前状态。">
     <template #actions>
-      <span v-if="updated" class="muted">上次同步 {{ updated }}</span>
-      <AppButton :disabled="refreshing" @click="refresh()">{{refreshing ? "刷新中…" : "刷新"}}</AppButton>
+      <span v-if="updated" class="muted text-xs">上次同步 {{ updated }}</span>
+      <AppButton :disabled="refreshing" @click="refresh()">
+        <RefreshCw :class="{ 'motion-safe:animate-spin': refreshing }" />
+        {{ refreshing ? "刷新中…" : "刷新" }}
+      </AppButton>
     </template>
 
     <div v-if="error" role="alert" class="error-banner">
@@ -222,44 +223,32 @@ onUnmounted(() => {
       <AppButton @click="refresh()">重试</AppButton>
     </div>
 
-    <div v-if="hasData" class="cards grid gap-3 grid-cols-2 lg:grid-cols-4">
-      <Card class="gap-2 py-4 shadow-sm">
-        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
-          <CardTitle class="text-sm font-medium">工作流</CardTitle>
-          <Workflow class="text-muted-foreground size-4" />
-        </CardHeader>
-        <CardContent class="px-6">
-          <div class="text-2xl font-bold tabular-nums">{{ editor.workflows.length }}</div>
+    <div v-if="hasData" class="cards grid gap-px overflow-hidden rounded-xl border bg-border">
+      <Card class="gap-1 rounded-none border-0 py-4 shadow-none">
+        <CardTitle class="text-sm font-medium">工作流</CardTitle>
+        <CardContent class="px-0">
+          <div class="text-2xl font-semibold">{{ editor.workflows.length }}</div>
           <p class="text-muted-foreground text-xs">已保存的流程定义</p>
         </CardContent>
       </Card>
-      <Card class="gap-2 py-4 shadow-sm">
-        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
-          <CardTitle class="text-sm font-medium">运行总数</CardTitle>
-          <ListTree class="text-muted-foreground size-4" />
-        </CardHeader>
-        <CardContent class="px-6">
-          <div class="text-2xl font-bold tabular-nums">{{ summary.total }}</div>
+      <Card class="gap-1 rounded-none border-0 py-4 shadow-none">
+        <CardTitle class="text-sm font-medium">运行总数</CardTitle>
+        <CardContent class="px-0">
+          <div class="text-2xl font-semibold">{{ summary.total }}</div>
           <p class="text-muted-foreground text-xs">全部运行次数</p>
         </CardContent>
       </Card>
-      <Card class="gap-2 py-4 shadow-sm">
-        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
-          <CardTitle class="text-sm font-medium">成功率</CardTitle>
-          <CircleCheck class="text-muted-foreground size-4" />
-        </CardHeader>
-        <CardContent class="px-6">
-          <div class="text-2xl font-bold tabular-nums text-[var(--ok)]">{{ fmtRate(summary.successRate) }}</div>
+      <Card class="gap-1 rounded-none border-0 py-4 shadow-none">
+        <CardTitle class="text-sm font-medium">成功率</CardTitle>
+        <CardContent class="px-0">
+          <div class="text-2xl font-semibold text-[var(--ok)]">{{ fmtRate(summary.successRate) }}</div>
           <p class="text-muted-foreground text-xs">成功 / 已结束</p>
         </CardContent>
       </Card>
-      <Card class="gap-2 py-4 shadow-sm">
-        <CardHeader class="flex flex-row items-center justify-between space-y-0 px-6 pb-0">
-          <CardTitle class="text-sm font-medium">进行中</CardTitle>
-          <Activity class="text-muted-foreground size-4" />
-        </CardHeader>
-        <CardContent class="px-6">
-          <div class="text-2xl font-bold tabular-nums text-[var(--run)]">{{ summary.active }}</div>
+      <Card class="gap-1 rounded-none border-0 py-4 shadow-none">
+        <CardTitle class="text-sm font-medium">进行中</CardTitle>
+        <CardContent class="px-0">
+          <div class="text-2xl font-semibold text-[var(--run)]">{{ summary.active }}</div>
           <p class="capacity text-muted-foreground text-xs" :class="{ warn: capacity.warn }" :title="capacityTitle">
             同时运行 {{ capacity.active }} / {{ RUN_CAP }}
           </p>
@@ -267,33 +256,56 @@ onUnmounted(() => {
       </Card>
     </div>
 
-    <div class="overview">
-      <Card class="gap-3 p-5">
-        <div class="flex flex-wrap justify-between gap-2">
+    <div :class="{ overview: hasData }">
+      <Card v-if="hasData" class="gap-3 p-5 shadow-none">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
           <CardTitle>运行趋势</CardTitle>
-          <span class="muted">最近 24 个小时段 · 含当前小时</span>
+          <span class="muted text-xs">最近 24 个小时段 · 含当前小时</span>
         </div>
-        <template v-if="peak">
-          <div class="bars" role="group" aria-label="每小时启动次数">
-            <div
-v-for="([time,count],index) in hours" :key="time" tabindex="0"
-              :aria-label="fmtTime(time)+' 起 '+count+' 次'" :style="{ '--height': count/peak*100+'%' }">
-              <span>{{ hourLabel(time) }} · {{count}} 次</span>
-              <small v-if="index%6===0 || index===hours.length-1">{{ hourLabel(time) }}</small>
-            </div>
+        <div v-if="peak" class="chart" dir="ltr">
+          <div class="scale" aria-hidden="true">
+            <span>{{ peak }}</span>
+            <span>0</span>
           </div>
-        </template>
-        <p v-else class="muted">{{ hours.length ? "最近 24 个小时段没有运行" : "暂无小时统计" }}</p>
+          <RovingFocusGroup
+            class="bars"
+            orientation="horizontal"
+            role="group"
+            aria-label="每小时启动次数，使用左右方向键查看"
+          >
+            <RovingFocusItem
+              v-for="([time, count], index) in hours"
+              :key="time"
+              as="div"
+              role="img"
+              :aria-label="fmtTime(time) + ' 起 ' + count + ' 次'"
+              :style="{ '--height': count / peak * 100 + '%' }"
+            >
+              <span>{{ hourLabel(time) }} · {{ count }} 次</span>
+              <small v-if="index % 6 === 0 || index === hours.length - 1">{{ hourLabel(time) }}</small>
+            </RovingFocusItem>
+          </RovingFocusGroup>
+        </div>
+        <p v-else class="muted m-auto py-6">{{ hours.length ? "最近 24 个小时段没有运行" : "暂无小时统计" }}</p>
       </Card>
-      <Card class="gap-2 p-5">
+      <Card class="gap-2 p-5 shadow-none">
         <CardTitle>待处理</CardTitle>
         <RouterLink to="/runs?status=failed" class="attention">
-          <CircleX class="text-destructive"/>运行失败 · 累计<b>{{hasData ? (stats.by_status.failed ?? 0) : "—"}}</b><ChevronRight/>
+          <CircleX class="text-destructive" />运行失败 · 累计
+          <b>{{ hasData ? (stats.by_status.failed ?? 0) : "—" }}</b>
+          <ChevronRight class="rtl:rotate-180" />
         </RouterLink>
-        <AppButton class="attention" variant="ghost" :disabled="!pendingApprovals.length || !!approvalError" @click="inbox?.focus()">
-          <Clock3 class="text-[var(--warn)]"/>等待审批<b>{{approvalUpdated && !approvalError ? pendingApprovals.length : "—"}}</b><ChevronRight/>
+        <AppButton
+          class="attention disabled:opacity-100"
+          variant="ghost"
+          :disabled="!pendingApprovals.length || !!approvalError"
+          @click="inbox?.focus()"
+        >
+          <Clock3 class="text-[var(--warn)]" />等待审批
+          <b>{{ approvalUpdated && !approvalError ? pendingApprovals.length : "—" }}</b>
+          <ChevronRight class="rtl:rotate-180" />
         </AppButton>
-        <p v-if="approvalError" role="alert" class="text-destructive">审批同步失败 · {{approvalError}}
+        <p v-if="approvalError" role="alert" class="text-destructive wrap-anywhere">审批同步失败 · {{approvalError}}
           <AppButton variant="link" :disabled="approvalsLoading" @click="refreshApprovals">重试</AppButton>
         </p>
       </Card>
@@ -314,7 +326,7 @@ v-for="([time,count],index) in hours" :key="time" tabindex="0"
         >
           <div class="approval-inbox-meta">
             <RouterLink class="link mono" :to="`/runs/${a.run_id}`" :title="a.run_id">
-              run {{ a.run_id.slice(0, 8) }}…
+              run {{ shortRunId(a.run_id) }}
             </RouterLink>
             <RouterLink class="link" :to="`/workflows/${a.workflow_id}`">
               {{ approvalWorkflowName(a) }}
@@ -329,26 +341,39 @@ v-for="([time,count],index) in hours" :key="time" tabindex="0"
       </div>
     </section>
 
-    <Card class="gap-4 py-4 shadow-sm">
-      <CardHeader class="px-6">
-        <div class="flex justify-between"><CardTitle>最近运行</CardTitle>
-          <RouterLink class="link" :to="status ? '/runs?status='+status : '/runs'">全部记录 →</RouterLink></div>
-        <CardDescription>仅筛选最近 10 次运行。</CardDescription>
-        <div class="flex flex-wrap gap-1">
+    <Card v-if="hasData" class="records gap-3 pt-5 pb-0 shadow-none">
+      <CardHeader class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <CardTitle>最近运行</CardTitle>
+          <CardDescription>仅筛选最近 10 次运行。</CardDescription>
+        </div>
+        <RouterLink class="link inline-flex items-center gap-1" :to="status ? '/runs?status=' + status : '/runs'">
+          全部记录 <ArrowRight class="size-4 rtl:rotate-180" />
+        </RouterLink>
+        <div role="group" aria-label="筛选最近运行" class="filters flex w-full gap-1">
           <AppButton
-v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
-            :aria-pressed="status===opt.value" @click="status=opt.value">{{ opt.label }}</AppButton>
+            v-for="opt in RUN_STATUS_OPTIONS"
+            :key="opt.value"
+            variant="ghost"
+            :aria-pressed="status === opt.value"
+            @click="status = opt.value"
+          >
+            {{ opt.label }}
+          </AppButton>
         </div>
       </CardHeader>
       <CardContent class="px-0">
-        <div class="table-shell mx-6 recent">
-          <table class="data-table">
+        <div class="table-shell recent">
+          <table class="data-table" aria-label="最近运行">
             <thead>
               <tr>
                 <th>工作流</th>
                 <th>状态</th>
-                <th>来源</th><th>开始时间</th><th>耗时</th><th>Run</th>
-                <th></th>
+                <th>来源</th>
+                <th>开始时间</th>
+                <th>耗时</th>
+                <th>Run</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -364,11 +389,9 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
                 </td>
                 <td>{{ sourceLabel(r.source) }}</td>
                 <td :title="r.started_at">{{ fmtTime(r.started_at) }}</td>
-                <td>{{ runDuration(r.started_at,r.ended_at) }}</td>
+                <td>{{ runDuration(r.started_at, r.ended_at) }}</td>
                 <td>
-                  <button type="button" class="copy-id" :title="r.id" @click="copyRunId(r.id)">
-                    {{ r.id.slice(0, 8) }}…
-                  </button>
+                  <RunIdButton :id="r.id" />
                 </td>
                 <td class="actions">
                   <RouterLink class="link" :to="`/runs/${r.id}`">详情</RouterLink>
@@ -377,18 +400,20 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
             </tbody>
           </table>
         </div>
-        <p v-if="!error && !recent.length" class="wf-empty px-6">{{status ? "最近记录中没有匹配项" : "暂无运行记录"}}</p>
+        <p v-if="!error && !recent.length" role="status" class="muted py-6 text-center">
+          {{ status ? "最近记录中没有匹配项" : "暂无运行记录" }}
+        </p>
       </CardContent>
     </Card>
 
-    <Card class="gap-4 py-4 shadow-sm">
-      <CardHeader class="px-6">
+    <Card v-if="hasData" class="records gap-3 pt-5 pb-0 shadow-none">
+      <CardHeader class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <CardTitle>按工作流成功率</CardTitle>
         <CardDescription>按工作流汇总，不按最近窗口。</CardDescription>
       </CardHeader>
       <CardContent class="px-0">
-        <div class="table-shell mx-6">
-          <table class="data-table">
+        <div class="table-shell rates">
+          <table class="data-table" aria-label="按工作流成功率">
             <thead>
               <tr>
                 <th>工作流</th>
@@ -411,45 +436,225 @@ v-for="opt in RUN_STATUS_OPTIONS" :key="opt.value" variant="ghost"
             </tbody>
           </table>
         </div>
-        <p v-if="!error && rates.length === 0" class="wf-empty px-6">暂无数据</p>
+        <p v-if="!error && rates.length === 0" role="status" class="muted py-6 text-center">暂无数据</p>
       </CardContent>
     </Card>
   </BasicPage>
 </template>
 
 <style scoped>
-.overview {display:grid; grid-template-columns:1.8fr minmax(270px,1fr);gap:16px;}
-.overview > * {min-width:0}
-.attention { display:flex; align-items:center; gap:10px; height:auto; padding:12px 4px; color:var(--text); font-size:14px; }
-.attention b {margin-left:auto; font-size:18px}
-.attention svg {width:18px; height:18px}
-.attention:hover, button[aria-pressed=true] { background:var(--sidebar-accent); color:var(--signal); }
-.bars { display:flex; gap:1%; height:94px; margin:12px 0 20px; background:repeating-linear-gradient(to top,var(--border) 0 1px, transparent 1px 33.33%) }
-.bars > div {flex:1;display:flex; position:relative; align-items:end}
-.bars > div::before {content:"";width:100%;height:var(--height);border-radius:4px 4px 0 0;background:color-mix(in srgb,var(--primary) 76%,var(--card))}
-.bars > div:is(:focus,:hover)::before {background:var(--signal)}
-.bars span {display:none;position:absolute;bottom:100%;white-space:nowrap;background:var(--text);color:var(--card);padding:4px 8px;border-radius:6px;z-index:1}
-.bars > div:is(:focus,:hover) span {display:block}
-.bars small {position:absolute;top:105%;color:var(--text2);font-size:12px}
-.bars > div:nth-last-child(-n+10) span,.bars > div:last-child small {right:0}
-@container (max-width: 760px) {
-  .cards [data-slot=card] {padding-block:10px;gap:2px;box-shadow:none}
-  .cards :is([data-slot=card-header],[data-slot=card-content]) { padding-inline:12px; }
-  .cards [data-slot=card-content] > div { font-size:20px; line-height:1.35; }
-  .overview {grid-template-columns:minmax(0,1fr)}
-  .overview > [data-slot=card] {padding:14px;gap:4px}
-  .attention {padding-block:6px}
-  .bars > div:nth-child(19) small {display:none}
-  .recent {margin-inline:10px}
+.steps {
+  grid-template-columns: 1fr auto 1fr auto 1fr;
 }
 
-ol li:not([aria-hidden]) svg {
-  margin: 0 auto 0.6rem;
+.steps li:not([aria-hidden]) svg {
+  margin: 0 auto 0.5rem;
+  padding: 0.75rem;
+  width: 3rem;
+  height: 3rem;
+  border-radius: var(--radius);
+  background: var(--sidebar-accent);
   color: var(--signal);
 }
 
-.first-run-cta {
-  font-weight: 600;
+.steps [aria-hidden] {
+  margin-top: 0.75rem;
+}
+
+.cards {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.cards > * {
+  padding-inline: 20px;
+  overflow-wrap: anywhere;
+}
+
+.dashboard [data-slot="card-title"] {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(270px, 1fr);
+  gap: 16px;
+}
+
+.overview [data-slot="card-title"],
+.records [data-slot="card-title"] {
+  font-size: 1rem;
+}
+
+.attention {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: auto;
+  padding: 12px 8px;
+  margin-inline: -8px;
+  border-radius: var(--radius);
+  color: var(--text);
+}
+
+.attention b {
+  margin-inline-start: auto;
+  font-size: 18px;
+}
+
+.attention svg {
+  width: 18px;
+  height: 18px;
+}
+
+.attention:disabled {
+  color: var(--text2);
+}
+
+.attention:disabled svg:last-child {
+  visibility: hidden;
+}
+
+.attention:hover,
+.filters button[aria-pressed="true"] {
+  background: var(--sidebar-accent);
+  color: var(--signal);
+}
+
+.chart {
+  display: flex;
+  gap: 10px;
+  margin: 10px 0 22px;
+  height: 96px;
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.scale {
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  justify-content: space-between;
+  margin-block: -9px;
+}
+
+.bars {
+  display: flex;
+  flex: 1;
+  border-block: 1px solid var(--border);
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+
+.bars > div {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+}
+
+.bars > div::before {
+  content: "";
+  width: 68%;
+  height: var(--height);
+  border-radius: 4px 4px 0 0;
+  background: color-mix(in srgb, var(--primary) 76%, var(--card));
+}
+
+.bars > div:is(:focus, :hover)::before {
+  background: var(--signal);
+}
+
+.bars span {
+  display: none;
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
+  white-space: nowrap;
+  background: var(--text);
+  color: var(--card);
+  padding: 4px 8px;
+  border-radius: 6px;
+  z-index: 1;
+}
+
+.bars > div:focus-visible span,
+.bars:not(:has(:focus-visible)) > div:hover span,
+.bars:not(:hover) > div:focus span {
+  display: block;
+}
+
+.bars small {
+  position: absolute;
+  top: 106%;
+  font-size: inherit;
+}
+
+.bars > div:first-child small {
+  inset-inline-start: 0;
+}
+
+.bars > div:nth-last-child(-n+12) span,
+.bars > div:last-child small {
+  inset-inline: auto 0;
+}
+
+.records [data-slot="card-header"] {
+  padding-inline: 20px;
+}
+
+.records .table-shell {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+}
+
+.records :is(th, td):first-child {
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
+}
+
+.records :is(th, td):last-child {
+  padding-inline-end: 20px;
+}
+
+.rates :is(th, td):not(:first-child) {
+  text-align: end;
+}
+
+@container (max-width: 840px) {
+  .recent td:first-child,
+  .recent td:last-child {
+    padding-inline: 0;
+  }
+}
+
+@container (max-width: 760px) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards > * { padding: 12px 14px; gap: 2px; }
+  .cards [data-slot="card-content"] > div { font-size: 20px; line-height: 1.35; }
+  .overview { grid-template-columns: minmax(0, 1fr); }
+  .overview > [data-slot="card"] { padding: 14px; gap: 6px; }
+  .attention { padding-block: 8px; }
+  .records [data-slot="card-header"] { padding-inline: 14px; }
+  .rates :is(th, td) { padding-inline: 6px; }
+  .rates :is(th, td):first-child { padding-inline-start: 14px; }
+  .rates :is(th, td):last-child { padding-inline-end: 14px; }
+}
+
+@container (max-width: 540px) {
+  .dashboard :deep(.page-header) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 4px;
+  }
+  .dashboard :deep(.page-header > div) { display: contents; }
+  .dashboard :deep(.page-desc) { grid-row: 2; grid-column: 1 / -1; margin: 0; }
+  .filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .filters button { padding-inline: 0; }
+  .bars > div:nth-child(19) small { display: none; }
+  .records [data-slot="card-description"] { font-size: 12px; }
 }
 
 /* 待审批收件箱：窄卡纵排（审批卡自带操作区，横排会挤） */
@@ -498,12 +703,6 @@ ol li:not([aria-hidden]) svg {
 }
 
 /* 容量口径小字：≥80% 用 warn 色提示接近平台上限 */
-.capacity {
-  margin: 0 0 20px;
-  font-size: 12px;
-  color: var(--text3);
-}
-
 .capacity.warn {
   color: var(--warn);
 }

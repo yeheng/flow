@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref, watch } from "vue";
 import { Sparkles, Plus, Send, X, GitBranch, ArrowUpRight } from "@lucide/vue";
+import { shortRunId } from "../state/labels";
 import * as api from "../api/flow";
 import { assistantWorkflow, contextFor, assistantPrompt, diagnose } from "../state/assistant";
 import { selectedEnvironment } from "../state/environments";
@@ -250,7 +251,7 @@ async function cancel(): Promise<void> {
         class="idea"
         :disabled="comparing || busy"
         @click="inspectRun"
-        >{{ comparing ? "读取运行中…" : "诊断运行 " + diagnosticRun.slice(0, 8) }}</AppButton
+        >{{ comparing ? "读取运行中…" : "诊断运行 " + shortRunId(diagnosticRun) }}</AppButton
       >
       <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
       <div v-if="diagnosis" class="diagnosis">

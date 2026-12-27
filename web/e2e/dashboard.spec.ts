@@ -60,7 +60,15 @@ test("仪表盘：卡片数字与 run.stats 精确一致，按工作流分组表
   await expect(okRow).toContainText("100%");
   await expect(table.locator("tr", { hasText: failName })).toContainText("0%");
 
-  await expect(page.locator(".bars > div")).toHaveCount(24);
+  const bars = page.locator(".bars > div");
+  await expect(bars).toHaveCount(24);
+  await page.locator(".page-header button").focus();
+  await page.keyboard.press("Tab");
+  await expect(bars.first()).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(bars.nth(1)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: /运行失败/ })).toBeFocused();
   // 最近运行表有内容
   await expect(
     page.locator("[data-slot='card']", { hasText: "最近运行" }).locator("tbody tr").first(),

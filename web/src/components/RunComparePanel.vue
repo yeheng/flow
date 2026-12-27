@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { shortRunId } from "../state/labels";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
 import { comparisonRows, comparisonSummary } from "../state/regression";
@@ -68,7 +69,7 @@ onMounted(async () => {
     <div ref="dialogEl" class="compare-modal" role="dialog" aria-modal="true" aria-label="与基线比较">
       <header class="compare-header">
         <h3>与基线比较</h3>
-        <span class="muted compare-subtitle mono">候选 {{ candidateRunId.slice(0, 8) }}…</span>
+        <span class="muted compare-subtitle mono">候选 {{ shortRunId(candidateRunId) }}</span>
         <button class="compare-close" title="关闭 (Esc)" @click="close">×</button>
       </header>
       <div class="compare-body">
@@ -100,11 +101,11 @@ onMounted(async () => {
             <span class="muted compare-meta">
               基线
               <RouterLink class="link" :to="`/runs/${report.baseline}`">
-                {{ report.baseline.slice(0, 8) }}…
+                {{ shortRunId(report.baseline) }}
               </RouterLink>
               · 候选
               <RouterLink class="link" :to="`/runs/${report.candidate}`">
-                {{ report.candidate.slice(0, 8) }}…
+                {{ shortRunId(report.candidate) }}
               </RouterLink>
               <template v-if="!report.complete"> · 两侧都终结后才能判定</template>
               <template v-if="report.truncated"> · 差异过多已截断（最多显示 64 条）</template>

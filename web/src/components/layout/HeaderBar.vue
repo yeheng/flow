@@ -13,13 +13,13 @@ const props = defineProps<{ class?: HTMLAttributes["class"] }>();
   <header
     :class="
       cn(
-        'bg-background z-40 flex h-14 shrink-0 items-center gap-3 border-b px-4',
+        'bg-background z-40 flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:gap-3 sm:px-4',
         props.class,
       )
     "
   >
-    <SidebarTrigger class="-ms-1" />
-    <Separator orientation="vertical" class="h-4" />
+    <SidebarTrigger class="-ms-1 max-sm:size-9" />
+    <Separator orientation="vertical" class="hidden h-4 sm:block" />
     <HeaderCrumbs class="min-w-0 flex-1" />
     <slot />
   </header>

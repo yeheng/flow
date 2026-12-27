@@ -132,6 +132,7 @@ describe("dashboard refresh failures", () => {
     expect(w.find('[role="alert"]').exists()).toBe(true);
     expect(w.text()).not.toContain("暂无运行记录");
     expect(w.text()).not.toContain("暂无数据");
+    expect(w.find(".records").exists()).toBe(false);
     expect(toast.error).toHaveBeenCalledTimes(1);
 
     await w.find('[role="alert"] button').trigger("click");
@@ -206,7 +207,7 @@ describe("copy-cell", () => {
     await flushPromises();
 
     const cell = w.find("button.copy-id");
-    expect(cell.exists()).toBe(true);
+    expect(cell.text()).toBe("run-…00001");
     expect(cell.attributes("title")).toBe("run-00000001");
     await cell.trigger("click");
     expect(writeText).toHaveBeenCalledWith("run-00000001");

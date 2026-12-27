@@ -49,10 +49,10 @@ watch(
     <AppSidebar />
     <SidebarInset class="@container/content h-svh min-h-0 overflow-hidden md:h-[calc(100svh-1rem)]">
       <HeaderBar v-if="!instrument">
-        <div class="ms-auto flex items-center gap-3">
+        <div class="ms-auto flex items-center gap-2 sm:gap-3">
           <Button variant="outline" size="sm" type="button" aria-label="打开搜索" @click="openCommandMenu()">
             <Search class="size-4" />
-            搜索
+            <span class="hidden sm:inline">搜索</span>
           </Button>
           <NavUser />
           <ConfigDrawer />

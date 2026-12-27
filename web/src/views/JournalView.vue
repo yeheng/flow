@@ -9,7 +9,7 @@ import AppButton from "../components/AppButton.vue";
 import BasicPage from "../components/layout/BasicPage.vue";
 import { runBadgeClass, runStatusLabel } from "../state/labels";
 import { usePanelResize } from "../state/panel-resize";
-import { copyWithToast } from "../state/clipboard";
+import RunIdButton from "../components/RunIdButton.vue";
 import type { ObservationRecord } from "../types";
 
 /**
@@ -161,10 +161,6 @@ async function nextPage(reset = false) {
   page.value = next;
 }
 
-async function copyRunId(id: string) {
-  await copyWithToast(id, "run id");
-}
-
 onBeforeUnmount(() => {
   api.value?.close();
 });
@@ -231,14 +227,7 @@ onBeforeUnmount(() => {
             <tbody>
               <tr v-for="r in runs" :key="r.run_id">
                 <td>
-                  <button
-                    type="button"
-                    class="copy-id"
-                    :title="r.run_id"
-                    @click="copyRunId(r.run_id)"
-                  >
-                    {{ r.run_id.slice(0, 8) }}…
-                  </button>
+                  <RunIdButton :id="r.run_id" />
                 </td>
                 <td>
                   <span class="badge" :class="runBadgeClass(r.status)">
@@ -266,9 +255,7 @@ onBeforeUnmount(() => {
           </AppButton>
         </div>
         <div class="journal-runhead">
-          <button type="button" class="copy-id" :title="run.run_id" @click="copyRunId(run.run_id)">
-            {{ run.run_id.slice(0, 8) }}…
-          </button>
+          <RunIdButton :id="run.run_id" />
           <span class="badge" :class="runBadgeClass(run.status)">
             {{ runStatusLabel(run.status) }}
           </span>

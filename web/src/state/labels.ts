@@ -17,6 +17,11 @@ export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "awaiting_resume",
 ]);
 
+/** 连续启动的运行可能共享时间前缀，保留末尾便于区分。 */
+export function shortRunId(id: string): string {
+  return id.length <= 10 ? id : `${id.slice(0, 4)}…${id.slice(-5)}`;
+}
+
 /** run 记录状态（run.list / run.get 的 status） */
 export function runStatusLabel(status: string): string {
   switch (status) {
