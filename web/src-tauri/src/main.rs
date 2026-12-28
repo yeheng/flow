@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod playwright;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -76,6 +77,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::flow_info,
+            playwright::flow_prepare_playwright,
             commands::flow_pick_node_directory,
             commands::flow_open_client,
             commands::flow_close_client,

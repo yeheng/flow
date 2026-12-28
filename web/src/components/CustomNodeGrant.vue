@@ -110,6 +110,9 @@ async function checkDeployment() {
       <p v-if="pkg.grant_state === 'hash_changed'" class="text-sm text-destructive">
         节点包内容已变化，旧授权不适用于此版本。
       </p>
+      <p v-if="pkg.id === 'playwright'" class="text-sm">
+        脚本能以当前账号读写文件、访问网络和启动程序。取消可选能力不会隔离脚本，仅运行可信脚本。
+      </p>
       <label v-if="pkg.permissions?.legacy" class="text-sm">
         <input v-model="confirmed" type="checkbox" :disabled="busy" />
         我已核对旧包来源，确认接受未声明能力范围的执行风险。

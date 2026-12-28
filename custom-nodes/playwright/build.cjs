@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync, execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
 const target = process.argv[2]; // Release matrix cross-compiles macOS arm64.
@@ -19,12 +19,7 @@ const pkg = path.join(out, 'playwright');
 const runtime = path.join(pkg, 'runtime');
 fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
 fs.copyFileSync(binary, path.join(pkg, 'bin', bin));
-fs.mkdirSync(runtime);
-for (const file of ['package.json', 'package-lock.json', 'wrapper.js']) {
-  fs.copyFileSync(path.join(__dirname, 'runtime', file), path.join(runtime, file));
-}
-// Flow rejects symlinks, including npm's usual node_modules/.bin links.
-execSync('npm ci --ignore-scripts --no-bin-links --no-audit --no-fund', { cwd: runtime, stdio: ['ignore', 2, 2] });
+require('./stage-runtime.cjs')(runtime);
 fs.copyFileSync(path.join(__dirname, 'node/custom-node.toml'), path.join(out, 'custom-node.template.toml'));
 for (const file of ['setup.cjs', 'README.md']) fs.copyFileSync(path.join(__dirname, file), path.join(out, file));
 if (target) console.log(out);

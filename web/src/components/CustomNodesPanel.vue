@@ -10,6 +10,7 @@ import { confirmDialog } from "../state/modal";
 import { toast } from "../state/toast";
 import type { CustomNodePackageInfo as Package, CustomNodeViolation } from "../types";
 import AppButton from "./AppButton.vue";
+import PlaywrightSetup from "./PlaywrightSetup.vue";
 import CustomNodeGrant from "./CustomNodeGrant.vue";
 import ResidentServicesPanel from "./ResidentServicesPanel.vue";
 import { Input } from "./ui/input";
@@ -372,6 +373,11 @@ async function recheck() {
               内容哈希 · <code>{{ p.content_hash }}</code>
             </p>
           </details>
+          <PlaywrightSetup
+            v-if="isDesktop() && p.origin === 'bundled' && p.id === 'playwright' && p.grant_state === 'granted' && !p.paused"
+            :key="p.content_hash"
+            :pkg="p"
+          />
         </div>
         <div v-if="admin" role="cell" class="flex max-w-full flex-wrap items-center gap-2">
           <template

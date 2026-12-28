@@ -22,6 +22,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const desktop = path.basename(process.execPath, '.exe') === 'flow-playwright-js';
 
 const SENTINEL = '__FLOW_PW__';
 const LOGS_MAX_ENTRIES = 200;
@@ -98,7 +99,7 @@ async function main() {
     playwright = require('./node_modules/playwright');
   } catch (error) {
     process.stderr.write(
-      `wrapper: 无法加载 Playwright（${error.message}），请从完整的解压目录运行 node setup.cjs 后重新安装节点包\n`,
+      `wrapper: 无法加载 Playwright（${error.message}），${desktop ? '请重新安装 Flow 桌面版' : '请从完整的解压目录运行 node setup.cjs 后重新安装节点包'}\n`,
     );
     process.exit(3);
   }
@@ -128,7 +129,7 @@ async function main() {
     // Only startup failures are definite. Never retry a script that may have run.
     const lines = String(error.message || error).split('Call log:')[0].split('\n');
     const reason = [lines[0], ...lines.filter(line => line.includes('[err]')).slice(-3)].join('\n').slice(0, 1400);
-    process.stderr.write(`无法启动 ${browserName}：${reason}\n请用执行 Flow 的账号在解压目录运行 node setup.cjs ${browserName}，核对浏览器缓存和系统依赖。${headless ? '' : ' 有头模式需要图形桌面。'}\n`);
+    process.stderr.write(`无法启动 ${browserName}：${reason}\n${desktop ? '请在节点参数中准备 ' + browserName : '请用执行 Flow 的账号在解压目录运行 node setup.cjs ' + browserName}，核对浏览器缓存和系统依赖。${headless ? '' : ' 有头模式需要图形桌面。'}\n`);
     cleanProfile();
     process.exitCode = 3;
     return;

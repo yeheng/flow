@@ -46,6 +46,15 @@ impl RegisteredCustomNode {
             RegistrationSource::Manifest(path) => {
                 read_manifest(path).map_err(|e| format!("manifest 不可读：{e}"))?
             }
+            RegistrationSource::Default if self.plugin_id == "playwright" => {
+                return self
+                    .binary
+                    .parent()
+                    .and_then(flow_custom_node_catalog::desktop_playwright)
+                    .filter(|plugin| plugin.content_hash == self.content_hash)
+                    .map(|_| ())
+                    .ok_or_else(|| "Playwright 随附文件已变化，请重新检查安装和授权".into());
+            }
             RegistrationSource::Default => BUNDLED_ROUTES
                 .iter()
                 .find(|route| route.plugin_id == self.plugin_id)
@@ -115,6 +124,13 @@ impl CustomNodeRegistry {
                     },
                 );
             }
+        }
+        if let Some(plugin) = executor
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(flow_custom_node_catalog::desktop_playwright)
+        {
+            registry.register_plugin(plugin, RegistrationSource::Default);
         }
         if let Some(dir) = flow_config::custom_node_fs::custom_nodes_root() {
             registry.discover(&dir);
@@ -188,22 +204,30 @@ impl CustomNodeRegistry {
                 tracing::warn!(?manifest_path, plugin = %row.id, reason = ?row.load_error, "plugin disabled by catalog");
                 continue;
             };
-            let registration = RegisteredCustomNode {
-                plugin_id: plugin.manifest.package.id.clone(),
-                version: plugin.manifest.package.version.clone(),
-                invoke_method: plugin.manifest.methods.invoke.clone(),
-                binary: plugin.entry(),
-                protocol: plugin.manifest.package.protocol,
-                content_hash: plugin.content_hash,
-                requires_master_permit: matches!(&plugin.manifest.permissions,
+            self.register_plugin(plugin, RegistrationSource::Manifest(manifest_path));
+        }
+    }
+
+    fn register_plugin(
+        &mut self,
+        plugin: flow_custom_node_catalog::DiscoveredCustomNode,
+        source: RegistrationSource,
+    ) {
+        let registration = RegisteredCustomNode {
+            plugin_id: plugin.manifest.package.id.clone(),
+            version: plugin.manifest.package.version.clone(),
+            invoke_method: plugin.manifest.methods.invoke.clone(),
+            binary: plugin.entry(),
+            protocol: plugin.manifest.package.protocol,
+            content_hash: plugin.content_hash,
+            requires_master_permit: matches!(&plugin.manifest.permissions,
                     custom_node_manifest::ManifestPermissions::Declared(d)
                         if d.required_features.iter().any(|f| f == "master-permit-v1")),
-                ui: Some(plugin.manifest.ui_projection()),
-                source: RegistrationSource::Manifest(manifest_path),
-            };
-            for node_type in &plugin.manifest.package.node_types {
-                self.register(node_type, registration.clone());
-            }
+            ui: Some(plugin.manifest.ui_projection()),
+            source,
+        };
+        for node_type in &plugin.manifest.package.node_types {
+            self.register(node_type, registration.clone());
         }
     }
 }

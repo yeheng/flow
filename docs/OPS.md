@@ -145,7 +145,7 @@ flow-cli journal custom-nodes list
 flow-cli journal custom-nodes recheck
 ```
 
-只使用 **Playwright** 时，按[浏览器节点安装说明](../custom-nodes/playwright/README.md)在执行机上运行 `node setup.cjs`，再安装生成的 `playwright` 目录。运行服务的系统账号需要能读取同一份浏览器缓存。远程执行时每台目标机都要准备浏览器。
+服务端和 Agent 只使用 **Playwright** 时，按[浏览器节点安装说明](../custom-nodes/playwright/README.md)在执行机上运行 `node setup.cjs`，再安装生成的 `playwright` 目录。运行服务的系统账号需要能读取同一份浏览器缓存。远程执行时每台目标机都要准备浏览器。
 
 以下旧脚本用于 Unix 开发环境，会直接写入三个包，要求目标目录里尚未安装这些包。完成后还要按终端提示准备 Playwright 依赖和浏览器。
 
@@ -172,7 +172,7 @@ sh scripts/install-custom-nodes.sh
 - `<FLOW_HOME>/custom-nodes/<包 ID>/` 的显式部署**优先于**内置副本，
   并且需要管理员逐个审核授予。已经拷过旧副本的机器升级后仍跑旧副本；
   升级发行包不会清掉它们。
-- Playwright 独立分发，需要显式安装与授权。设置页会标明内置节点和目录安装的节点来源。
+- 桌面版还携带 `flow-playwright-node`、`flow-playwright-js`（Node.js）和 `playwright/runtime` 资源。Playwright 需要单独审核授权。可在节点参数或设置中按需准备浏览器，使用当前账号的缓存。详见[桌面与独立安装说明](../custom-nodes/playwright/README.md)。
 
 ---
 

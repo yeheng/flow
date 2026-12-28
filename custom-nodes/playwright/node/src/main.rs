@@ -73,6 +73,15 @@ async fn execute(params: &flow_playwright_node::ValidatedParams) -> Result<Value
         message,
     };
     let exe = std::env::current_exe().map_err(|e| env_error(e.to_string()))?;
+    if let Some(files) = exe
+        .parent()
+        .and_then(flow_config::custom_node_fs::DesktopPlaywright::locate)
+    {
+        let node = files
+            .executable()
+            .ok_or_else(|| env_error("Node 路径不是有效的 UTF-8".into()))?;
+        return run_playwright(params, &files.root, &node).await;
+    }
     let root = plugin_root_near(&exe).ok_or_else(|| env_error("找不到节点包目录".into()))?;
     let node = node_executable(&root).map_err(env_error)?;
     run_playwright(params, &root, &node).await

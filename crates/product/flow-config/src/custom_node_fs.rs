@@ -95,6 +95,54 @@ impl Drop for RootLease {
         let _ = FileExt::unlock(&self.file);
     }
 }
+
+/// Tauri keeps sidecars next to the executable and resources in a platform-specific directory.
+pub struct DesktopPlaywright {
+    pub entry: PathBuf,
+    pub node: PathBuf,
+    pub root: PathBuf,
+}
+
+impl DesktopPlaywright {
+    pub fn locate(dir: &Path) -> Option<Self> {
+        // The host and executor can see the same macOS path as /var and /private/var.
+        let dir = dir.canonicalize().ok()?;
+        let binary = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let entry = binary("flow-playwright-node");
+        let node = binary("flow-playwright-js");
+        if !entry.is_file() || !node.is_file() || entry.is_symlink() || node.is_symlink() {
+            return None;
+        }
+        let root = [
+            #[cfg(target_os = "macos")]
+            dir.join("../Resources/playwright"),
+            #[cfg(target_os = "linux")]
+            dir.join("../lib/Flow/playwright"),
+            #[cfg(target_os = "linux")]
+            dir.join("../lib/flow-desktop/playwright"),
+            #[cfg(target_os = "linux")]
+            dir.join("../lib/flow/playwright"),
+            dir.join("playwright"),
+        ]
+        .into_iter()
+        .find(|root| {
+            root.join("runtime/wrapper.js").is_file()
+                && root
+                    .join("runtime/node_modules/playwright/cli.js")
+                    .is_file()
+        })?;
+        Some(Self { entry, node, root })
+    }
+
+    pub fn executable(&self) -> Option<String> {
+        let path = self.node.to_str()?;
+        #[cfg(windows)]
+        return Some(path.trim_start_matches(r"\\?\").replace('\\', "/"));
+        #[cfg(not(windows))]
+        Some(path.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

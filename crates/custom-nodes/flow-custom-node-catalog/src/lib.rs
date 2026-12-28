@@ -143,7 +143,7 @@ pub fn default_routes(
     if program.is_none() {
         return BTreeMap::new();
     }
-    BUNDLED_ROUTES
+    let mut routes: BTreeMap<_, _> = BUNDLED_ROUTES
         .iter()
         .filter(|route| {
             route
@@ -151,11 +151,63 @@ pub fn default_routes(
                 .is_some()
         })
         .map(|route| (route.node_type.into(), route.plugin_id.into()))
-        .collect()
+        .collect();
+    if let Some(files) = program
+        .and_then(Path::parent)
+        .and_then(flow_config::custom_node_fs::DesktopPlaywright::locate)
+    {
+        let host = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent()?.canonicalize().ok());
+        if host.as_deref() == files.entry.parent() {
+            routes.insert("playwright".into(), "playwright".into());
+        }
+    }
+    routes
+}
+
+/// A desktop sidecar is a dynamic node, never an automatically granted built-in.
+pub fn desktop_playwright(dir: &Path) -> Option<DiscoveredCustomNode> {
+    let files = flow_config::custom_node_fs::DesktopPlaywright::locate(dir)?;
+    let raw = include_str!("../../../../custom-nodes/playwright/node/custom-node.toml").replace(
+        r#"program = "node""#,
+        &format!("executable = {}", json!(files.executable()?)),
+    );
+    let mut manifest = parse(&raw).ok()?;
+    manifest.package.entry = files.entry.to_str()?.to_owned();
+    // Hash the installed JS as well as the lockfile, including the CLI used for downloads.
+    fn add_runtime(dir: &Path, identity: &mut Vec<u8>) -> Option<()> {
+        let mut entries = dir.read_dir().ok()?.collect::<io::Result<Vec<_>>>().ok()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let kind = entry.file_type().ok()?;
+            identity.extend(entry.file_name().as_encoded_bytes());
+            identity.push(0);
+            if kind.is_dir() {
+                add_runtime(&entry.path(), identity)?;
+                identity.push(0);
+            } else if kind.is_file() {
+                identity.extend(content_hash_path(&[], &entry.path()).ok()?.as_bytes());
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+    let mut identity = raw.into_bytes();
+    identity.extend(content_hash_path(&[], &files.node).ok()?.as_bytes());
+    add_runtime(&files.root.join("runtime"), &mut identity)?;
+    let content_hash = content_hash_path(&identity, &files.entry).ok()?;
+    Some(DiscoveredCustomNode {
+        source: files.root,
+        manifest,
+        content_hash,
+    })
 }
 
 #[derive(Clone)]
 pub struct ScanRow {
+    pub bundled: bool,
     pub id: String,
     pub directory_name: String,
     pub source: PathBuf,
@@ -187,6 +239,27 @@ pub struct CustomNodeSnapshot {
     pub rows: Vec<ScanRow>,
 }
 impl CustomNodeSnapshot {
+    pub fn add_desktop_playwright(&mut self, dir: &Path) {
+        if self.rows.iter().any(|r| r.id == "playwright") {
+            return;
+        }
+        if let Some(plugin) = desktop_playwright(dir) {
+            self.rows.push(ScanRow {
+                bundled: true,
+                id: plugin.manifest.package.id.clone(),
+                directory_name: String::new(),
+                source: plugin.source.clone(),
+                load_state: "loaded",
+                load_error: None,
+                entry_contained: false,
+                entry_symlink: false,
+                entry_oversize: false,
+                manifest: Some(plugin.manifest.clone()),
+                plugin: Some(plugin),
+            });
+        }
+    }
+
     pub fn dynamic_types(&self) -> BTreeSet<String> {
         self.rows
             .iter()
@@ -234,6 +307,7 @@ pub fn scan_unlocked(
             .to_string_lossy()
             .into_owned();
         let mut row = ScanRow {
+            bundled: false,
             id: name.clone(),
             directory_name: name,
             source: directory.clone(),
@@ -485,6 +559,42 @@ mod tests {
         std::fs::write(path.join("entry"), b"plugin bytes").unwrap();
         std::fs::write(path.join("plugin.toml"),format!("[plugin]\nid={id:?}\nversion=\"1\"\nentry=\"entry\"\nprotocol=2\nnode_types=[{node:?}]\n[methods]\ninvoke=\"invoke\"\n")).unwrap();
     }
+    #[test]
+    fn desktop_playwright_tracks_runtime_changes_and_yields_to_installed_packages() {
+        let bin = tempfile::tempdir().unwrap();
+        let dir = bin.path();
+        let js = dir.join("playwright/runtime/node_modules/playwright/cli.js");
+        std::fs::create_dir_all(js.parent().unwrap()).unwrap();
+        for name in ["flow-playwright-node", "flow-playwright-js"] {
+            std::fs::write(
+                dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+                b"bin",
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("playwright/runtime/wrapper.js"), b"wrapper").unwrap();
+        assert!(desktop_playwright(dir).is_none());
+        std::fs::write(&js, b"cli").unwrap();
+        let bundled = desktop_playwright(dir).unwrap();
+        assert_eq!(
+            bundled.entry().parent().unwrap(),
+            dir.canonicalize().unwrap()
+        );
+        std::fs::write(js, b"new cli").unwrap();
+        assert_ne!(
+            desktop_playwright(dir).unwrap().content_hash,
+            bundled.content_hash
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        plugin(root.path(), "playwright", "playwright", "playwright");
+        let mut snapshot = scan(root.path(), &BTreeMap::new()).unwrap();
+        snapshot.add_desktop_playwright(dir);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert!(!snapshot.rows[0].bundled);
+        assert!(snapshot.rows[0].plugin.is_some());
+    }
+
     #[test]
     fn duplicate_ids_disable_both_and_different_ids_keep_first_owner() {
         let root = tempfile::tempdir().unwrap();

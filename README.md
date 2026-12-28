@@ -25,11 +25,13 @@
 
 ## 使用 Playwright 浏览器节点
 
-1. 安装 Node.js 20 或更高版本。在同一版 Release 中下载匹配系统和芯片的 `Flow-Playwright-<版本>-<平台>.zip`，完整解压。在含 `setup.cjs` 的文件夹打开终端或 PowerShell，运行 `node setup.cjs`。首次使用会按需下载 Chromium。
-2. 自检通过后，打开 **设置 → 自定义节点与服务 → 安装节点包**，选择输出的 `playwright` 子目录。核对来源和 Node 路径后授权 `pw-exec`。脚本拥有当前用户的系统访问权限，只运行可信脚本。
-3. 在 **工作流 → 导入** 选择生成的 `chromium.workflow.json`。运行后应看到 `result.title` 为 `Flow OK`。
+桌面版自带 Node.js 和 Playwright，无需另外安装节点包。浏览器按需下载。
 
-如果所用版本没有独立包，在源码仓库根目录运行 `node custom-nodes/playwright/build.cjs` 完成第 1 步，需要 Rust 和 npm。详见[其他浏览器、服务部署和排错](custom-nodes/playwright/README.md)。
+1. 在画布添加「Playwright 浏览器」并双击节点。核对脚本入口后授权 `pw-exec`。**脚本可用当前账号读写文件、联网和启动程序，只运行可信脚本。**
+2. 点击「准备 chromium」，等待离线页面自检通过。再确认允许当前工作流自动调用这个入口，点击「填入离线示例」。
+3. 将开始、Playwright 和结束节点依次连接，保存并运行。节点输出中的 `result.title` 应为 `Flow OK`。
+
+已安装的同名节点包优先。服务端、Agent 和旧版桌面仍可使用[独立安装包和示例工作流](custom-nodes/playwright/README.md)。
 
 ## 使用自定义节点
 

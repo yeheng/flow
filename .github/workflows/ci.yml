@@ -500,6 +500,7 @@ jobs:
           NAME="Flow-${{ matrix.name }}.zip"
           BUNDLE="web/src-tauri/target/${{ matrix.target }}/release/bundle/macos"
           mkdir -p staging
+          codesign -d --entitlements - "$BUNDLE/Flow.app/Contents/MacOS/flow-playwright-js" | grep -F com.apple.security.cs.allow-jit >/dev/null
           # .app 必须用 ditto 打包：保留符号链接与权限，普通 zip 会损坏应用结构。
           ditto -c -k --sequesterRsrc --keepParent "$BUNDLE/Flow.app" "staging/$NAME"
           (cd staging && shasum -a 256 "$NAME" > "$NAME.sha256")
@@ -528,9 +529,10 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node")) {
+          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node", "flow-playwright-node", "flow-playwright-js")) {
             Copy-Item -ErrorAction Stop "web/src-tauri/bin/$bin-${{ matrix.target }}.exe" "portable/$bin.exe"
           }
+          Copy-Item -ErrorAction Stop -Recurse "web/src-tauri/bin/playwright" "portable/playwright"
           Compress-Archive -Path "portable/*" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"

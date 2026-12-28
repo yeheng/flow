@@ -202,3 +202,102 @@ async fn sessions_cancel_on_close_reload_and_reject_late_subscriptions() {
     assert!(Host::start(root.path().to_path_buf()).is_err());
     host.shutdown().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "run beside the packaged sidecars with an isolated FLOW_HOME and Chromium cache"]
+async fn bundled_playwright_requires_review_and_runs_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::start(root.path().to_path_buf()).unwrap();
+    let list = call(&host, Service::Flow, "custom_nodes.list", json!({})).await;
+    let pkg = list["result"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "playwright")
+        .expect("missing Playwright sidecar");
+    assert_eq!(pkg["origin"], "bundled");
+    assert_eq!(pkg["grant_state"], "pending");
+    let hash = pkg["content_hash"].as_str().unwrap();
+    let progress = tauri::ipc::Channel::new(|_| Ok(()));
+    let prepare =
+        |hash| crate::playwright::prepare_reviewed(&host.services, "chromium", hash, &progress);
+    assert!(prepare(hash).await.is_err());
+    let types = call(&host, Service::Flow, "nodetypes.list", json!({})).await;
+    let desc = types["result"]["node_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == "playwright")
+        .expect("missing palette entry");
+    let fields = &desc["params_schema"]["properties"];
+    assert_eq!(fields["headless"]["default"], true);
+    assert_eq!(fields["timeout_ms"]["default"], 60000);
+    let granted = call(
+        &host,
+        Service::Flow,
+        "permissions.grant",
+        json!({"plugin_id":"playwright","content_hash":hash,"capability_ids":["pw-exec"]}),
+    )
+    .await;
+    assert!(granted.get("error").is_none(), "{granted}");
+    assert!(prepare("stale").await.is_err());
+    prepare(hash).await.unwrap();
+    let executable = &pkg["permissions"]["capabilities"][0]["executable"];
+    assert!(executable.is_string(), "{pkg}");
+    let workflow = json!({
+        "semantics": 2,
+        "permissions":{"version":1,"mode":"execute","allow":[{
+            "id":"cap-exec-1","action":"exec","executable":executable,
+            "argv_exact":["runtime/wrapper.js"],"approval":"auto"
+        }]},
+        "nodes":[{"id":"s","type":"start"},{"id":"pw","type":"playwright","params":{
+            "browser":"chromium","headless":true,"timeout_ms":60000,
+            "script":"await page.setContent('<title>Flow OK</title>'); return {title: await page.title()};"
+        }},{"id":"e","type":"end"}],
+        "edges":[{"from":"s","to":"pw"},{"from":"pw","to":"e"}]
+    });
+    let created = call(
+        &host,
+        Service::Flow,
+        "workflow.create",
+        json!({"name":"pw"}),
+    )
+    .await;
+    let id = &created["result"]["result"]["workflow_id"];
+    for (method, params) in [
+        (
+            "workflow.update",
+            json!({"workflow_id":id,"definition":workflow}),
+        ),
+        ("workflow.publish", json!({"workflow_id":id,"version":1})),
+    ] {
+        let reply = call(&host, Service::Flow, method, params).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+    }
+    let started = call(
+        &host,
+        Service::Flow,
+        "run.start",
+        json!({"workflow_id":id,"input":{}}),
+    )
+    .await;
+    let run = &started["result"]["result"]["run_id"];
+    assert!(run.is_string(), "{started}");
+    for _ in 0..150 {
+        let record = call(&host, Service::Flow, "run.get.view", json!({"run_id":run})).await;
+        if record["result"]["run"]["status"] == "succeeded" {
+            let timeline = call(&host, Service::Flow, "run.timeline", json!({"run_id":run})).await;
+            assert!(
+                timeline.to_string().contains(r#""title":"Flow OK""#),
+                "{timeline}"
+            );
+            host.shutdown().unwrap();
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "{}",
+        call(&host, Service::Flow, "run.timeline", json!({"run_id":run})).await
+    );
+}

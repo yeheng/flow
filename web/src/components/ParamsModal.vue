@@ -5,6 +5,8 @@ import { editableCases, type ConditionCase } from "../state/condition";
 import { useModalFocusTrap } from "../state/modal-a11y";
 import { commitParams } from "../state/history";
 import { openOverlay, overlaysOf, type OverlayEntry } from "../state/overlays";
+import { isDesktop } from "../platform";
+import PlaywrightSetup from "./PlaywrightSetup.vue";
 import SchemaField from "./SchemaField.vue";
 import AppButton from "./AppButton.vue";
 
@@ -143,6 +145,13 @@ function editPermissions(): void {
             <label for="node-name">名称</label>
             <input id="node-name" ref="nameInput" type="text" :value="data.name" @input="onName" />
           </div>
+          <PlaywrightSetup
+            v-if="desc.type === 'playwright' && isDesktop()"
+            :key="node.id"
+            :browser="String(data.params.browser || 'chromium')"
+            :empty="!data.params.script"
+            @example="setParam('script', $event)"
+          />
           <!-- key 带节点 id：切换节点时强制重建，清掉 json 等字段的本地编辑状态 -->
           <SchemaField
             v-for="([key, prop]) in visibleProperties"

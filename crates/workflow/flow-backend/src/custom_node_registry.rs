@@ -55,6 +55,21 @@ fn snapshot_with_defaults(
     defaults: &BTreeMap<String, String>,
     cached: bool,
 ) -> crate::custom_node_catalog::CustomNodeSnapshot {
+    let mut snapshot = directory_snapshot(defaults, cached);
+    if defaults.contains_key("playwright") {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                snapshot.add_desktop_playwright(dir);
+            }
+        }
+    }
+    snapshot
+}
+
+fn directory_snapshot(
+    defaults: &BTreeMap<String, String>,
+    cached: bool,
+) -> crate::custom_node_catalog::CustomNodeSnapshot {
     let empty = || crate::custom_node_catalog::CustomNodeSnapshot { rows: Vec::new() };
     let Some(root) = flow_config::custom_node_fs::custom_nodes_root() else {
         return empty();
@@ -235,7 +250,14 @@ pub fn manifest_to_node_type_desc(manifest: &CustomNodeManifest, form: &ParamsFo
             }
         }
         if let Some(default) = &field.default {
-            property.insert("default".into(), json!(default));
+            let value = match field.widget {
+                Widget::Boolean => default.parse::<bool>().ok().map(Value::Bool),
+                Widget::Number { .. } => default.parse().ok().map(Value::Number),
+                _ => Some(json!(default)),
+            };
+            if let Some(value) = value {
+                property.insert("default".into(), value);
+            }
         }
         if field.required {
             required.push(field.key.clone());

@@ -15,6 +15,7 @@
 
 mod credentials;
 pub mod dispatch;
+pub use flow_dispatcher::execution_protocol::environment::EXECUTOR_ENV_WHITELIST;
 pub use flow_dispatcher::pool;
 pub(crate) mod ports;
 pub mod remote;

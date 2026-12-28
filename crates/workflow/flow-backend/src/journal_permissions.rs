@@ -671,6 +671,13 @@ impl JournalBackend {
                         "version": row.manifest.as_ref().map(|m| &m.package.version).cloned().unwrap_or_default(),
                         "node_types": row.manifest.as_ref().map(|m| &m.package.node_types).cloned().unwrap_or_default()})
                 };
+                if row.bundled {
+                    let mut value = value;
+                    value["origin"] = json!("bundled");
+                    value["load_state"] = json!(row.load_state);
+                    rows.push(value);
+                    continue;
+                }
                 let mut value = row.annotate(value);
                 value["origin"] = json!("directory");
                 value["running"] = json!(running.contains(&row.id));

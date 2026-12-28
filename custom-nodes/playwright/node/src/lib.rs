@@ -194,7 +194,7 @@ pub async fn run_playwright(
         return Err(InvokeError::new(
             ENVIRONMENT_ERROR,
             format!(
-                "playwright runtime 缺失（{} 不存在）：请从完整解压目录运行 node setup.cjs 并重新安装节点包",
+                "playwright runtime 缺失（{} 不存在）：请重新安装 Flow 桌面版或完整的独立节点包",
                 wrapper.display()
             ),
         ));
@@ -223,7 +223,7 @@ pub async fn run_playwright(
     let mut child = command.spawn().map_err(|error| {
         InvokeError::new(
             ENVIRONMENT_ERROR,
-            format!("无法启动 {node_bin}：{error}（请检查执行机的 Node.js 20+ 路径，路径变更后需重新运行 node setup.cjs 并替换节点包）"),
+            format!("无法启动 {node_bin}：{error}（请检查解释器路径和执行权限。桌面版请重新安装 Flow，独立包请重新运行 node setup.cjs 并替换节点包）"),
         )
     })?;
     // 三路管道真并发（stdin 写 + stdout/stderr 读）：

@@ -104,6 +104,7 @@ Linux 安装 WebKitGTK 4.1 等 [Tauri 系统依赖](https://v2.tauri.app/start/p
 
 桌面通过 Tauri `externalBin` 携带 `flow-executor` sidecar；`dev:desktop` / `build:desktop`
 会在启动前自动执行 `npm run build:executor`，因此执行器源码改动无需手动重建。
+构建脚本还会用 curl、tar 和 npm 准备 Playwright sidecar，按目标平台下载并校验锁定的 Node.js 发行包，缓存到 `target/node-dist/`。浏览器由用户在节点参数或设置中按需下载。运行时无需系统安装 Node.js。
 执行器与主进程必须使用匹配的执行协议；缺失或不兼容的 sidecar 会明确拒绝启动。
 
 桌面数据默认存放在用户主目录的 flow 主目录 `~/.flow`（可用 `FLOW_HOME` 覆盖），

@@ -1,7 +1,7 @@
 #!/bin/sh
-# 桌面开发前置：构建 flow-executor 与随包内置的自定义节点（harness、llm），
+# 桌面开发前置：构建 flow-executor 与随包内置的自定义节点（harness、llm、playwright），
 # 放到 Tauri externalBin 约定位置（web/src-tauri/bin/<name>-<target-triple>）。
-# 三者安装后必须同目录：内置节点的自动授权只看执行文件的兄弟目录
+# 安装后必须同目录：内置节点的自动授权只看执行文件的兄弟目录
 # （flow-custom-node-catalog 的 BUNDLED_ROUTES / bundled_identity）。
 # tauri dev/build 都需要。
 set -eu
@@ -15,10 +15,10 @@ case "$TARGET" in
 esac
 cd "$ROOT"
 cargo build --locked --release --target "$TARGET" \
-  -p flow-node-runtime -p flow-harness-node -p flow-llm-node \
-  --bin flow-executor --bin flow-harness-node --bin flow-llm-node
+  -p flow-node-runtime -p flow-harness-node -p flow-llm-node -p flow-playwright-node \
+  --bin flow-executor --bin flow-harness-node --bin flow-llm-node --bin flow-playwright-node
 mkdir -p "$ROOT/web/src-tauri/bin"
-for bin in flow-executor flow-harness-node flow-llm-node; do
+for bin in flow-executor flow-harness-node flow-llm-node flow-playwright-node; do
   BIN="${CARGO_TARGET_DIR:-target}/$TARGET/release/$bin$EXT"
   if [ "$EXT" = .exe ] && [ "$(head -c 2 "$BIN")" != MZ ]; then
     echo "$bin is not a PE executable: $BIN" >&2
@@ -28,3 +28,4 @@ for bin in flow-executor flow-harness-node flow-llm-node; do
   cp "$BIN" "$OUT"
   echo "externalBin ready: $OUT"
 done
+node scripts/build-desktop-playwright.cjs "$TARGET"

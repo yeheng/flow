@@ -163,31 +163,34 @@ jobs:
           set -euo pipefail
           BUNDLE="web/src-tauri/target/${{ matrix.target }}/release/bundle"
           FAIL=0
-          check() { # $1=目录 $2=后缀
-            for bin in flow-executor flow-harness-node flow-llm-node; do
+          check() { # $1=二进制目录 $2=后缀 $3=资源目录
+            for bin in flow-executor flow-harness-node flow-llm-node flow-playwright-node flow-playwright-js; do
               if [ ! -f "$1/$bin$2" ]; then echo "::error::缺少 $1/$bin$2"; FAIL=1; fi
             done
-            [ "$FAIL" -eq 0 ] || ls -l "$1" >&2 || true
+            test -f "$3/playwright/runtime/wrapper.js"
+            test -f "$3/playwright/runtime/node_modules/playwright/cli.js"
+            if [ "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}" ]; then
+              "$1/flow-playwright-js$2" "$3/playwright/runtime/node_modules/playwright/cli.js" --version
+            fi
           }
           case "${{ runner.os }}" in
             macOS)
-              check "$BUNDLE/macos/Flow.app/Contents/MacOS" "" ;;
+              CONTENTS="$BUNDLE/macos/Flow.app/Contents"
+              check "$CONTENTS/MacOS" "" "$CONTENTS/Resources" ;;
             Windows)
-              check "web/src-tauri/target/${{ matrix.target }}/release" ".exe" ;;
+              DIR="web/src-tauri/target/${{ matrix.target }}/release"
+              check "$DIR" ".exe" "$DIR" ;;
             Linux)
               # AppImage：解开 squashfs 看 usr/bin
               IMG=$(find "$BUNDLE/appimage" -name '*.AppImage' | head -n1)
               [ -n "$IMG" ] || { echo "::error::没有 AppImage 产物"; exit 1; }
               rm -rf squashfs-root && "$(pwd)/$IMG" --appimage-extract >/dev/null
-              check squashfs-root/usr/bin ""
+              check squashfs-root/usr/bin "" squashfs-root/usr/lib/Flow
               rm -rf squashfs-root
-              # deb：三个二进制必须在同一个包内目录里
               DEB=$(find "$BUNDLE/deb" -name '*.deb' | head -n1)
               [ -n "$DEB" ] || { echo "::error::没有 deb 产物"; exit 1; }
-              DIRS=$(dpkg-deb -c "$DEB" | grep -E '/(flow-executor|flow-harness-node|flow-llm-node)$' | awk '{print $6}' | xargs -n1 dirname | sort -u)
-              if [ "$(printf '%s\n' "$DIRS" | grep -c .)" != 1 ]; then
-                echo "::error::deb 内二进制不在同一目录：$DIRS"; dpkg-deb -c "$DEB" | grep flow- >&2; exit 1
-              fi ;;
+              dpkg-deb -x "$DEB" unpacked-deb
+              check unpacked-deb/usr/bin "" unpacked-deb/usr/lib/Flow ;;
           esac
           exit "$FAIL"
 
@@ -197,6 +200,7 @@ jobs:
           NAME="Flow-${APP_VERSION}-${{ matrix.name }}.zip"
           BUNDLE="web/src-tauri/target/${{ matrix.target }}/release/bundle/macos"
           mkdir -p staging
+          codesign -d --entitlements - "$BUNDLE/Flow.app/Contents/MacOS/flow-playwright-js" | grep -F com.apple.security.cs.allow-jit >/dev/null
           # .app 必须用 ditto 打包：保留符号链接与权限，普通 zip 会损坏应用结构。
           ditto -c -k --sequesterRsrc --keepParent "$BUNDLE/Flow.app" "staging/$NAME"
           (cd staging && shasum -a 256 "$NAME" > "$NAME.sha256")
@@ -225,9 +229,10 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node")) {
+          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node", "flow-playwright-node", "flow-playwright-js")) {
             Copy-Item -ErrorAction Stop "web/src-tauri/bin/$bin-${{ matrix.target }}.exe" "portable/$bin.exe"
           }
+          Copy-Item -ErrorAction Stop -Recurse "web/src-tauri/bin/playwright" "portable/playwright"
           Compress-Archive -Path "portable/*" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
