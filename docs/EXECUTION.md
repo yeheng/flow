@@ -1,6 +1,6 @@
 **Flow 执行、业务调用和回归合同**
 
-当前实现保留 SQLite 单写者和一个 reducer。执行协议为 v7，持久化格式为 SQLite v4，证据包格式为 v1。HA、通用动态 Agent 循环不属于本次实现。
+当前实现保留 SQLite 单写者和一个 reducer。执行协议为 v9，持久化格式为 SQLite v5（事务摘要链），证据包格式为 v1。HA、通用动态 Agent 循环不属于本次实现。
 
 **定义版本与兼容**
 
@@ -110,7 +110,7 @@ flow-journal-dev --data-dir DATA inspect-bundle BUNDLE_DIRECTORY
 
 检查会校验事件顺序、边界、摘要、引用闭包与正文，随后使用同一个 reducer 还原只读运行状态。还原过程使用本地连续事务序号，原始 LSN 保存在 JSONL 中；不会启动执行器或撤回外部效果。当前工具不把包直接合并到运行中的业务库。导出上限为 64 MiB 事件、1 GiB 正文、1000 个 run、10000 个引用。未完成导出不会发布 manifest；已有目标目录不覆盖。
 
-SQLite v4 沿用 v3 的 SQL 表结构，但通过格式门阻止旧程序忽略新版执行语义。v3 使用非破坏性的离线复制升级：
+格式版本 5 在 v3 的 SQL 表结构上增加事务摘要链（`prev_digest` / `chain_digest`），并通过格式门阻止旧程序忽略新版执行语义；v3 使用非破坏性的离线复制升级到 v5，v4 库不能直接打开：
 
 ```sh
 flow-journal-tool upgrade OLD_DATA_DIRECTORY NEW_DATA_DIRECTORY

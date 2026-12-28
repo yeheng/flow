@@ -50,7 +50,7 @@ graph TB
 
 **关键结构**：
 
-- **单条上联，双向复用**。v7 postcard 单流：agent 到 master 只有一条物理连接，
+- **单条上联，双向复用**。v9 postcard 单流：agent 到 master 只有一条物理连接，
   所有帧（控制语义与 data 语义）都在它上面跑，靠 `frame_limit()` 按消息类型分
   预算，不靠物理分通道。`FAIR_TURN_BYTES = 64 KiB` / `FAIR_TURN_FRAMES = 4` 做
   多个 dispatch 之间的公平轮转，防止一个大数据量 dispatch 饿死其他 dispatch。
@@ -291,8 +291,7 @@ sequenceDiagram
     Note over AM: drain 后 agent 退出且不重连；<br/>未完成派发由 master 按 attach 超时按 Lost 处理
 ```
 
-**现状说明**：drain 的入口目前只有测试与 e2e（`AgentManager::drain` 在
-remote-e2e 中调用），产品面尚无运维命令接线。超时被杀的派发与断线共用同一套
+**现状说明**：这里的 `AgentManager::drain` 是传统 remote Worker 中继的 drain，入口目前只有测试与 e2e（`AgentManager::drain` 在 remote-e2e 中调用），产品面尚无运维命令接线；整次 Run Runner 的排空/恢复走的是 §7.8 的 `flow-cli journal agents drain/resume`。超时被杀的派发与断线共用同一套
 AttachOutcome 机制（master 派发方按 durable 等待超时放弃、按 Lost 处理并发起
 Cancel），但**不会发生 §7.5 的 Resume 对账**——drain 后 agent 不再重连。
 「drain 与崩溃走同一条对账路径」仅在机制同源的意义上成立。

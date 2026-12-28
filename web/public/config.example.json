@@ -1,5 +1,5 @@
 {
-  "rpcUrl": "wss://flow-server.example.com",
+  "rpcUrl": "wss://flow.example.com",
   "httpUrl": "https://flow-hooks.example.com",
   "token": "replace-with-your-FLOW_JOURNAL_TOKEN"
 }

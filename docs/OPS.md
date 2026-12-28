@@ -2,7 +2,7 @@
 
 个人电脑上直接使用 Flow，见[桌面版安装与第一次运行](../README.md)。桌面版随应用启动和退出。
 
-> 状态：**当前代码实际语义**（2026-12-25）。设计与语义见 [DESIGN.md](DESIGN.md)；
+> 状态：**当前代码实际语义**（2026-12-28）。设计与语义见 [DESIGN.md](DESIGN.md)；
 > 本文只讲**怎么部署、怎么跑、坏了怎么办**。业务接口、回归和证据资产工具见 [EXECUTION.md](EXECUTION.md)。
 > 给多个团队各部署一个工作区，见 [KUBERNETES.md](KUBERNETES.md)。
 >
@@ -200,14 +200,14 @@ scheduler_enabled = true          # cron 调度器开关
 journal_trigger_tick_secs = 20    # 触发器扫描周期（必须 > 0）
 
 [storage]
-backend = "journal"               # 唯一值；sqlite/postgres 已删除
+backend = "journal"               # 唯一值；业务权威是 SQLite（flow.sqlite）
 data_dir = "data"                 # 密钥存储 + 桌面历史数据（相对 flow 主目录解析）
 
 [execution]
-mode = "ipc"                      # ipc | remote；in_process 已删除
+mode = "ipc"                      # ipc | remote；in_process 全平台已删除
 executor_bin = null               # 缺省定位同目录 flow-executor
-x_max = 4                         # 1..=16，既是池容量也是 A_MAX 上限
-prewarm = false                   # 启动时预热一个空闲执行器
+x_max = 4                         # 1..=16，既是池容量也是 A_MAX 上限（桌面默认 8）
+prewarm = false                   # 启动时预热一个空闲执行器（桌面默认 true）
 
 [execution.remote]                # mode=remote 时必填
 control_addr = "master:9700"      # v5 起唯一上联地址（单流，无第二条 data 连接）
@@ -232,10 +232,13 @@ id = "user:alice"                 # 出现在审批记录里
 token_hash = "<64 位小写 hex>"    # key=$(openssl rand -hex 32); printf %s "$key" | sha256sum
 scopes = ["read", "write"]        # read | write | approve | admin，互不包含；admin = 全部
 expires_at = "2027-12-31T00:00:00Z"   # 可省，省略则不过期
+
+[permissions]
+approval_ttl_ms = 86400000        # 人工审批 TTL（60s..=7d，缺省 24h）；已登记询问不刷新
 ```
 
 `[[api_keys]]` 改完约 1 秒生效，不用重启。被移除或到期的 key，已打开的订阅会同时断开。
-文件写错时沿用上一份并记一条警告。其余分区改完要重启。
+文件写错时沿用上一份并记一条警告。通过 `config.update` 修改 `[permissions].approval_ttl_ms` 会立即用于新审批（已登记询问不刷新），其余分区改完要重启。
 
 **`deny_unknown_fields`**：配置里出现已删除的键（如 `[server].rpc_addr`、
 `FLOW_ADDR`）会**显式报错**，不会静默忽略。存量配置升级时必须先清理。
@@ -251,16 +254,27 @@ cluster 注册中心已移除。升级时删除整个 `[journal.cluster]` 段、
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `FLOW_JOURNAL_TOKEN` | **是** | 同一个 token 值，**两种承载方式**（见下），**≥ 32 字节** |
-| `FLOW_JOURNAL_DATA_DIR` | 是 | journal 权威目录（覆盖 `[journal].data_dir`） |
+| `FLOW_JOURNAL_DATA_DIR` | 否 | journal 权威目录（覆盖 `[journal].data_dir`；缺省 `~/.flow/journal`） |
 | `FLOW_JOURNAL_ADDR` | 否 | 覆盖 `[journal].addr` |
 | `FLOW_JOURNAL_HTTP_ADDR` | 否 | 覆盖 `[journal].http_addr` |
 | `FLOW_CONFIG` | 否 | 显式配置文件路径 |
-| `FLOW_DATA_DIR` | 否 | 密钥/桌面数据目录 |
+| `FLOW_HOME` | 否 | flow 主目录（缺省 `~/.flow`：配置、journal、data、harness 沙箱统一布局） |
+| `FLOW_BACKEND` | 否 | 兼容覆盖 `[storage].backend`；只接受 `journal`/`jsonl`，其余显式报错 |
+| `FLOW_DATA_DIR` | 否 | 密钥/桌面数据目录（覆盖 `[storage].data_dir`） |
 | `FLOW_SCHEDULER` | 否 | `off` 关闭 cron 调度器 |
 | `FLOW_EXECUTOR_BIN` | 否 | 显式执行器路径 |
-| `FLOW_EXECUTION_MODE` | 否 | `ipc` 覆盖默认；`in_process` 显式设置即报错 |
+| `FLOW_EXECUTION_MODE` | 否 | `ipc` / `remote`；`in_process` 显式设置即报错 |
+| `FLOW_X_MAX` | 否 | 覆盖 `[execution].x_max`（1..=16） |
+| `FLOW_REMOTE_CONTROL_ADDR` / `FLOW_REMOTE_CA` / `FLOW_REMOTE_CERT` / `FLOW_REMOTE_KEY` / `FLOW_REMOTE_ATTACH_TIMEOUT_MS` | 否 | 覆盖 `[execution.remote]` 对应字段 |
+| `FLOW_CUSTOM_NODES_DIR` / `FLOW_PLUGINS_DIR` | 否 | 自定义节点包安装根；后者为旧变量兼容回退 |
+| `FLOW_HARNESS_NODE_BIN` / `FLOW_AGENT_PLUGIN_BIN` | 否 | 显式 Harness 节点包入口；后者为旧变量兼容回退 |
+| `FLOW_LLM_NODE_BIN` / `FLOW_LLM_PLUGIN_BIN` | 否 | 显式 LLM 节点包入口；后者为旧变量兼容回退 |
+| `FLOW_OTEL_STDERR` | 否 | `1` 开启本机 OTLP JSON Span 输出到 stderr（§10.2） |
+| `FLOW_DESKTOP_DATA_DIR` | 否 | 桌面端独立数据根（开发/测试隔离；覆盖 `FLOW_HOME`） |
 | `FLOW_SHUTDOWN_GRACE_SECS` | 否 | 停止时最多等在飞的外部操作多少秒（§4.1）。缺省 0，不等 |
 | `FLOW_FROZEN` | 否 | `1` 冻结启动，只用于从备份恢复后的核对（§6.4） |
+| `FLOW_AGENT_WORKFLOW_ENV` | 否 | 整次 Run Runner 的非秘密环境配置（JSON 对象） |
+| `FLOW_AGENT_ENROLLMENT_TOKEN` / `FLOW_AGENT_MASTER_URL` / `FLOW_AGENT_STATE_DIR` | 否 | Runner 首次邀请令牌、Master WebSocket 地址与状态目录 |
 | `FLOW_SECRET_<名称>` | 否 | 密钥（如 `FLOW_SECRET_RESEND_KEY`），只走 env 不进配置 |
 | `RUST_LOG` | 否 | env-filter；缺省 `info,flow_engine=debug,flow_rpc=debug,flow_backend=debug` |
 
@@ -428,22 +442,20 @@ HTTP 节点的 `proxy` 属于工作流版本参数。修改后须发布再启动
 
 这是**唯一需要人工介入的状态**（DESIGN §C4）。步骤：
 
-1. 找到 run 与节点：`run.status` / 节点 `operation.operation_id`；
+1. 找到 run 与节点：`flow-cli run timeline <run-id> --json`（或 `run get` / Web 运行详情）里节点的 `operation_id`；`run.get` 的状态应为 `awaiting_resume`。
 2. **去外部系统查明真相**——那个 HTTP 请求到底发出去没有、结果是什么；
-3. 按真相裁决：
+3. 按真相裁决。CLI 没有专用 `run adjudicate` 子命令，使用通用 `journal call`（CLI 会自动补 `request_id`；Web 运行面板也可直接裁决）：
 
 ```sh
 # 情况 A：外部操作其实成功了，手工补录结果
-flow-cli run adjudicate --run-id <id> --node-id <n> \
-  --decision accept_output --output '<真实结果 JSON>' --reason '...'
+cat > /tmp/decision.json <<'EOF'
+{"run_id":"<id>","node_id":"<n>","operation_id":"<op>",
+ "decision":"accept_output","output":{"ok":true},"reason":"..."}
+EOF
+flow-cli journal call run.adjudicate --params /tmp/decision.json
 
-# 情况 B：确认没产生副作用，重试
-flow-cli run adjudicate --run-id <id> --node-id <n> \
-  --decision retry --reason '确认未发送'
-
-# 情况 C：确认失败，放弃该分支
-flow-cli run adjudicate --run-id <id> --node-id <n> \
-  --decision failed --reason '上游返回 500，已人工确认'
+# 情况 B：确认没产生副作用，重试（把 decision 改为 retry，省略 output）
+# 情况 C：确认失败，放弃该分支（把 decision 改为 failed）
 ```
 
 - `reason` ≤ 4096 字节；`decision` ∈ `accept_output | retry | failed`。
@@ -542,7 +554,7 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
   每次记一条警告，下个版本去掉。
 - 所有凭据都做常量时间比较；key 和调用密钥先取摘要再比。
 - `/invoke` 返回的 `run_token` 由独立密钥签名，换管理令牌不会让它失效。
-- 密钥参数只存名称，真值走 `FLOW_SECRET_<名称>` env，**永不落 journal 明文**；
+- 密钥参数只存名称；真值来自 AES-GCM 加密存储（设置页密钥管理）或 `FLOW_SECRET_<名称>` env（stored 优先），**永不落 journal 明文**；
   凭据只在签发 `OperationPermit` 时解析，不进授权事实。
 - JS 沙箱无文件系统/网络/`require`。
 - 客户端 token 缺失/不符 → `-32001 unauthorized`（订阅是 reject，HTTP 是 401）。
@@ -555,7 +567,7 @@ flow-cli run adjudicate --run-id <id> --node-id <n> \
 | 统一登录（SSO/JWT） | **未实现**。成员用 `[[api_keys]]` |
 | RPC 传输加密（TLS on WS） | **未实现**。缺省只听 loopback |
 | 速率限制 / 防重放 | **未实现**（`request_id` 幂等不是限流） |
-| 审计日志（谁在什么时候调了什么） | **未实现**。`Command` 事件只记产品命令，不含调用方身份 |
+| 通用 RPC 调用审计 | **未实现**。`Command` 事件只记产品命令，不含调用方身份；权限裁决/审批/授予另有 `permissions.audit.page` 专用审计 |
 
 **对外暴露必须自备外层**：TLS 终止 + 认证网关。`journal.addr` / `http_addr`
 绑到非 loopback 地址时，流量是明文的。
@@ -620,10 +632,10 @@ flow-journal-tool backup <dir> <dst>
 flow-journal-tool rebuild-index <dir>
 flow-journal-dev --data-dir <dir> check-projection
 
-# 开发
-flow-journal-dev run --definition wf.json --input in.json
-flow-journal-dev resume          # 只按已提交事实恢复安全的活
-flow-journal-dev status          # 打印恢复态，不启动执行
+# 开发（均需指定 --data-dir）
+flow-journal-dev --data-dir <dir> run --definition wf.json --input in.json
+flow-journal-dev --data-dir <dir> resume   # 只按已提交事实恢复安全的活
+flow-journal-dev --data-dir <dir> status   # 打印恢复态，不启动执行
 
 # agent
 flow-agent --control-addr master:9700 --agent-id a1 --ca ca.pem --cert a1.pem --key a1.key --slots 8
@@ -686,7 +698,8 @@ sed -n 's/^FLOW_OTLP //p' cli.stderr server.stderr > traces.jsonl
 □ 4. run 停在哪？
      - awaiting_resume → 需要人工裁决（§6.2），不是故障
      - running + 节点 waiting{signal} → 人工节点在等，不是故障
-     - running + 节点 waiting{delay|retry} → 定时未到，查 wake_at
+     - running + 节点 waiting{retry|旧 delay} → 定时未到，查 wake_at
+     - running + 节点 waiting{approval} → 等人工审批（approvals.list）
      - running + 节点 waiting{child} → 子 run 未终态
      - running 且无等待 → 协调循环问题，看 coordinator_ticks 是否在涨
 
@@ -712,19 +725,19 @@ Harness 的 agent 模式由自定义节点包 `harness-agent` 提供。部署时
 
 - `mode=agent` 的节点 `workdir` 可留空，执行器会创建临时工作目录并在结束后清理。
   仅在需要访问项目文件时填写执行器所在机器上已存在的绝对目录。
-  旧 GitHub Trending 示例的 `/absolute/path/to/workdir` 是占位值；已导入的工作流
-  请清空 `recommend` 节点的该字段，发布后启动新运行。
+  仓库当前 GitHub Trending 示例已不配置 `workdir`；旧导入版本若仍填
+  `/absolute/path/to/workdir` 之类的占位值，请清空 `recommend` 节点的该字段，发布后启动新运行。
 - 模型配置在 `[harness.agent]`（base_url/model 成对启用；api/proxy/限额可选）。
   **run 启动时冻结进执行快照**：重启后改配置只影响新 run；回归候选继承
   baseline 的冻结配置。Settings 页保存后需重启生效。
 - API key 只以密钥名出现在节点参数（`api_key`，`x-secret`）；真值来自密钥
   管理体系（stored 优先、`FLOW_SECRET_*` 兜底），经授权许可（内存）以**参数**
-  传入 conga-host 无头装配。**任何环境变量都不携带 key**：workdir 的
-  `.conga/hooks.json` 钩子、bash 工具的子进程都读不到。
-- `CONGA_CONFIG_DIR`/`CONGA_PROJECT_DIR` 由无头装配的 RAII 钉根守卫钉进
-  本次 run 的临时根（任务结束恢复）：settings.json 在 flow 路径上**永不被读**
+  传入 `flow-harness-node` 进程内的 agent-host 无头装配。**任何环境变量都不携带 key**：
+  workdir 的 `.conga/hooks.json` 钩子、bash 工具的子进程都读不到。
+- `flow-harness-node` 的 agent-host 无头装配把 `CONGA_CONFIG_DIR`/`CONGA_PROJECT_DIR`
+  钉进本次 run 的临时根（任务结束恢复）：`settings.json` 在 flow 路径上**永不被读**
   （stream_fn 注入使加载分支不可达），workdir 的 `.env`/`.conga/config.toml`
-  不被自动装配。执行器串行处理任务，钉根期间无并发读者。
+  不被自动装配。agent 回合在独立节点包进程内串行处理，不污染主进程环境。
 
 ### 生命周期与资源预算
 

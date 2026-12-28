@@ -180,7 +180,7 @@ Global/Plugin/Run 与节点规则之间的特异性排序。部署限制和自�
 
 ```rust
 pub enum Approval { Auto, Ask }
-pub enum ExecutionMode { Execute, Plan }
+pub enum ExecutionMode { Bypass, Execute, Plan }
 
 pub struct Capability {
     pub id: String,                    // 本策略内唯一，供诊断与 UI 引用
@@ -205,6 +205,11 @@ pub enum NodePermissions {
 为 DenyAll。所有未匹配操作都拒绝，**不存在“默认 Auto 所以允许所有动作”**。
 `approval=auto` 仅让匹配且未被上限拒绝的操作免人工审批。
 
+`ExecutionMode` 除 `Execute` / `Plan` 外还有 `Bypass`（界面标为「跳过权限检查」）：
+显式选择后启动门、workflow/node 能力、自定义节点包授予都不阻挡执行（`check` /
+`check_plugin_needs` 直接 Allow，动态参数校验错误也不阻断），子工作流继承该模式。
+修改权限块仍限 admin；它只应作为受信工作流的显式逃生开关，不改变其他模式的交集语义。
+
 同层多项匹配以 OR 合并能力，但匹配项中任一 Ask 都要求询问；各层以 AND 相交，
 任一层没有匹配即 Deny。避免规则顺序、pattern 具体度与 id 排序改变授权。
 过期项在显式 evaluated_at 下视为未匹配。首版不提供显式 Deny 规则，删去允许项
@@ -216,7 +221,7 @@ ResourcePattern 首版闭集如下；它与 OperationSpec 分开，不能作为�
 | --- | --- | --- |
 | Secret | `names` 精确密钥名列表 | 只授权凭据读取/交付；不自动允许 LLM、HTTP 或邮件 |
 | Exec | `executable` + `argv_exact` | executable 为执行机器上的已解析绝对路径；不做 basename、argv 前缀或 shell 拆词匹配 |
-| Shell | `script_digest` + 工作目录 | 默认没有此能力；仅授权完全相同脚本，UI 标明进程内动作无法细分控制 |
+| Shell | `script_digest`（+ 可选 `executable`） | 默认没有此能力；仅授权完全相同的脚本摘要，UI 标明进程内动作无法细分控制 |
 | FileRead/FileWrite/FileDelete | `root=workdir` + `relative_path` 精确路径，或 `subtree` 目录 | 不支持任意 glob；解析真实根、路径组件及符号链接，越根拒绝；删除单独授权 |
 | Net | HTTP `methods` + `url_prefix` | 解析 scheme/host/port/路径段；重定向每跳再校验；不允许 URL userinfo |
 | LlmCall | provider/model 精确集合 | 请求内容仍绑定完整摘要，API key 另走 Secret |
@@ -230,7 +235,7 @@ ResourcePattern 首版闭集如下；它与 OperationSpec 分开，不能作为�
 
 权限属于宿主执行定义，**不能塞进自定义节点包 params 或由 manifest 默认值生成**。
 在 `DefinitionData` 增加可选顶层 `permissions: WorkflowPermissions`；在 `Node`
-增加可选 `permissions: NodePermissions`。以下为待实现的 JSON 契约示例：
+增加可选 `permissions: NodePermissions`。以下为 JSON 契约示例（已实现）：
 
 ```json
 {
@@ -326,7 +331,7 @@ master 内唯一评估器为纯函数，输入为完整请求、冻结权限、R
 
 ```text
 check(request, frozen_permissions, run_approvals, evaluated_at) -> Evaluation:
-  0. 核验请求身份、执行能力与完整载荷；Plan 下变更性操作 -> Deny
+  0. mode=Bypass -> Allow（跳过能力与自定义节点包授予检查；子 run 继承）；否则核验请求身份、执行能力与完整载荷；Plan 下变更性操作 -> Deny
   1. 检查部署限制、自定义节点包声明/授予硬上限（适用时）；任一不满足 -> Deny
   2. 匹配 workflow allow 中未过期能力；没有匹配 -> Deny
   3. node=Inherit 则继承；node=Restrict 则也必须匹配，否则 Deny
@@ -426,6 +431,11 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 1. **manifest 声明能力**（`custom_node_manifest.rs` 扩展；迁移语义见 §7.1）：
 
    ```toml
+   [[config.field]]
+   key = "api_key"
+   type = "secret"
+   required = true
+
    [permissions]
    schema = 1
    required_features = ["master-permit-v1"]
@@ -433,7 +443,8 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
    [[permissions.capabilities]]
    id = "git-status"
    action = "exec"
-   argv_exact = ["git", "status"]
+   program = "git"
+   argv_exact = ["status"]
    required = true
 
    [[permissions.capabilities]]
@@ -445,7 +456,7 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
    [[permissions.capabilities]]
    id = "provider-key"
    action = "secret"
-   secret_fields = ["config.api_key"]
+   names = ["config.api_key"]
    required = true
    ```
 
@@ -482,8 +493,8 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
   权限会使对应工具/方法返回能力拒绝，自定义节点包应按该次 invoke 的需求处理。
   实际允许范围是声明、安装授予、run 策略和调用裁决的交集；任何 Allow 都不能越过
   声明或授予的上限。缩小能力重新形成内容身份；升级新增能力不得沿用旧授予。
-- `secret_fields` 引用本自定义节点包已声明为 `Widget::Secret` 的配置/节点字段；解析时校验
-  字段归属及类型。manifest 不硬编码用户实际密钥名，UI 只选择引用，master 在
+- `secret` 能力 `names` 中的 `config.<key>` / `params.<key>` 引用本自定义节点包已声明为
+  `Widget::Secret` 的配置/节点字段；解析时校验字段归属及类型，其余条目按直接密钥名处理。manifest 不硬编码用户实际密钥名，UI 只选择引用，master 在
   dispatch 时将引用解析为具体 Secret 请求并裁决，拒绝后不交付凭据。
 - 缺少 `[permissions]` 的旧 manifest 标记 `legacy-unrestricted`，不伪装为空能力。
   首次启用权限模型时旧安装进入待迁移，管理员显式确认无限制执行风险后才能用于
@@ -600,7 +611,8 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 已实现：`[[api_keys]]`（`flow-config`）：`{id, token_hash, scopes ∈ read|write|approve|admin,
 expires_at}`，`admit_call` 按 `access::required_scope` 裁决（读=read，写=write，
 `run.approve/deny`=approve，`config.update` / `permissions.grant` /
-`custom_nodes.install` / `uninstall` / `deployment` / `agents.*`=admin）。
+`custom_nodes.install` / `uninstall` / `deployment` / `set_enabled` / `agents.*`=admin；
+`services.start/stop/call/events` 也要求 admin）。
 `FLOW_JOURNAL_TOKEN` 降级为「隐式 admin key」永久兼容。分档的价值不是多租户，是
 **审批权与触发权的分离**——能批准 `git push` 的 key 不该同时能改 workflow。
 
@@ -611,7 +623,7 @@ expires_at}`，`admit_call` 按 `access::required_scope` 裁决（读=read，写
 journal 已是 append-only、逐事务 SHA-256、读时校验、离线 `maintenance::verify()`。
 缺三样，补三样：
 
-1. **actor 与决策事件**。`Event` 增加 `actor: Option<Principal>`；新 EventKind：
+1. **决策与授予事件**。已落地以下 EventKind（`Event` 不新增通用 `actor` 字段，原因见 §13.4）：
 
    ```text
    PolicyFrozen        { run_id, policy_digest, permission_schema_version }
@@ -630,8 +642,8 @@ journal 已是 append-only、逐事务 SHA-256、读时校验、离线 `maintena
    （OPS 层操作，不入代码）。
 
 3. **查询面**。`run.audit.page` 增加 `Filter::Permission`；新增
-   `permissions.audit.page { actor?, decision?, run_id?, before }` 与
-   `permissions.effective`，支持导出 JSONL。回答的问题从「这个 run 干了什么」升级为
+   `permissions.audit.page { run_id?, decision?, cursor?, limit? }` 与
+   `permissions.effective`，支持导出 JSONL（决策记录里的 `by` 给出主体）。回答的问题从「这个 run 干了什么」升级为
    「**谁**在**何时**批准了**哪些**命令、依据哪些能力项」。
 
 auto-approve 不是审计豁免：`approval=auto` 的每次放行同样落 `PermissionDecided{by=System,
@@ -645,7 +657,7 @@ matched_capabilities=[...]}`。全自动 = 决策全自动，记录一条不少�
 | --- | --- | --- |
 | **P0** 堵主闸门 | `flow-dto` 类型与事件；master `PolicyEngine`；G3 接入（http/llm/email/harness 节点级）；完整载荷摘要、Plan 上限、run 授权投影与等待预算/恢复协议；`WaitKind::Approval` + `run.approve/deny` + TTL；`PolicyFrozen`；web 审批卡片；workflow/node 能力交集与 Secret 授权 | 节点级免批/询问/拒绝 e2e；不同 cwd/body/content 不得串用审批；Plan 不被 Allow 提权；过期/撤权/Run 授权；审批前后重启、TTL/取消竞争与预算暂停；I26–I34 用例 |
 | **P1** 自定义节点包与工具级 | typed manifest permissions + 最低协议/能力协商 + legacy 迁移 + 内容哈希 + 授予流 + 宿主授予 UI/权限投影 + `custom_nodes.recheck` 联动；G4 校验与沙箱 profile；harness `TurnPermission` + `permission/request` 反向通道 + ApprovalLedger 改造；自定义节点包能力上限 | 自定义节点包升级后未重授予 → 执行被拒；harness `git status` 免人工审批但逐次落盘、`git push` 弹批 e2e；所有模式无本地 Allow；断线/旧 host 拒绝；会话丢失进入 Uncertain；重复 Permit 不重复执行 |
-| **P2** 认证与审计强化（已实现） | `[[api_keys]]` 分档 + admit_call 接 scope；`prev_digest` 链 + verify；`permissions.audit.page` / 导出；API key 设置 | 审批 key 无法写 workflow；verify 能发现中段篡改 |
+| **P2** 认证与审计强化（已实现） | `[[api_keys]]` 分档 + admit_call 接 scope；`prev_digest` 链 + verify；`permissions.audit.page` / 导出；`[[api_keys]]` 配置管理（手工改 flow.toml，约 1 秒热加载） | 审批 key 无法写 workflow；verify 能发现中段篡改 |
 
 crate 变更清单：
 
@@ -682,6 +694,8 @@ crate 变更清单：
 | I36 | 按 `(operation_id, request_hash)` 去重传输重试；新调用必有独立裁决与执行证据，不复用 Permit |
 | I37 | Secret 读取与动作授权分别校验；同一操作全部需求获准后才解析交付凭据，审批不扩大密钥可见范围 |
 | I38 | 节点权限取 workflow 上限交集；Exec/Shell 内部细粒度限制要求实际 OS 执法，不支持则拒绝该限制组合 |
+
+> `ExecutionMode::Bypass` 是 §3.4 定义的显式受信工作流逃生开关：在该模式下评估器直接 Allow，且不改写上述各层交集的常规语义；使用时仍需 admin 修改权限块。
 
 ### 12.2 已知限制（诚实清单）
 
@@ -734,6 +748,7 @@ crate 变更清单：
 实现与本文的差异与细化，全部以代码为准：
 
 ### 13.1 数据与折叠
+- **执行模式**：`ExecutionMode` 增加 `Bypass`（2026-11：跳过启动门、workflow/node 能力与自定义节点包授予；子工作流继承；修改仍需 admin）。
 - **Action 闭集**补了 `shell` 与 `file_delete`（§3.2 枚举漏列，§3.4 表已区分）；
   `SendEmail` spec 携带 `recipients`；`Exec/Shell` 携带 `stdin_digest`（harness 的
   prompt 走 stdin）。
@@ -799,10 +814,11 @@ crate 变更清单：
 - `[[api_keys]]`（id/token_hash=scrypt 无、直接 sha256 hex/scopes/expires_at）；
   `FLOW_JOURNAL_TOKEN` 恒为隐式 admin key。scope 裁决：读=read，写=write，
   run.approve/deny=approve，`config.update` / `permissions.grant` /
-  `custom_nodes.install` / `uninstall` / `deployment` / `agents.*`=admin。决策记录
+  `custom_nodes.install` / `uninstall` / `deployment` / `set_enabled` / `agents.*`=admin；
+  `services.start/stop/call/events` 也要求 admin。决策记录
   `by` 为 `ApiKey{id}`（approve-only key 不能写 workflow，e2e 钉死）。
 - **key 管理 v1 = 配置文件**（方案 P2.1 的管理 RPC 与 web 设置卡未实现，
-  认账为 v1 范围缩减）：`[[api_keys]]` 改 `flow.config.toml`，约 1 秒生效，不用重启；
+  认账为 v1 范围缩减）：`[[api_keys]]` 改 `flow.toml`，约 1 秒生效，不用重启；
   明文 token 由管理员生成，只入哈希。文件写坏时沿用上一份并记日志，要到下次重启才
   起不来，所以发布前用 `flow-journal-server --check` 查一遍。`config.get` 只对
   admin 返回哈希，其余调用方看到占位符。管理 RPC 与 web 设置卡列为后续项。

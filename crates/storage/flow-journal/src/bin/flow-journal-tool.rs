@@ -31,7 +31,7 @@ struct JournalTool {
 /// 工具支持的离线动作。
 #[derive(Subcommand)]
 enum JournalToolCommand {
-    /// Upgrade a stopped format-3 database into a NEW format-4 directory.
+    /// Upgrade a stopped format-3 database into a NEW format-5 directory.
     Upgrade {
         source: PathBuf,
         destination: PathBuf,

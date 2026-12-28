@@ -1,4 +1,4 @@
-//! flow-journal-server：JSONL v2 产品服务（bin: flow-journal-server）。
+//! flow-journal-server：SQLite 产品服务（bin: flow-journal-server）。
 //!
 //! WS RPC（v2 全量产品面：workflow/run/触发器/模板/统一配置/密钥，v2 协议
 //! + 物化数据形状）+ 下载/webhook HTTP（`[journal].http_addr`）+ journal 触发器。
@@ -33,8 +33,8 @@ use clap::Parser;
 #[command(
     name = "flow-journal-server",
     version,
-    about = "JSONL v2 产品服务（WS RPC + 下载/触发器 HTTP）",
-    long_about = "JSONL v2 产品服务。\n\n\
+    about = "SQLite 产品服务（WS RPC + 下载/触发器 HTTP）",
+    long_about = "SQLite 产品服务。\n\n\
                   WS RPC（v2 全量产品面：workflow/run/触发器/模板/统一配置/密钥，v2 协议\
                   + 物化数据形状）+ 下载与 webhook HTTP（[journal].http_addr）。\
                   token：FLOW_JOURNAL_TOKEN（≥32 字节）；数据目录：FLOW_JOURNAL_DATA_DIR \

@@ -26,9 +26,16 @@ custom-nodes/harness/
     "proxy": null, "max_turns": 4, "max_tool_calls_per_turn": null,
     "max_tokens": null, "tool_timeout_secs": null
   },
-  "api_key": "…", "prompt": "…", "workdir": "/…", "roots": "/…"
+  "api_key": "…", "prompt": "…", "workdir": "/…", "roots": "/…",
+  "permission": {
+    "execution_mode": "execute", "policy_digest": "…", "managed": true
+  }
 }
 ```
+
+`permission` 可省略（`None` = legacy 未受管回合；生产 master 会下发受管权限）。
+受管回合里工具动作经 `permission/request` 反向请求宿主裁决，通道断开或未协商
+`master_permit_v1` 时 fail closed。
 
 成功响应（result）：
 

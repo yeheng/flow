@@ -210,7 +210,7 @@ pub fn harness_command(
     cmd
 }
 
-// ---- harness agent 模式（mode=agent，内置 flow-harness-agent runner）----
+// ---- harness agent 模式（mode=agent，内置 flow-harness-node 节点进程）----
 
 /// agent 模式的节点参数（模板展开后）。`workdir` 可选：配置了才是 agent
 /// 工作根（保存期校验字面量，存在性由 executor 授权前在本机验证——remote

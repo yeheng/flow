@@ -16,7 +16,7 @@
 | `HumanTask` | `human_task` | 否 | 否（等 signal） | 人工任务，挂起等 `run.signal` |
 | `Input` | `input` | 否 | 否（等 signal） | 表单收集，缺字段挂起 |
 | `SubWorkflow` | `sub_workflow` | 间接 | 是 | 子 run，等终态透传输出 |
-| `Harness` | `harness` | **是** | **否** | agent CLI/内置 runner：`mode=command` 跑外部 CLI（prompt 经 stdin，stdout 为输出）；`mode=agent` 由执行器内联驱动 conga-host 无头装配（typed 配置、密钥走参数、无独立 runner；配置冻结自 `[harness.agent]`；workdir 可选，缺省为每次派发的临时沙箱） |
+| `Harness` | `harness` | **是** | **否** | agent CLI/内置 runner：`mode=command` 跑外部 CLI（prompt 经 stdin，stdout 为输出）；`mode=agent` 由执行器启动独立进程 `flow-harness-node`（自定义节点包 `harness-agent`，内部用 agent-host 无头装配；typed 配置、密钥只经 IPC 参数传递；配置冻结自 `[harness.agent]`；workdir 可选，缺省为每次派发的临时沙箱） |
 | `Email` | `email` | **是** | **否** | Resend 兼容 HTTP API |
 | `Llm` | `llm` | **是** | **否** | 一次持久录制的 HTTP JSON 模型调用；与 `http_call` / `email` 共用同一条授权与 outcome 路径，字节由 llm 自定义节点包传出；工具操作用独立节点 |
 
@@ -170,10 +170,10 @@ pure retry`）。这是 C4 的又一道闸门——有外部副作用的操作�
 | 输入面预算 | 8 MiB（`input`/`nodes`/`tpl` 三者共享，逐个体积扣减） |
 | 输出预算 | 8 MiB |
 | JSON 深度 | 64 层（`validate_depth`，入参即校验） |
-| 超时 | 缺省 2000 ms（descriptor 的 `timeout_ms` 缺省值；执行器读取参数时代码内另有 30s 上限 clamp），靠 `set_interrupt_handler` 轮询 deadline |
+| 超时 | 缺省 2000 ms（descriptor 的 `timeout_ms` 缺省值；`flow-domain/src/script.rs` 在构造任务时再 clamp 到 30s 上限），靠 `set_interrupt_handler` 轮询 deadline |
 | **BigInt 边界** | 超过 JS 精确整数域的 i64/u64 使用 BigInt 无损进出；超出 i64/u64 的结果拒绝 |
 
-`JsLimits` 是**单一定义处**（`flow-engine/src/expr.rs`），本地与远程执行共用同一组
+`JsLimits` 是**单一定义处**（`flow-builtin-nodes/src/script.rs`），本地与远程执行共用同一组
 数字——否则「本机能跑、远程 OOM」会成为一类无法复现的问题。
 
 **没有的能力**（刻意不给）：文件系统、`require`、动态 `import`、`eval` 外部代码、
@@ -181,16 +181,15 @@ pure retry`）。这是 C4 的又一道闸门——有外部副作用的操作�
 
 ### 10.2 模板展开：整体值与插值
 
-`flow-engine` 的模板展开区分两种形态，这是很多 bug 的来源：
+`flow-builtin-nodes` 的模板展开区分两种形态，这是很多 bug 的来源：
 
 ```
 "${expr}"     → 整体替换：结果保留原类型（number/number[]/object 都行）
 "prefix${a}suffix${b}" → 插值：结果恒为 string
 ```
 
-- 展开预算 2s：执行器调用 `expand_templates_recorded(..., Duration::from_secs(2))`
+- 展开预算 2s：执行器调用 `expand_templates_with_config(..., Duration::from_secs(2), ...)`（旧签名 `expand_templates_recorded` 保留）
   ——模板递归/巨量展开不会卡死执行器。
-- **不透明参数**：`NodeType::opaque_params` 列出的 key（如密钥参数）在展开前被
-  移除、展开后原样插回，**永不参与模板求值**。
+- **不透明参数**：`NodeType::opaque_params` 列出的 key（script 的 `code`、condition 的 `cases`/`expr` 等 JS 承载字段）在展开前被移除、展开后原样插回，**永不参与模板求值**。
 - 展开发生在执行器侧（`Task::prepare`），不是 master 侧——master 不运行用户代码
   （C2）。

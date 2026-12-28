@@ -6,19 +6,19 @@
 
 ### 11.1 方法面
 
-`flow-rpc/src/journal_v2.rs` 注册 **85 个方法** + 2 个订阅（`run.subscribe`、`services.subscribe`）。
+`flow-rpc/src/journal_v2.rs` 注册 **85 个普通方法** + 2 组订阅（`run.subscribe`/`run.event`/`run.unsubscribe` 与 `services.subscribe`/`services.event`/`services.unsubscribe`）。
 所有方法共用一个入口：`flow_dto::rpc::Method` 目录和 `admit_call` 准入门。
 
 方法按访问性质分两张清单——`READ_METHODS` 39 项 / `WRITE_METHODS` 46 项。
 **09 权限模型引入了分档**：`FLOW_JOURNAL_TOKEN` 恒为隐式 admin key；
 `[[api_keys]]` 按 scope 裁决（读=read，写=write，`run.approve/deny`=approve，
 `config.update` / `permissions.grant` / `custom_nodes.install` / `uninstall` /
-`deployment` / `agents.*`=admin；审批 key 无法写 workflow，见 09 §9/§13.4）。
+`deployment` / `set_enabled` / `agents.*`=admin；`services.start/stop/call/events` 目前也要求 admin（`services.list` 按 read 准入但不向非管理员返回 `ui`）；审批 key 无法写 workflow，见 09 §9/§13.4）。
 `agents.list` 和 `agents.operations` 在目录里是读方法，档位仍是 admin：它们是
 Runner 管理面板的一部分。冻结恢复后，`agents.list` 返回 `restore_holds`。解冻后管理员可用 `agents.confirm_restore` 提交 `run_id` 和本次冻结的 `review_id` 逐条放行。
 **权限块变更另需 admin**：非 admin 主体提交的 `workflow.update` / `workflow.import`
 若改变权限摘要，一律 `-32020`（09 §9）。
-key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不用重启，
+key 管理 v1 = `flow.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不用重启，
 无管理 RPC；09 §13.4）。
 其余两张清单仍服务三件事：
 
@@ -31,7 +31,7 @@ key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效
 分类的实际效果是「写面有幂等键与提交游标，读面没有」——因为只有写面会改变权威
 状态、才需要重放保护。
 
-节点包目录管理的写方法返回普通 JSON，回执持久化在自定义节点包根的 `.ops`，不进入 journal Command，也不由 `command.status` 查询：
+`custom_nodes.install` / `custom_nodes.uninstall` 返回普通 JSON，回执持久化在自定义节点包根的 `.ops`，不进入 journal Command，也不由 `command.status` 查询；`custom_nodes.set_enabled` 是写入 Journal 的普通写命令（幂等回执走 `Command` / `command.status`）：
 
 | 方法 | 参数 | 权限 |
 | --- | --- | --- |
@@ -40,6 +40,7 @@ key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效
 | `custom_nodes.install` | `request_id`, `source`, `replace?:false` | admin |
 | `custom_nodes.uninstall` | `request_id`, `plugin_id`, `stop_first?:false` | admin |
 | `custom_nodes.deployment` | `plugin_id` | admin |
+| `custom_nodes.set_enabled` | `request_id`, `plugin_id`, `content_hash`, `enabled` | admin |
 
 旧 `plugins.*` 方法名兼容相同参数与返回结构。`plugin_id` 表示自定义节点包 ID。
 
@@ -93,7 +94,7 @@ key 管理 v1 = `flow.config.toml` 的 `[[api_keys]]`（改文件约 1 秒生效
 
 ### 11.3 订阅：`run.subscribe`
 
-唯一订阅。`event_format` 必须恰好是 `"v2"`（否则 sink 被 `-32602` 拒绝），
+`run` 事件流订阅。`event_format` 必须恰好是 `"v2"`（否则 sink 被 `-32602` 拒绝），
 `mode` 可选 `audit` 或 `control`（缺省 control），`from_seq` / `from_lsn` 是规范
 十进制字符串、缺省 0。
 
@@ -137,14 +138,16 @@ audit 按 `lsn` + `audit_seq` 推进（含执行器审计事实与迟到的 `Lat
 | 码 | 名称 | 含义 |
 | --- | --- | --- |
 | `-32001` | unauthorized | token 缺失/不符（恒定时间比较，`admit_call` 对所有方法生效） |
-| `-32011` | not found | `flow_journal::Error::NotFound` 按类型映射、消息原样透传（journal 写面产生 `run`/`workflow`/`workflow version`/`schedule`/`webhook`/`template not found` 六个串；视图层的中文 not-found 消息同样落 -32011） |
+| `-32011` | not found | `flow_journal::Error::NotFound` 按类型映射、消息原样透传（当前包括 `run`/`workflow`/`workflow version`/`schedule`/`webhook`/`template`/`node`/`run approval` 等；视图层的中文 not-found 消息同样落 -32011） |
 | `-32012` | conflict | `flow_journal::Error::Conflict` / `ViewError::Conflict` / `Conflict("template name already taken")`（模板撞名）/ `request_id` 撞车 |
+| `-32020` | permission denied | 权限策略拒绝、审批拒绝/过期、legacy 迁移门、自定义节点包未授予；playwright 等自定义节点的脚本失败/浏览器崩溃也走该码（超时走 -32023） |
 | `-32021` | limit | `flow_journal::Error::Limit`、`RESPONSE_TOO_LARGE` |
+| `-32022` / `-32023` / `-32024` | 自定义节点参数畸形 / 超时 / 环境缺失 | 相应自定义节点执行失败 |
 | `-32602` | invalid params | `invalid()` 助手 + jsonrpsee 参数解析失败 |
 | `-32603` | internal | catch-all：journal 不可用、投影不可用、密钥 IO 失败 |
 
 `-32011` 的映射是**按类型**的：任何 `Error::NotFound` 都会被认成 not-found、
-消息串原样透传，没有消息串白名单；六个英文串只是 journal 写面当前会产生的集合。
+消息串原样透传，没有消息串白名单；上面列出的英文串只是当前会出现的集合。
 新增一类「不存在」错误只要走 `Error::NotFound` 即可；串进 `Invalid` 的会被降级
 为 `-32602`（如 `trigger not found` / `node not found`）。
 

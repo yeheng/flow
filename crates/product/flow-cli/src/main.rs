@@ -1,6 +1,6 @@
 //! flow-cli：flow 工作流引擎命令行客户端（bin: flow-cli）。
 //!
-//! 纯 RPC 客户端：只连 flow-server 的 JSON-RPC 2.0 over WebSocket，
+//! 纯 RPC 客户端：只连 flow-journal-server 的 JSON-RPC 2.0 over WebSocket，
 //! 命令定义与分发在 `flow_cli::cli`（[`flow_cli::run_from_args`]），
 //! 退出码契约（0/1/2/4）在库侧统一维护。
 //!

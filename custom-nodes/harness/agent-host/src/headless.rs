@@ -1,4 +1,4 @@
-//! Headless assembly for embedded hosts (flow's `flow-harness-agent`).
+//! Headless assembly for embedded hosts (flow's `flow-harness-node`).
 //!
 //! The contract this module exists to enforce — every property below is
 //! structural, not "filtered at the call site":

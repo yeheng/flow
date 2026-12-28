@@ -23,7 +23,8 @@
 | `Command` | 命令 | 写命令回执落账（scope / request_id / fingerprint / result / lsn） |
 | `WorkflowCreated` / `WorkflowUpdated` / `WorkflowPublished` / `WorkflowDeleted` | 产品 | 定义生命周期；版本号必须连续（`non-contiguous definition version`） |
 | `ScheduleChanged` / `WebhookChanged` / `TemplateChanged` | 产品 | 触发器与节点模板（UI 资产也随权威走） |
-| `RunStarted` | run | run 创建，input 快照 + depth + source 归因 |
+| `RunStarted` | run | run 创建，input 快照 + depth + source 归因；冻结定义/执行上下文随事件落账 |
+| `PolicyFrozen` | 权限 | run 启动时冻结策略身份（须紧随 `RunStarted`，见 09 §13.1） |
 | `RunCancelled` / `RunCompleted` / `RunFailed` | run | 三种终态 |
 | `DispatchStarted` | 节点 | 一次派发开始：`node_execution_id` + `attempt` + `dispatch_id` |
 | `InputPrepared` | 节点 | 模板展开后的输入面已提交（含 input / predecessors / params） |
@@ -31,8 +32,12 @@
 | `OperationIntent` + `OperationAuthorized` | 节点 | **同一事务两条**：外部操作授权事实（C3） |
 | `OperationOutcome` | 节点 | 外部操作结果已捕获 |
 | `OperationRetryAuthorized` | 节点 | 显式 repeatable 外部操作的持久机器重试授权：清除未决操作、进入持久 backoff（见 [EXECUTION.md](../EXECUTION.md)） |
+| `PermissionAsked` / `PermissionDecided` | 节点 | 权限询问与裁决（auto/人工/TTL/拒绝）；`PermissionAsked` 折出非封口 `Wait::Approval`，run 保持 Running |
+| `RunApprovalUpserted` / `RunApprovalRemoved` | run | Run 级精确操作授权的新增/撤销（只免重复询问，不增加能力） |
+| `WorkflowPermissionsChanged` | 产品 | 工作流权限块变更，记录 principal 与摘要 |
+| `PluginGrantUpserted` | 数据集 | 自定义节点包按 `(plugin_id, content_hash)` 的能力授予 |
 | `NodeCompleted` / `NodeFailed` / `NodeSkipped` | 节点 | 节点终态 |
-| `WaitRegistered` / `WaitResolved` | 节点 | 持久等待登记/解除（delay/signal/child/retry/uncertain） |
+| `WaitRegistered` / `WaitResolved` | 节点 | 持久等待登记/解除（signal/child/retry/uncertain；`delay` 仅旧日志只读兼容；`approval` 由 PermissionAsked/Decided 管理，不使用这两个事件） |
 | `SignalReceived` | 节点 | 外部信号已落盘 |
 | `Adjudicated` | 节点 | 人工裁决已落盘 |
 | `LateAudit` | 节点 | 迟到的审计证据（不得推进 run_seq） |
@@ -43,7 +48,8 @@
 
 - `OperationIntent` 的下一条必须是 `OperationAuthorized`，且 `run_id`/`dispatch_id`/
   `node_id`/`payload` 全同、两者 `audit_seq` 都为 0；
-- `OperationAuthorized` 的前一条必须是 `OperationIntent`。
+- `OperationAuthorized` 的前一条必须是 `OperationIntent`；
+- `PolicyFrozen` 的前一条必须是 `RunStarted`（`RunStarted` 之后紧随冻结策略）。
 
 ### 3.3 State：唯一领域转移规则
 
@@ -60,6 +66,7 @@ Transaction 流 ──apply──> State {
     runs:     BTreeMap<String, Run>,
     schedules / webhooks / templates / legacy: BTreeMap<String, Value>,
     commands:  BTreeMap<String, CommandRecord>,   // 幂等窗口，见 §11.2
+    plugin_grants: BTreeMap<String, PluginGrant>, // 键 plugin_id:content_hash
     // 另有 run_workflows / schedule_fires / compact_audits 等内部簿记字段，略
 }
 ```
@@ -74,13 +81,16 @@ Run {
     source, source_detail, parent: Option<Parent{run_id,node_id}>, depth,
     status: RunStatus, output, error, last_run_seq,
     nodes: BTreeMap<String, Node>,
+    execution: Option<ExecutionSnapshot>, signals: BTreeMap<String, StoredValue>,
+    policy: Option<FrozenPolicy>, plugin_bindings: Option<BTreeMap<...>>,
+    approvals: Vec<RunApproval>, approval_seq,
 }
 
 Node {
     node_execution_id, attempt, dispatch_id, status: NodeStatus,
     output, branch /* condition 选中的出端口名；无分支为 None */, prepared: Option<Prepared>, wait: Option<Wait>,
     operation: Option<Operation>, attempts: BTreeMap<dispatch_id, Attempt>,
-    error, skip_reason,
+    error, skip_reason, approval: Option<ApprovalState>, permit: Option<PermitGrant>,
 }
 
 Attempt {          // 一次 dispatch 的账本：结果屏障记在这里
@@ -89,7 +99,7 @@ Attempt {          // 一次 dispatch 的账本：结果屏障记在这里
 }
 Operation { operation_id, fingerprint, permit_id, request, outcome: Option<StoredValue> }
 Prepared   { input, predecessors, params, engine_build, node_semantics }
-Wait       { kind: WaitKind, wake_at, child_run_id, output }
+Wait       { kind: WaitKind, wake_at, child_run_id, output, operation_id?, request_hash? }
 
 ```
 
@@ -109,8 +119,15 @@ Wait       { kind: WaitKind, wake_at, child_run_id, output }
 - `OperationAuthorized`：run 终态或已有 operation 即拒；`fingerprint` 必须等于
   请求字节的摘要（`StoredValue::Ref` 取 `value.digest`）。
 - `WaitRegistered`：`kind == Uncertain` → `run.status = AwaitingResume`；
-  其余（delay/signal/child/retry）→ `run.status = Running`。**同词同义**：
-  运维看到 `awaiting_resume` 即代表需要人工介入。
+  其余（signal/child/retry，以及只读兼容的旧 delay）→ `run.status = Running`。
+  **同词同义**：运维看到 `awaiting_resume` 即代表需要人工介入。
+- `PermissionAsked`：记录节点当前询问并折出非封口 `Wait::Approval{operation_id,
+  request_hash, deadline}`；不封口 attempt，`run.status` 保持 `Running`。
+  `PermissionDecided` 解除等待；Allow 的 `OperationAuthorized` 还必须消费同
+  `operation_id + fingerprint` 的 Allow 凭条（`Node.permit`，一次性）。
+- `PolicyFrozen`：必须紧跟 `RunStarted`；无冻结策略的旧 run 在受管路径拒绝
+  外部操作。`WorkflowPermissionsChanged` / `PluginGrantUpserted` 只影响新 run，
+  由 run 快照和 `plugin_grants` 折叠保存。
 - `NodeFailed` 带 `retry_wake_at` 且无 operation：节点转 `Waiting{Retry}` 而非
   Failed；**有 operation 时拒绝**（`external operation cannot use pure retry`）。
 - `Adjudicated`：`accept_output` → Succeeded；`retry` → **Pending**（清 operation/
@@ -157,7 +174,7 @@ Wait       { kind: WaitKind, wake_at, child_run_id, output }
 | 表 | 职责 |
 | --- | --- |
 | store_meta | 数据集身份、提交水位和领域提交模式 |
-| transactions / events | 接受事实、完整事务摘要与提交字节数、run/dispatch 关联 |
+| transactions / events | 接受事实、完整事务摘要与提交字节数、事务摘要链 `prev_digest`/`chain_digest`、run/dispatch 关联 |
 | current_entities | 每个 `(kind,key)` 唯一当前对象；`parent/slot/extra` 是写时解析的键列，`workflow_id/status/source/name/dispatch_id` 是由 body 生成的查询列；覆盖更新 |
 | value_chunks | output/chunk 索引下的原始正文与摘要 |
 

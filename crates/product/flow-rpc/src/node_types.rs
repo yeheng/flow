@@ -107,7 +107,7 @@ fn presentation(kind: NodeType) -> (&'static str, &'static str, Value) {
                 "api_key": {"x-help": "仅 mode=agent：只存密钥名称，真值来自密钥管理（secrets.list 提供候选）", "x-label": "API 密钥名称"},
                 "args": {"x-help": "仅 mode=command 可用", "x-label": "额外参数", "x-widget": "json"},
                 "command": {"x-help": "mode=command 时必填；进程级记录：prompt 经 stdin，最终 stdout 作为输出；逐模型/工具记录使用模型调用和 HTTP 节点", "x-label": "命令"},
-                "mode": {"x-help": "command 运行外部 CLI（需 command 参数）；agent 使用内置 flow-harness-agent（需 api_key，workdir 可留空，模型配置见设置页 [harness.agent]）", "x-label": "模式"},
+                "mode": {"x-help": "command 运行外部 CLI（需 command 参数）；agent 使用内置 flow-harness-node（需 api_key，workdir 可留空，模型配置见设置页 [harness.agent]）", "x-label": "模式"},
                 "prompt": {"x-label": "提示词", "x-widget": "code"},
                 "timeout_ms": {"x-label": "超时 (ms)"},
                 "workdir": {"x-help": "仅 mode=agent；可选。缺省 = 每次 run 的临时沙箱（结束后删除）；配置后为 agent 工作根（绝对路径且须存在，agent 可读写其中文件）", "x-label": "工作目录"},
@@ -117,7 +117,7 @@ fn presentation(kind: NodeType) -> (&'static str, &'static str, Value) {
             "邮件",
             "notify",
             json!({
-                "api_key": {"x-help": "只存密钥名称（如 RESEND_KEY），真值来自 FLOW_SECRET_<名称> 环境变量；已配置的名称见 secrets.list", "x-label": "API 密钥名称"},
+                "api_key": {"x-help": "只存密钥名称（如 RESEND_KEY），真值来自密钥管理（设置页存储或 FLOW_SECRET_<名称>）；已配置的名称见 secrets.list", "x-label": "API 密钥名称"},
                 "body": {"x-help": "纯文本（作为 text 字段发送），支持 ${input.x} / ${nodes.n.y} 模板", "x-label": "正文", "x-widget": "code"},
                 "endpoint": {"x-help": "Resend 兼容接口：POST {from, to, subject, text}，Bearer 认证", "x-label": "API 端点"},
                 "from": {"x-label": "发件人"},

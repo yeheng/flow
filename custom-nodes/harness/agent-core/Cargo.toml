@@ -7,8 +7,8 @@ authors = ["flow contributors"]
 repository = "https://github.com/yeheng/flow"
 description = "Harness agent 模式的可插拔 agent core"
 
-# harness agent 内联运行时（裁剪自第三方 agent core，来源与升级流程见
-# crates/VENDOR.md）。
+# harness agent 运行时（裁剪自第三方 agent core，来源与升级流程见
+# custom-nodes/harness/VENDOR.md）。
 
 [lib]
 name = "agent_core"

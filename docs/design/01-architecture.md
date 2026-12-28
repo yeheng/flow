@@ -88,16 +88,19 @@ custom-nodes/
 | `flow-journal-tool` | flow-journal | journal 离线维护（verify/rebuild-index/backup） |
 | `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy），含 `check-projection` 事实重放校验 |
 | `flow-journal-bench` | flow-journal | journal 写入基准 |
+| `flow-harness-node` | custom-nodes/harness/node | Harness agent 模式的独立节点包进程 |
+| `flow-llm-node` | custom-nodes/llm/node | LLM 节点包进程 |
+| `flow-playwright-node` | custom-nodes/playwright/node | Playwright 动态节点包进程（桌面版另含 Node.js 运行时） |
 
-测试与压测面另有 `flow-e2e` 的 `flow-journal-server-e2e` 与 `flow-perf`
-的压测二进制，不属于产品二进制。
+测试与压测面另有 `flow-e2e` 的 `flow-journal-server-e2e` 与 `flow-perf` /
+`flow-capacity` 压测二进制，不属于产品二进制。
 
 依赖方向（与 Cargo.toml 对齐的现状）：
 
 ```
 flow-rpc ──> flow-backend / flow-config / flow-domain / flow-dto / flow-facts / flow-dispatcher / flow-rpc-contract
 flow-application ──> flow-domain / flow-facts
-flow-backend ──> flow-dispatcher / flow-journal / flow-engine / flow-dto / flow-config / flow-policy
+flow-backend ──> flow-dispatcher / flow-journal / flow-engine / flow-dto / flow-config / flow-policy / flow-telemetry
               └─> flow-application / flow-domain / flow-facts / flow-custom-node-catalog / flow-custom-node-sdk
 flow-config ──> flow-dto
 flow-engine ──> 无工作区依赖
@@ -110,10 +113,10 @@ flow-facts ──> 无 flow 依赖（叶子）
 flow-dto / flow-rpc-contract / flow-custom-node-sdk ──> 无工作区依赖
 flow-builtin-nodes ──> flow-dispatcher / flow-domain / flow-dto / flow-engine / flow-facts
 flow-custom-node-catalog ──> flow-config / flow-domain / flow-custom-node-sdk
-flow-node-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-builtin-nodes
+flow-node-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-builtin-nodes / flow-telemetry
                     └─> flow-custom-node-catalog / flow-custom-node-sdk / flow-config / flow-harness-protocol（custom-nodes feature）
-flow-agent ──> flow-dispatcher / flow-config（workflow feature 启用 flow-backend）
-flow-cli ──> flow-dto / flow-rpc-contract（自带 jsonrpsee/reqwest WS 客户端，运行期连 flow-journal-server，
+flow-agent ──> flow-dispatcher / flow-config / flow-telemetry（workflow feature 启用 flow-backend）
+flow-cli ──> flow-dto / flow-rpc-contract / flow-telemetry（自带 jsonrpsee WS 客户端，运行期连 flow-journal-server，
             但不依赖任何服务 crate）
 flow-cli ──✗> flow-journal  ✗（CLI 不碰存储与事件日志，没有第二条写入路径）
 flow-remote-e2e ──> flow-agent 等各集成测试目标

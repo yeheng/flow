@@ -1,6 +1,6 @@
 {
   "name": "github-trending",
-  "description": "拉取 GitHub Trending 日报（全量 + spoken_language_code=zh），解析成 中文 / 非中文 两组项目后，用内置 harness agent 总结榜单趋势并推荐有趣的项目（含介绍与卖点）。需配置 [harness.agent] 模型、密钥 DEEPSEEK_API_KEY；recommend 节点默认使用临时工作目录，无需配置 workdir；permissions.allow 里的 agent-llm（providers/models）必须与 [harness.agent] 对齐",
+  "description": "拉取 GitHub Trending 日报（全量 + spoken_language_code=zh），解析成 中文 / 非中文 两组项目后，用内置 harness agent 总结榜单趋势并推荐有趣的项目（含介绍与卖点）。需配置 [harness.agent] 模型、密钥 HARNESS_AGENT_API_KEY；recommend 节点默认使用临时工作目录，无需配置 workdir；permissions.allow 里的 agent-llm（providers/models）必须与 [harness.agent] 对齐",
   "definition": {
     "semantics": 2,
     "permissions": {

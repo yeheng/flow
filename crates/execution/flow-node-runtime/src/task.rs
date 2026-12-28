@@ -739,8 +739,8 @@ impl TaskRunner {
         } else {
             let mut params = node.params.clone();
             let mut opaque = Vec::new();
-            // opaque 参数（如密钥名）不能进模板展开：展开会把字面量替换
-            // 成值，密钥引用必须在展开后原样回填。
+            // opaque 参数（script.code、condition.cases/expr）是 JS 承载字段，
+            // 不能进模板展开：展开后会改变用户代码语义，必须在展开后原样回填。
             if let Some(map) = params.as_object_mut() {
                 for key in node.kind().map(NodeType::opaque_params).unwrap_or_default() {
                     if let Some(value) = map.remove(key) {

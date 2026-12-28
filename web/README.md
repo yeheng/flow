@@ -11,14 +11,15 @@ Vue 3 + Vite + TypeScript + vue-router + Tauri 2，支持浏览器与桌面应�
 | ------------------------- | ------------------------------------------------------------------------------------- |
 | `/`                       | 仪表盘：全局统计、小时趋势、失败与审批入口、最近运行和工作流成功率    |
 | `/workflows`              | 工作流列表：新建、版本发布状态、打开编辑器、触发器、运行记录和删除                              |
-| `/workflows/:id`          | 编辑器：顶部条（保存/发布/运行）+ 左节点面板、中画布、右参数与运行面板                |
+| `/workflows/:id`          | 编辑器：顶部条（保存/发布/运行/权限）+ 左节点面板、中画布、右参数与运行面板                |
 | `/workflows/:id/versions` | 版本历史：版本表格（状态/校验和/时间）+ 加载到编辑器 / 以此版本发布 + 两版结构化 diff |
 | `/workflows/:id/triggers` | 触发器：定时调度（cron/input 行内编辑 + 下次触发，10s 轮询）与 webhook（hook URL 复制 / curl 示例 / 调用合同） |
+| `/workflows/:id/permissions` | 工作流/节点权限查看与编辑（execute / plan / bypass 模式与能力条目） |
 | `/workflows/:id/runs`     | 该工作流的运行历史（3s 轮询）                                                         |
 | `/runs`                   | 全局运行记录，按状态、来源筛选，在已加载记录中搜索名称或 ID                                                      |
 | `/runs/:runId`            | 运行详情：信息头 + 只读 DAG（按 run 钉死的版本渲染、保留运行态着色）+ 实时时间线      |
 | `/journal`                | 事件审计：journal v2 审计记录、原始快照与观测记录检查台（运维/调试面，可直连任意 journal 工作区）   |
-| `/settings`               | 环境与凭据、服务与连接、执行器、Harness、自定义节点与常驻服务                           |
+| `/settings`               | 运行环境、环境变量、密码与密钥、服务与连接（浏览器）、执行器、Harness、自定义节点与常驻服务                           |
 | `/agents`                 | Agent 节点（Master–Agent 管理页）：CRUD 列表，页头邀请节点，行菜单排空 / 恢复 / 轮换 / 移除 / 执行权限 / 离线许可，待审批裁决         |
 
 服务部署模型为单 master／SQLite，可通过远程 agent 扩展执行容量，agent 注册表在
@@ -87,7 +88,7 @@ VITE_FLOW_TOKEN='replace-with-at-least-32-random-characters' npm run dev
 | `npm run preview` | 本地预览浏览器构建 |
 | `npm run build:desktop` | 构建当前平台的桌面安装包 |
 | `npm run build:desktop -- --bundles app` | macOS 仅生成 `.app`，跳过 DMG |
-| `npm run build:executor` | 单独构建执行器 sidecar（`src-tauri/bin/`） |
+| `npm run build:executor` | 单独构建执行器、内置自定义节点与 Playwright sidecar（`src-tauri/bin/`） |
 
 桌面开发需要 Rust stable 与平台构建依赖：macOS 安装 Xcode Command Line Tools；
 Linux 安装 WebKitGTK 4.1 等 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。
@@ -102,9 +103,9 @@ Linux 安装 WebKitGTK 4.1 等 [Tauri 系统依赖](https://v2.tauri.app/start/p
 默认桌面产物位于 `src-tauri/target/release/bundle/`（设置 `CARGO_TARGET_DIR` 时随之改变）。
 安装包必须在对应平台构建；对外分发的签名、公证需由发布环境配置。
 
-桌面通过 Tauri `externalBin` 携带 `flow-executor` sidecar；`dev:desktop` / `build:desktop`
-会在启动前自动执行 `npm run build:executor`，因此执行器源码改动无需手动重建。
-构建脚本还会用 curl、tar 和 npm 准备 Playwright sidecar，按目标平台下载并校验锁定的 Node.js 发行包，缓存到 `target/node-dist/`。浏览器由用户在节点参数或设置中按需下载。运行时无需系统安装 Node.js。
+桌面通过 Tauri `externalBin` 携带 `flow-executor` 与内置自定义节点 `flow-harness-node`、`flow-llm-node`、`flow-playwright-node`、`flow-playwright-js`，并在资源目录携带 `playwright/runtime`；`dev:desktop` / `build:desktop`
+会在启动前自动执行 `npm run build:executor`，因此执行器与内置节点源码改动无需手动重建。
+构建脚本还会用 curl、tar 和 npm 准备 Playwright sidecar，按目标平台下载并校验锁定的 Node.js 发行包，缓存到 `target/node-dist/`。浏览器由用户在设置或 Playwright 节点参数中按需准备，使用当前账号的 Playwright 缓存。运行时无需系统安装 Node.js；独立包安装方式见 [custom-nodes/playwright/README.md](../custom-nodes/playwright/README.md)。
 执行器与主进程必须使用匹配的执行协议；缺失或不兼容的 sidecar 会明确拒绝启动。
 
 桌面数据默认存放在用户主目录的 flow 主目录 `~/.flow`（可用 `FLOW_HOME` 覆盖），
@@ -141,17 +142,18 @@ VITE_FLOW_HTTP=http://127.0.0.1:9803 npm run dev   # webhook HTTP 入口（触�
 启动时拉取一次，优先级高于 `VITE_FLOW_*`：
 
 ```json
-{ "rpcUrl": "wss://flow-server.example.com", "httpUrl": "https://flow-hooks.example.com" }
+{ "rpcUrl": "wss://flow.example.com", "httpUrl": "https://flow-hooks.example.com" }
 ```
 
 ## 设置页与统一配置
 
-「设置」页（`/#/settings`）分两块：
+「设置」页（`/#/settings`）分区为运行环境、环境变量、密码与密钥、服务与连接（浏览器）、执行器、Harness、自定义节点与服务。下面对统一配置与密钥做补充说明：
 
 - **统一配置**：读写服务端 `flow.toml`（分层：CLI `--config` > 环境变量 > 配置文件
   > 内置默认值；示例见仓库根 `flow.config.example.toml`）。修改**重启后生效**，
   页面会标注哪些分区仍被环境变量覆盖（如 `FLOW_JOURNAL_ADDR`）。桌面端隐藏独立
-  RPC 监听地址类分区，桌面配置文件位于应用数据目录 `flow.toml`；
+  RPC 监听地址类分区，桌面配置文件位于 flow 主目录 `~/.flow/flow.toml`（可用
+  `FLOW_HOME` 覆盖）；`[[api_keys]]` 只能手工改文件，不在此页保存；
 - **密钥**：工作流 x-secret 参数引用的密钥可在此增删（AES-GCM 加密落盘于数据
   目录 `secrets.json` + 主密钥 `secret.key`，值永不出服务端）。执行时优先用这里
   的密钥，其次回落 `FLOW_SECRET_*` 环境变量；来自环境变量的密钥只能显示、不能删。
@@ -168,7 +170,7 @@ VITE_FLOW_HTTP=http://127.0.0.1:9803 npm run dev   # webhook HTTP 入口（触�
 - 选中一个节点（或若干节点/整个子图）→ 右键「存为业务节点」或面板「存为业务节点」按钮 →
   填名称与分类（分类可复用已有值）→ 保存；
 - 顶部条「存为业务节点」把当前工作流打包成 `sub_workflow` 单节点业务节点（分类「子流程」）；
-- 业务节点持久化在服务端 `node_templates` 表，跨流程、跨设备可用；面板项 hover 可重命名/删除
+- 业务节点持久化在服务端模板存储（`TemplateChanged` / 当前实体中的 template 记录），跨流程、跨设备可用；面板项 hover 可重命名/删除
   （已插入的节点不受影响）。插入时 id 重生成、按 max_instances 检查、入 undo 栈；
 - 需要 run 溯源的完整子流程仍建议用 `sub_workflow` 节点（可钻取）。
 
@@ -184,13 +186,14 @@ npm run test:e2e # Playwright e2e（首次需 npx playwright install chromium）
 ```
 
 e2e 基础设施（`playwright.config.ts` + `e2e/`）：global setup 编译并拉起一个**隔离的
-flow-server**（临时目录 sqlite，`FLOW_ADDR=19311` / `FLOW_HTTP_ADDR=19312`，不碰
-`data/flow.db`），vite 由 webServer 托管在 19313 并注入 `VITE_FLOW_RPC/VITE_FLOW_HTTP`；
+flow-journal-server**（临时 `FLOW_HOME` + 独立数据目录，`FLOW_JOURNAL_ADDR=127.0.0.1:19311` /
+`FLOW_JOURNAL_HTTP_ADDR=127.0.0.1:19312`，不碰产品数据目录），vite 由 webServer 托管在 19313 并注入 `VITE_FLOW_RPC/VITE_FLOW_HTTP`；
 teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/helpers.ts`，Node 22
 内置 WebSocket），用例间以随机名称隔离、串行执行（仪表盘断言全局 `run.stats`）。
 覆盖：工作流列表新建、编辑器画布/保存、运行链路（含来源归因与详情时间线）、
 触发器页（webhook 复制/POST 触发、非法 cron 报错）、仪表盘与 `run.stats` 对账、
-编辑器右键交互（菜单增删/粘贴、按住右键拖拽连线与平移画布）。
+编辑器右键交互（菜单增删/粘贴、按住右键拖拽连线与平移画布）、condition 多分支、
+回归对比、Agent 节点页、设置页、自定义节点生命周期与常驻服务（含权限授予/审核与隔离 iframe）。
 
 ## 编辑器交互（P1）
 
@@ -237,7 +240,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
     保存成功后 toast 并刷新列表；
   - Webhook：新建按钮 + 列表（完整 hook URL 一键复制、调用示例展开、启停、删除）。
     hook URL 基址 = `VITE_FLOW_HTTP`（默认 `http://127.0.0.1:9803`），因为
-    flow-server 的 HTTP 端口前端无法自知。POST body（JSON）即 run 的 input；
+    flow-journal-server 的 HTTP 端口前端无法自知。POST body（JSON）即 run 的 input；
   - 调用合同（每张 webhook 卡片的折叠区）：
     - **版本固定**：下拉只列 `workflow.versions` 中 `status === "published"` 的版本，
       保存走 `webhook.change` patch（`api.updateWebhookInvoke`）固定 `invoke_version`；
@@ -258,7 +261,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
   按工作流成功率。统计走 `run.stats`（服务端 GROUP BY 精确计数），派生值纯函数
   在 `src/state/dashboard.ts`（vitest 覆盖）；最近运行表只是展示窗口，走
   `run.list(limit 10)`。
-- **运行归因**：runs 表带 `source`（手动 / 定时调度 / Webhook / 子流程）与
+- **运行归因**：运行记录带 `source`（手动 / 定时调度 / Webhook / 子流程）与
   `source_detail`（schedule id / webhook token）。运行记录页有「来源」列与
   来源筛选下拉；运行详情信息头显示来源，定时调度来源的 run 附「触发器」页链接。
 

@@ -108,7 +108,7 @@ pub struct CustomNodeSection {
     pub entry: String,
     /// plugin-proto 协议完整版本号（u32：高 16 位主版本，低 16 位次版本，
     /// 与 wire.md §3.1 initialize 的 protocol_version 同一编码）。廉价
-    /// 快筛用；握手再权威裁决。语义变化见 wire.md §8。
+    /// 快筛用；握手再权威裁决。语义变化见 wire.md §9。
     pub protocol: u32,
     /// 本自定义节点包实现的节点类型（runtime 路由键）。内置类型名出现于此 =
     /// 宿主拒绝加载（防语义被自定义节点包悄悄顶掉）——该检查在 runtime 侧，

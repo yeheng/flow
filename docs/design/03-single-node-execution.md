@@ -59,9 +59,9 @@ flowchart TB
     JS --> O2
     HC --> O1
     HC --> O2
-    O2 --> J["journal 段文件<br/>(权威副本)"]
+    O2 --> J["flow.sqlite<br/>(权威事务 + 值表)"]
     O1 --> J
-    J --> V["journal_views<br/>物化读面"]
+    J --> V["current_entities / 同库只读查询"]
     J --> RPC["RPC / 下载端点"]
 
     style J fill:#f9f,stroke:#333,stroke-width:2px
@@ -93,7 +93,7 @@ stateDiagram-v2
 
 - 唤醒源共四个：`cancel.cancelled()`、`tasks.join_next()`、`notify.notified()`、
   `sleep(delay)`（`wakes` 里最近的到期时间）。
-- `wakes: BTreeMap<i64, BTreeSet<String>>` 是**持久等待的定时器堆**：delay/retry
+- `wakes: BTreeMap<i64, BTreeSet<String>>` 是**持久等待的定时器堆**：retry（以及只读兼容的旧 delay）
   到期时把 run 重新塞回 dirty 队列。
 - 外层 Run 调度和节点派发共用 `ExecutionService::has_slot`。本地已占槽位为在飞
   任务数减去池中实际挂起数，下界为零。审批记录提交可能早于槽位归还，因此
@@ -183,8 +183,9 @@ sequenceDiagram
 
     X->>X: 计算请求体（fingerprint = sha256）
     X->>P: RequestOperation{operation_id, fingerprint, 请求声明}
-    P->>B: append(OperationIntent) + append(OperationAuthorized)
-    Note over P,B: 同一事务、两条事件，audit_seq 均为 0
+    P->>B: PolicyEngine 裁决（Ask 则等待审批；Deny 则拒绝）
+    P->>B: append(PermissionDecided{Allow}) + OperationIntent + OperationAuthorized
+    Note over P,B: Allow 的授权事实同一事务提交，audit_seq 均为 0
     B->>W: append → fsync
     W-->>P: Commit{lsn}
     P->>X: OperationPermit{permit_id}
@@ -240,7 +241,7 @@ sequenceDiagram
         Note over B: Node → Failed，run → Running<br/>独立分支继续，收尾写 RunFailed
     end
 
-    Note over U,R: 另一种形态：delay/signal/child 等待
+    Note over U,R: 另一种形态：signal/child/retry 与权限审批等待（旧的 delay 仅兼容）
     U->>R: run.signal{run_id, node_id, payload}
     R->>B: append(SignalReceived)
     B->>B: append(WaitResolved)
@@ -282,7 +283,7 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> Running: RunStarted
 
-    Running --> Running: 节点推进 / WaitRegistered{delay,signal,child,retry}
+    Running --> Running: 节点推进 / WaitRegistered{signal,child,retry} / PermissionAsked{approval}
     Running --> AwaitingResume: WaitRegistered{Uncertain}
     Running --> Succeeded: RunCompleted
     Running --> Failed: RunFailed
@@ -312,11 +313,13 @@ stateDiagram-v2
     Running --> Skipped: NodeSkipped
     Running --> Failed: NodeFailed（无 retry_wake_at）
     Running --> Waiting: NodeFailed（带 retry_wake_at，仅 script/condition）
-    Running --> Waiting: WaitRegistered{delay|signal|child|uncertain}
+    Running --> Waiting: WaitRegistered{signal|child|uncertain} / PermissionAsked{approval}
 
     Waiting --> Running: Retry 到期（不经 WaitResolved，<br/>直接以 attempt+1 重新 DispatchStarted）
-    Waiting --> Succeeded: WaitResolved（signal 解除 / delay 到期 / child 成功——<br/>折叠层 WaitResolved 恒置 Succeeded）
+    Waiting --> Succeeded: WaitResolved（signal 解除 / 旧 delay 到期 / child 成功——<br/>折叠层 WaitResolved 恒置 Succeeded）
     Waiting --> Failed: child 失败（驱动层写 NodeFailed，非 WaitResolved）
+    Waiting --> Succeeded: PermissionDecided{Allow} + 节点结果提交
+    Waiting --> Failed: PermissionDecided{Deny/Expired}
     Waiting --> Succeeded: Adjudicated{accept_output}
     Waiting --> Failed: Adjudicated{failed}
     Waiting --> Pending: Adjudicated{retry}
@@ -332,20 +335,22 @@ stateDiagram-v2
 ```
 
 **WaitResolved 的折叠层语义只有一种终态**：非终态 run 上的 `WaitResolved` 一律把
-节点置为 `Succeeded`（signal 解除、delay 到期、child 成功都走这里）。child 失败
+节点置为 `Succeeded`（signal 解除、旧 delay 到期、child 成功都走这里）。child 失败
 不产生 `WaitResolved`——驱动层直接写 `NodeFailed`；Retry 等待到期也不经
-`WaitResolved`，直接进入新一轮 `DispatchStarted`。「run 回到 Running」是事件之后
+`WaitResolved`，直接进入新一轮 `DispatchStarted`。`WaitKind::Approval` 是由
+`PermissionAsked` 折出的非封口等待，解除走 `PermissionDecided`；`run.status` 始终保持 `Running`。「run 回到 Running」是事件之后
 `refresh_status` 的效果，不是节点的 WaitResolved 转移。
 
 ### 6.3 等待类型
 
 | WaitKind | 触发者 | run.status | 解除方式 | 可自动恢复 |
 | --- | --- | --- | --- | --- |
-| `Delay` | delay 节点 / 重试 backoff | Running | `wake_at` 到期 → `WaitResolved` | 是 |
-| `Retry` | script/condition 失败 | Running | `wake_at` 到期 → 重新派发（不经 WaitResolved） | 是 |
+| `Delay` | 旧 delay 节点（已删除，只读兼容） | Running | `wake_at` 到期 → `WaitResolved` | 是 |
+| `Retry` | script/condition 失败 / repeatable 外部操作的持久 backoff | Running | `wake_at` 到期 → 重新派发（不经 WaitResolved） | 是 |
 | `Signal` | human_task / input 节点 | Running | `run.signal` → `WaitResolved` | 否（等外部） |
 | `Child` | sub_workflow | Running | 子 run 成功 → `WaitResolved`；失败 → 驱动层写 `NodeFailed` | 是 |
 | `Uncertain` | 外部操作结果不明 | **AwaitingResume** | `run.adjudicate` → `Adjudicated` | **否（C4）** |
+| `Approval` | 权限 `ask` 命中（`PermissionAsked`，非封口） | Running | `PermissionDecided`（approve/deny/TTL/取消） | 否（等待人工） |
 
 ### 6.4 协调循环状态机
 

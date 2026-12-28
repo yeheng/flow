@@ -1,6 +1,6 @@
 # 在 Kubernetes 上部署多个工作区
 
-> 状态：**当前代码实际语义**（2026-12-25）。为什么这样设计见 [ADR 0004](adr/0004-multi-tenant-distributed.md)；
+> 状态：**当前代码实际语义**（2026-12-28）。为什么这样设计见 [ADR 0004](adr/0004-multi-tenant-distributed.md)；
 > 单机部署、配置项和故障处置见 [OPS.md](OPS.md)。
 
 一个团队用一个工作区。一个工作区就是一个命名空间、一个 `flow-journal-server`、一块卷和一个子域名，

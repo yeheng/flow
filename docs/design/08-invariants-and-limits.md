@@ -34,7 +34,7 @@
 | --- | --- |
 | I12 | `RunStatus::AwaitingResume` 只由 `WaitKind::Uncertain` 触发，只表示平台故障 |
 | I13 | 节点失败不立即终结 run；独立分支跑完，下游跳过，`settle_run` 收口 |
-| I14 | `delay`/`signal`/`child`/`retry` 等待期间 `run.status` 恒为 `Running` |
+| I14 | `signal`/`child`/`retry`/`approval`（及只读兼容的旧 `delay`）等待期间 `run.status` 恒为 `Running` |
 | I15 | 协调循环 panic → 整个循环重启，从折叠态重建，不丢已提交证据 |
 
 ### 13.4 审计与屏障
@@ -59,7 +59,7 @@
 | I21 | 节点执行语义只存在于 `flow-executor`；master 不在进程内运行用户代码 |
 | I22 | 执行器缺失或协议版本不符 → 明确失败，**不**静默回退进程内执行 |
 | I23 | 控制帧 ≤ 128 KiB 且不含用户值字节；变长值走 data 语义帧 256 KiB 分块 |
-| I24 | `ResultCommitted` 之前执行器不得退出（否则「已算未落盘」无法判别） |
+| I24 | `ResultCommitted` 之前执行器不得退出（否则「已算未落盘」无法判别）；收到匹配派发与结果 ID 的 `ResultCommitted` 后暂停入站读取直到 `TaskEnd` 决定复用/退役，防止旧重传污染下一任务 |
 | I25 | `in_process` 执行模式在任何平台都不可配置 |
 
 ### 13.6 执行协议线路（v9 postcard 单流）
@@ -174,7 +174,7 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 | 同一进程内的多租户授权 | 未实现，也不做（C7）：一个团队一个工作区，隔离靠进程、卷和网络 |
 | 统一登录（SSO / JWT） | 未实现。成员用 `[[api_keys]]` |
 | 恰好一次外部调用 | **不可能实现**（§11.4） |
-| OpenTelemetry 链路追踪 | 已定未实现（`docs/opentelemetry-design.md`） |
+| OpenTelemetry 链路追踪 | 已实现 CLI 只读日志投影（`run otel-logs`）与 `FLOW_OTEL_STDERR=1` 本机 OTLP JSON Span 采集；Collector、外部上下文传播与 metrics 未实现（`docs/opentelemetry-design.md`） |
 | `in_process` 执行模式 | 已全平台删除 |
 
 **已知取舍**：
@@ -183,4 +183,4 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 - **订阅是轮询**：固定 50ms，无 gap-fill 状态机（§11.3）。
 - **历史保留未裁剪**：事实、永久回执、旧 attempt 与正文继续增长；本次没有引入 TTL 或 GC。
 - **审计吞吐受 W_BYTES 约束**：单 dispatch 在飞审计 ≤ 2 MiB，是协议硬上限。
-- **drain 运维入口未接线**：`AgentManager::drain` 目前只有测试/e2e 调用（§7.6）。
+- **传统 remote Worker 的 drain 运维入口未接线**：`AgentManager::drain` 目前只有测试/e2e 调用（§7.6）；整次 Run Runner 已有 `flow-cli journal agents drain/resume`。

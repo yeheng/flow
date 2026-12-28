@@ -1,6 +1,6 @@
 # flow 工作流引擎设计文档（索引）
 
-> 状态：**当前工作区代码的实际语义**（2026-11 复校：crate 结构对齐 flow-store 并入 flow-journal、flow-executor 并入 flow-node-runtime 之后的现状）。本文件是设计文档的**索引与总纲**，
+> 状态：**当前工作区代码的实际语义**（2026-12-28 复校：crate 结构对齐 flow-store 并入 flow-journal、flow-executor 并入 flow-node-runtime、自定义节点包成为独立进程之后的现状）。本文件是设计文档的**索引与总纲**，
 > 详细设计按章节拆分在 [`design/`](design/) 下；各分篇保留原 § 编号，跨篇引用按
 > 「文档地图」的覆盖章节回查即可。本套文档不保留历史设计记录；被删除的 v1
 > （SQLite/Postgres 双后端、Driver/Engine/fold 事件面、`run_tail`、NodeSlot 状态机）
@@ -16,7 +16,7 @@
 > 升级、故障处置、容量预算与安全边界）；设计文档只描述语义与结构。
 >
 > 相关文档：`docs/observability-design.md`（节点可观察性）、
-> [OpenTelemetry](opentelemetry-design.md)（已实现 CLI 只读日志投影）、
+> [OpenTelemetry](opentelemetry-design.md)（已实现 CLI 只读日志投影与可选本机 Span 采集）、
 > 执行协议见 [常量与版本](../crates/execution/flow-dispatcher/src/execution_protocol/contract.rs)
 > 和 [消息定义](../crates/execution/flow-dispatcher/src/execution_protocol/message.rs)。
 
@@ -79,7 +79,7 @@
 | 加一种内置节点类型 | `flow-domain/src/model.rs` 的 `NODE_TYPE_TABLE` + `descriptor`、`flow-rpc/src/node_types.rs` 的展示信息与 `flow-node-runtime/src/task.rs` 的执行分支 | [05](design/05-definitions-and-semantics.md) |
 | 新增自定义节点包 | `custom-nodes/`、`flow-custom-node-sdk`、`flow-custom-node-catalog` | [crate 与依赖设计](design/01-architecture.md#21-crate-与二进制) · [部署](OPS.md#13-部署自定义节点) |
 | 改 run 状态语义 | `flow-domain/src/journal_state.rs` 的 `State::apply` | [02](design/02-data-model.md) |
-| 改调度/汇合规则 | `flow-backend/src/journal_driver.rs` 的 `incoming_gate` + `advance_run` | [03](design/03-single-node-execution.md) |
+| 改调度/汇合规则 | `flow-domain/src/progression.rs` 的 `incoming_gate` + `flow-backend/src/journal_driver.rs` 的 `advance_run` | [03](design/03-single-node-execution.md) |
 | 改写盘行为/组提交 | `flow-journal/src/writer.rs` | [02](design/02-data-model.md) |
 | 改协议消息 | `flow-dispatcher/src/execution_protocol/{contract,message}.rs`（改 `contract.rs` 即需 bump `PROTOCOL_VERSION`） | [08](design/08-invariants-and-limits.md)（§13.6） |
 | 加 RPC 方法 | `flow-rpc/src/journal_v2.rs` 的 `READ_METHODS`/`WRITE_METHODS` + 对应 handler | [06](design/06-rpc.md) |

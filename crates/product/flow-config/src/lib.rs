@@ -794,8 +794,7 @@ fn apply_env(config: &mut Config) -> Result<Vec<String>, String> {
             other => {
                 return Err(format!(
                     "FLOW_BACKEND={other} 不可用（合法：journal；\
-                     sqlite / postgres（v1）已删除，历史数据不迁移，\
-                     见 docs/SQLITE_V1_TO_V2_MIGRATION.md）"
+                     sqlite / postgres（v1）已删除，历史数据不自动迁移）"
                 ));
             }
         }

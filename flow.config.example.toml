@@ -15,14 +15,15 @@ scheduler_enabled = true
 journal_trigger_tick_secs = 20
 
 [storage]
-# journal 是唯一后端（JSONL v2 权威；sqlite / postgres（v1）已删除，
-# 历史数据不迁移，见 docs/SQLITE_V1_TO_V2_MIGRATION.md）
+# journal 是唯一后端：业务权威是 SQLite（flow.sqlite）。v1 的 sqlite / postgres
+# 后端已删除，历史数据不自动迁移。
 backend = "journal"
 # 数据目录（原 FLOW_DATA_DIR；密钥存储在这里，journal 权威在 [journal].data_dir）
 # 相对路径相对 flow 主目录解析（data → ~/.flow/data），绝对路径原样
 data_dir = "data"
 
 # 成员各用各的 key。改文件约 1 秒生效，不用重启；文件写坏时沿用上一份并记日志。
+# [[api_keys]] 只能手工改本文件，config.update / Web 设置页不接受该段。
 # token_hash 是明文 key 的 sha256（64 位小写 hex）：
 #   key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
 # scopes：read | write | approve | admin，互不包含；admin 等于能在本机执行任意代码。
@@ -33,9 +34,8 @@ data_dir = "data"
 # expires_at = "2027-12-31T00:00:00Z"   # 可省，省略则不过期
 
 [execution]
-# unix 缺省 ipc（执行器子进程，终态）；Windows 过渡态缺省 in_process。
-# 显式值：ipc（本机执行器子进程）| remote（远程 agent）| in_process（仅非 unix）
-# T7：unix 上进程内执行路径已删除，配 in_process 会在配置校验处明确报错。
+# 全平台缺省 ipc（执行器子进程）；显式值：ipc（本机执行器子进程）| remote（远程 agent）。
+# in_process 已全平台删除，显式配置会在校验处明确报错。
 mode = "ipc"
 # 执行器二进制（原 FLOW_EXECUTOR_BIN）；注释掉 = 定位同目录兄弟 flow-executor
 # executor_bin = "/usr/local/bin/flow-executor"
@@ -66,7 +66,7 @@ x_max = 4
 # 整次工作流的 Runner 由 Master 发出注册邀请，Runner 主动连接 WebSocket。
 # 配置示例见 docs/OPS.md 的「整次 workflow 由 Agent 执行」。
 
-# `flow-journal-server`（JSONL v2 产品服务）；token 仍是环境变量 FLOW_JOURNAL_TOKEN（凭据不进配置文件）
+# `flow-journal-server`（SQLite 产品服务）；token 仍是环境变量 FLOW_JOURNAL_TOKEN（凭据不进配置文件）
 # [journal]
 # addr = "127.0.0.1:9802"
 # http_addr = "127.0.0.1:9803"
@@ -76,10 +76,15 @@ x_max = 4
 # - RUST_LOG（tracing env-filter 惯例）
 # - FLOW_SECRET_*（密钥，Web 设置页可管理；执行时 stored 优先、env 兜底）
 # - FLOW_JOURNAL_TOKEN（每工作区凭据，仅环境变量）
-# - 执行协议常量（帧上限/超时族，crates/execution/flow-engine/src/execution_protocol/contract.rs，改即协议变更）
+# - 执行协议常量（帧上限/超时族，crates/execution/flow-dispatcher/src/execution_protocol/contract.rs，改即协议变更）
 # - FLOW_RUN_LOG_BUDGET 等 engine 内部预算（读取点在 driver 深处，维持环境变量）
 
-# harness 节点 agent 模式（内置 flow-harness-agent，复用 conga-host 无头装配）
+# 权限模型的全局参数（09 §6）：人工审批等待 TTL（毫秒，60s..=7d；缺省 24h）。
+# 已登记询问的 deadline 随事实持久化，改配置不刷新旧询问。
+# [permissions]
+# approval_ttl_ms = 86400000
+
+# harness 节点 agent 模式（flow-harness-node 独立进程内的 agent-host 无头装配）
 # base_url 与 model 成对配置才启用；api_key 不在这里——节点参数只存密钥名称，
 # 真值经密钥管理（secrets.*：stored 优先、FLOW_SECRET_* 兜底）下发。
 # [harness.agent]

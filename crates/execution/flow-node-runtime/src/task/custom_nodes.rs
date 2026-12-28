@@ -540,8 +540,8 @@ impl TaskRunner {
         result
     }
 
-    /// 授权后的内联执行段：直接调用 flow-harness-agent-host 的 headless 装配（无
-    /// runner 子进程、无 stdin/stdout 协议）。确定性失败（临时根不可建、
+    /// 授权后的执行段：经自定义节点 SDK 调起 flow-harness-node 独立进程（无
+    /// 旧以内联 runner、无 stdin/stdout 协议）。确定性失败（临时根不可建、
     /// 装配失败）落封闭 outcome；调用方统一约束总截止时间与取消。
     /// 超时/取消传播 Uncertain，随后回收整个执行器会话。
     ///

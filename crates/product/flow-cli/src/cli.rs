@@ -23,11 +23,11 @@ use crate::error::CliError;
     about = "flow 工作流引擎命令行客户端",
     long_about = "flow 工作流引擎命令行客户端。\n\n\
                   覆盖：workflow 增删改查与导入导出、run 手动触发与查询取消。\n\
-                  服务端需另行运行（flow-server），地址用 --url 或 FLOW_RPC 指定。",
+                  服务端需另行运行（flow-journal-server），地址用 --url 或 FLOW_RPC 指定。",
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// flow-server 地址；缺 scheme（如 127.0.0.1:9802）按 ws:// 补全
+    /// flow-journal-server 地址；缺 scheme（如 127.0.0.1:9802）按 ws:// 补全
     #[arg(
         long,
         global = true,
@@ -49,7 +49,7 @@ pub struct Cli {
 /// CLI 的顶层命令组。
 #[derive(Subcommand)]
 pub enum Command {
-    /// JSONL v2 commands, bounded history pages and streaming downloads.
+    /// Journal v2 commands, bounded history pages and streaming downloads.
     Journal {
         /// journal 子命令。
         #[command(subcommand)]

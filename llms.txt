@@ -117,8 +117,8 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 | `human_task` | — | `prompt` | `run.signal` 交付的 payload | 否（等信号） |
 | `input` | `fields` | — | 逐字段解析结果 | 否（等信号） |
 | `sub_workflow` | `workflow_id` | `version`、`input_mapping` | 子 run 输出透传 | 间接 |
-| `harness` | `prompt`（`mode=command` 另需 `command`；`mode=agent` 另需 `api_key`） | `mode`、`command`、`args`、`workdir`、`timeout_ms`、`api_key` | `{exit_code, stdout, stderr, result?}` | **是** |
-| `email` | `api_key`、`from`、`to`、`subject`、`body` | `endpoint` | — | **是** |
+| `harness` | `prompt`（`mode=command` 另需 `command`；`mode=agent` 另需 `api_key`） | `mode`、`command`、`args`、`workdir`、`timeout_ms`、`api_key` | `{exit_code, stdout, stderr, result?, agent?}` | **是** |
+| `email` | `api_key`、`from`、`to`、`subject`、`body` | `endpoint` | `{status, id?}` | **是** |
 | `llm` | `url`、`body` | `headers`、`credential`、`response_schema`、`timeout_ms` | `{status, headers, body}` | **是** |
 
 所有非 `start` 节点都可加`join`。`http_call` / `harness` / `email` / `llm` 可加 `effect_policy`。
@@ -131,9 +131,9 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 | --- | --- | --- | --- |
 | `playwright` | `playwright` | `script`（必填，JS 函数体）、`browser`（`chromium`/`firefox`/`webkit`，缺省 `chromium`）、`headless`（缺省 `true`）、`timeout_ms`（1000..600000，缺省 60000） | `{status, browser, headless, duration_ms, logs, result}` |
 | `llm` | `llm` | 与内置 `llm` 相同（`url`/`body`/…） | `{status, headers, body}`（字节由 llm 自定义节点包传出） |
-| `harness`（仅 `mode=agent`） | `harness-agent` | 与内置 `harness` 相同 | `{exit_code, stdout, stderr, result?}` |
+| `harness`（仅 `mode=agent`） | `harness-agent` | 与内置 `harness` 相同 | `{exit_code, stdout, stderr, result?, agent}` |
 
-自定义节点的前提有两条硬门槛：**自定义节点包已部署**、**管理员已授予能力**（`permissions.grant`）。此外，自定义节点包 manifest 里 `required = true` 且**能在 workflow 层表达**的能力（例：`playwright` 的 `exec`）必须在 workflow 权限块里镜像一条能覆盖它的条目；族级 `any` 上限（`llm` 的 `net`、`playwright` 的 `net`/`file_*`）在 workflow 层无法表达，只能由管理员在授予页授予。任缺其一 `run.start` 被拒（`-32020`）。详见「自定义节点包与权限」。
+自定义节点的前提有两条硬门槛：**自定义节点包已部署**、**管理员已授予能力**（`permissions.grant`；随发行包内置的 `harness-agent`/`llm` 启动时自动授予，显式部署的替代版本仍需审核；桌面内置的 `playwright` 也需审核授权）。此外，自定义节点包 manifest 里 `required = true` 且**能在 workflow 层表达**的能力（例：`playwright` 的 `exec`）必须在 workflow 权限块里镜像一条能覆盖它的条目；族级 `any` 上限（`llm` 的 `net`、`playwright` 的 `net`/`file_*`）在 workflow 层无法表达，只能由管理员在授予页授予。任缺其一 `run.start` 被拒（`-32020`）。详见「自定义节点包与权限」。
 
 ### 各类型的参数细节
 
@@ -172,7 +172,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 **`harness`** — 两种模式，参数互斥（跨模式的参数**填了就报错**，不留半配置状态）：
 
 - `mode: "command"`（缺省）：跑外部 CLI（kimi / claude / codex 等）。必填 `command` + `prompt`；`args` 可选；prompt 经 stdin 传入，最终 stdout 作为输出。`command` 在权限模型下必须是**绝对路径**（相对命令不受支持）。
-- `mode: "agent"`：用内置 agent（`flow-harness-agent`）跑多轮工具调用。必填 `api_key`（**密钥名称**）+ `prompt`；`workdir` 可选（缺省 = 每次 run 的临时沙箱，结束后删除；配了必须是**已存在的绝对路径**，agent 可读写其中文件）；模型配置在设置页 `[harness.agent]`，**不在定义里**。
+- `mode: "agent"`：用独立进程 `flow-harness-node`（自定义节点包 `harness-agent`）跑多轮工具调用。必填 `api_key`（**密钥名称**）+ `prompt`；`workdir` 可选（缺省 = 每次 run 的临时沙箱，结束后删除；配了必须是**已存在的绝对路径**，agent 可读写其中文件）；模型配置在设置页 `[harness.agent]`，**不在定义里**。
   `mode=agent` 只在 `semantics: 2` 下可用（v1 没有执行快照，无处冻结 agent 配置，保存期直接拒）。
 
 ```jsonc
@@ -225,7 +225,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 ```jsonc
 "permissions": {
   "version": 1,              // 必填，当前只支持 1
-  "mode": "execute",         // execute | plan（plan 下变更性动作一律拒）
+  "mode": "execute",         // execute | plan（只读）| bypass（跳过权限检查）
   "allow": [ /* 能力条目，可为空数组 */ ]
 }
 ```
@@ -264,6 +264,8 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 纯计算定义（只有 `script` / `condition` 等）不需要权限块，照常跑。迁移 = 给定义补 `permissions` 块、导入新版本并发布。**权限块的变更需要 admin 主体**：主令牌（`FLOW_JOURNAL_TOKEN`）即 admin，API key 需要 `admin` scope。
 
+`"mode": "bypass"` 是显式的跳过权限检查开关：启动门、workflow/node 能力、自定义节点包授予都不阻挡执行，子工作流继承该模式；修改仍需要 admin。不建议用于含不可信代码或不受信自定义节点的工作流。
+
 能力对不上时同样 fail-closed（不会静默放行）：
 
 ```text
@@ -278,7 +280,7 @@ permission denied: workflow 能力上限未满足
 
 自定义节点包声明的能力上限来自 manifest（`custom-node.toml` 的 `[permissions.capabilities]`，族级 `any`），管理员用 `permissions.grant` 授予；workflow / node 层再收窄。自定义节点包未部署或未授予 → `run.start` 直接拒（`-32020`）。
 
-**workflow 层必须镜像自定义节点包里能在 workflow 层表达的必需能力**（manifest 里 `required = true` 的那些）：缺一条就过不了授权。以 `playwright` 为例，它的必需能力是 `exec`（`program = "node"`，`argv_exact = ["runtime/wrapper.js"]`），workflow 层要写成执行机上 node 的**绝对路径**：
+**workflow 层必须镜像自定义节点包里能在 workflow 层表达的必需能力**（manifest 里 `required = true` 的那些）：缺一条就过不了授权。manifest 层可以写裸程序名 `program = "node"`，workflow/node 层则必须写执行机上解释器的**绝对路径** `executable`。以 `playwright` 为例，它的必需能力是 `exec`（`argv_exact = ["runtime/wrapper.js"]`），workflow 层要写成：
 
 ```jsonc
 {"id": "run-node", "action": "exec",
@@ -430,7 +432,7 @@ permission denied: workflow 能力上限未满足
 
 没有单独的「并行」节点：普通节点的多条出边本身就会并行触发（上面 `start` 直接扇出两条 `http_call` 就是并行分支），合流规则写在**下游**节点的 `params.join` 上。
 
-`fan` 的输出 = 它的前驱合流值（这里就是 run 输入），`a` 与 `b` 各自拿到它并同时跑；`end` 按 `join: "all"` 等两条分支都成功。
+`start` 同时触发 `fetch_all` 与 `fetch_zh`；`merge` 在两条入边都确定后拿到两个前驱输出（这里显式把 `join` 留给默认 semantics 2 的 `selected` 语义；需要全部成功语义时可写 `params.join: "all"`），`end` 再等 `merge` 完成。
 
 （片段为求清晰省略了 `permissions` 块——真实定义里这两个 `http_call` 也要写权限块，否则 `run.start` 会被拒。）
 
@@ -494,7 +496,7 @@ const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
 ## 失败、重试与副作用
 
 - **失败不立即终结 run**：独立分支继续跑完，失败分支下游被跳过（`upstream_failed`），全部节点终态后收口。
-- **重试缺省关闭**：`retry` 缺省 `max_attempts = 1`、`backoff_ms = 0`。`script` / `condition` / `sub_workflow` 支持纯计算重试。
+- **重试缺省关闭**：`retry` 缺省 `max_attempts = 1`、`backoff_ms = 0`。只有 `script` / `condition` 支持自动纯计算重试；外部节点需显式 `effect_policy: "repeatable"` 与 `retry.max_attempts`。
 - **外部节点默认不自动重试**：`http_call` / `harness` / `email` / `llm` 的 `effect_policy` 默认为 `manual`——已授权但结果不明时挂起等人工裁决。只有显式声明 `repeatable`（重复调用始终安全）并配置了 `retry.max_attempts`，协调器才会自动重试。平台**不会**根据 GET 方法自动推断安全，也不承诺任意外部系统 exactly-once。
 - 人工介入点：`human_task` / `input` 等`run.signal`；外部操作结果不明时 `awaiting_resume` 等 `run.adjudicate` 裁决（`decision: "accept_output" | "retry" | "failed"`，带 `operation_id` 与 `reason`）；权限 `ask` 能力命中时等 `run.approve` / `run.deny`。
 - **执行器返回了但节点没落账** = 硬失败：run 直接失败并报出未结算的节点 id，不会把这次执行当成成功静默放过。
@@ -547,6 +549,7 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | `-32012` conflict | 冲突，如同一 `request_id` 换了参数、删除已有 run 的工作流 |
 | `-32020` permission denied | 权限拒绝：缺权限块（legacy）、能力不匹配、自定义节点包未授予、缺 admin 权限改权限块；自定义节点侧：脚本失败 / 浏览器崩溃也走这一码，run 按 Uncertain 挂起等裁决 |
 | `-32021` limit | 超出限额，如子流程依赖闭包超过 128 份定义、自定义节点输出超过 8 MiB 捕获上限 |
+| `-32022` | 自定义节点参数畸形（防御性拦截） |
 | `-32023` | 自定义节点超时（进程组已击杀，信封没送达） |
 | `-32024` | 自定义节点包环境缺失（确定类，直接失败）：node 不在 PATH / runtime 未部署 / 依赖未安装 |
 | `-32602` invalid params | 定义非法（含全部建图校验失败）、写方法缺 `request_id`、schema 用了不支持的关键字 |
@@ -571,7 +574,7 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 7. 外部副作用节点明确 `effect_policy`（不确定重复调用是否安全就留 `manual`）；
 8. 密钥只写名称；
 9. 有 `input_schema` 就让必填字段真正必填，并用 `input` 节点承接运行期补充输入；
-10. 用 `flow-cli workflow import --no-publish` 先试跑一次 `run start`，确认无误再发布；
+10. 先用离线校验器 `cargo run -q -p flow-domain --example validate_def -- <file>`（或 RPC `workflow.validate`）检查定义；需要草稿时用 `flow-cli workflow import --no-publish` 保存，发布后再用 `run start` 运行；
 11. 并行分支不需要专门的节点：一个节点连多条出边即并行触发，合流规则写在**下游**节点的 `params.join`；
 12. 用自定义节点（`playwright` 等）时：自定义节点包已部署 + 管理员已授予 + workflow 权限块镜像了自定义节点包里能在 workflow 层表达的必需能力，三者缺一不可。
 

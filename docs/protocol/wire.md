@@ -1,11 +1,11 @@
 # 自定义节点线协议
 
 > 状态：v2（`protocol_version = 2`；v1 → v2：新增 `master_permit_v1` 能力
-> 与 `permission/request` 反向方法，见 §3.3 / §3.7 与 §8 变更记录）。
+> 与 `permission/request` 反向方法，见 §3.3 / §3.7 与 §9 变更记录）。
 > 本文档与 `crates/custom-nodes/flow-custom-node-sdk/tests/vectors/` 共同构成**对外契约本体**；
 > Rust crate `flow-custom-node-sdk`（protocol + ipc 分层）只是契约的一种实现，
 > 实现之间以本文档 + 向量为准。向量**只增不改**；改本文档的任何 wire
-> 语义 = bump 主版本并在 §8 留痕。
+> 语义 = bump 主版本并在 §9 留痕。
 
 ## 0. 这份协议是什么
 
@@ -27,7 +27,7 @@
 
 1. **显式类型**：一帧是什么，帧头说了算（kind 字节）。不做「靠载荷结构猜类型」。
 2. **版本门集中在握手**：握手时主版本不等就拒绝并关闭，不降级；逐帧不带版本号。
-3. **未知即明确**：未知方法回 `-32601`，未知能力忽略，未知 kind 关连接。没有静默路径。
+3. **未知即明确**：未知方法回 `-32601`，未知能力名按闭集校验回 `-32602`，未知 kind 关连接。没有静默路径。
 
 ---
 
@@ -176,6 +176,7 @@ host                          node process
 
 | 能力 | 含义 |
 | --- | --- |
+| `interaction_events_v1` | 常驻服务的双向交互消息与事件订阅（`flow/subscribe` 等）；宿主与常驻服务包显式协商 |
 | `reverse_requests` | 宿主愿意接受自定义节点包发来的 **request**（反向调用） |
 | `binary_blocks` | 本侧接受 `kind=0x02` 帧 |
 | `master_permit_v1` | 宿主提供 master 权限裁决。通用 invoke 在宿主侧预授权，节点发起反向请求还需协商 `reverse_requests` |
@@ -213,6 +214,12 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
 `initialize_response` 与 `initialize_response_with_token` 的差异）。
 
 ### 3.6 兼容性说明
+
+- 主版本（高 16 位）不等时在握手处直接拒绝并关闭，不降级。
+- 次版本（低 16 位）只用于诊断，不参与裁决；新增方法/能力名必须 bump 次版本。
+- 能力是闭集目录：双方只使用对方声明且自身已知的能力；旧实现遇到未知名字
+  按 `-32602` 拒绝，因此新能力只能在双方升级后协商启用。
+- 新增 JSON-RPC 方法对旧实现表现为 `-32601`；旧方法/字段语义不变时保持兼容。
 
 ### 3.7 `permission/request`（v2：自定义节点包 → 宿主反向请求，需 `reverse_requests` + `master_permit_v1`）
 
@@ -283,7 +290,7 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
 | 变更 | 是否破坏 | 要求 |
 | --- | --- | --- |
 | 新增 JSON-RPC 方法 | 否 | 老实现自然回 `-32601` |
-| 新增能力名 | 否（但需 bump 次版本） | 闭集校验会拒绝未知名，双方升级后互通 |
+| 新增能力名 | **是（需双方升级）** | 需 bump 次版本；闭集校验会按 `-32602` 拒绝未知名，旧实现不能与新包互通 |
 | 新增帧 kind | 否 | 老实现按协议错误关闭，行为已定义 |
 | 改帧头 / 现有 kind 语义 / initialize 字段语义 | **是** | bump 主版本 + 全量新向量集 |
 
@@ -340,7 +347,7 @@ python3 crates/custom-nodes/flow-custom-node-sdk/tests/fixtures/python/node_rpc.
 
 ---
 
-## 8. 变更记录
+## 9. 变更记录
 
 | 版本 | 变更 | 破坏性 |
 | --- | --- | --- |

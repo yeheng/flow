@@ -460,7 +460,7 @@ e2e_test!(
         let attempts = timeline_node(&timeline, "boom")["attempts"]
             .as_i64()
             .unwrap();
-        // v2 语义差异（SQLITE_V1_TO_V2_MIGRATION §3）：纯计算节点的失败
+        // v2 语义差异（docs/EXECUTION.md）：纯计算节点的失败
         // 按策略自动重试（JS 求值是纯计算），重试耗尽才 fatal。
         assert!(
             attempts >= 1,
