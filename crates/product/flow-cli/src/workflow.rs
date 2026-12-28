@@ -6,16 +6,15 @@
 //! |---|---|
 //! | `list` / `get` / `versions` | `workflow.list` / `workflow.get` / `workflow.versions` |
 //! | `create` / `update` / `publish` / `delete` | 同名方法（update 与 publish 都强制 validate） |
-//! | `import` | `workflow.list`（按 name 反查）+ `create` / `update` / `publish` |
+//! | `import` | `workflow.import`（upsert + 版本 + 发布同一事务） |
 //! | `export` | `workflow.get`（+ `workflow.list` 反查 name） |
 //!
-//! **导入导出为什么不新增 RPC 方法**：upsert 的三步组合是纯客户端编排，
-//! 服务端语义（不可变版本快照、只有 published 可执行、有 run 拒删）一条不变。
-//! 把编排逻辑下沉成新方法 = 在服务端养第二份「导入」规则，两边必然漂移。
+//! **导入是单一原子方法**：`workflow.import` 在服务端同一事务内完成按 name
+//! upsert、版本追加与发布，客户端不再编排 create/update/publish。导出复用
+//! `workflow.get.view` 与 `workflow.list.view` 反查 name。
 //!
-//! **失败不回滚**：import 的 create 是已发生的副作用，之后的 update / publish
-//! 被拒时留下一个没有版本的 workflow 壳（latest 0、published null，不可能被执行）。
-//! 重新 import 同一 name 会复用这个壳继续追加版本，不需要用户手工清理。
+//! 写命令服务端返回 `CommandReceipt`，客户端 `call` 在 `committed=true` 时解包出
+//! 内层 `result`，因此这里的调用方直接看到业务结果。
 
 use std::path::Path;
 
@@ -293,7 +292,7 @@ async fn publish(
     Ok(())
 }
 
-/// 删除工作流；已有 run 记录时服务端会拒绝。
+/// 软删除工作流：列表隐藏、触发器移除、禁止新运行，历史保留；重复删除幂等。
 async fn delete(
     client: &WsClient,
     json: bool,

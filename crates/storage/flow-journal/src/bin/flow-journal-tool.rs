@@ -1,6 +1,6 @@
 //! flow-journal-tool：journal 离线维护（bin: flow-journal-tool）。
 //!
-//! verify / rebuild-index / backup。全部动作先取数据目录排他锁。
+//! upgrade / verify / rebuild-index / backup。除 upgrade 对源库加排他锁外，其余动作先取数据目录排他锁。
 //!
 //! 运行：cargo run -p flow-journal --bin flow-journal-tool -- verify <data_dir>
 //!
@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "flow-journal-tool",
     version,
-    about = "journal 离线维护（verify / rebuild-index / backup）",
+    about = "journal 离线维护（upgrade / verify / rebuild-index / backup）",
     arg_required_else_help = true
 )]
 struct JournalTool {

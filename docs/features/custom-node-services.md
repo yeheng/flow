@@ -90,7 +90,7 @@ flow-cli journal custom-nodes uninstall resident-echo --stop-first
 - `custom_nodes.install {request_id, source, replace?:false}`：从目录封存副本再发布，目标为安装根目录下以 `[custom_node].id` 命名的子目录。相同整包的新请求可返回不变成功；只改 Web UI 也属于包变化，需要 `replace:true`。
 - `custom_nodes.uninstall {request_id, plugin_id, stop_first?:false}`：只卸载根下同名直接子目录；缺失是成功。服务存活时默认拒绝；`stop_first:true` 先撤销页面句柄并等待进程回收，再移走目录。目录名与清单 ID 不同的旧目录需要手工处理。
 
-`custom_nodes.list` 会保留 `broken` / `conflict` 行并展示原因；重复 ID 的全部副本都不能路由或 start。列表同时展示运行状态及旧树入口的目录外路径、符号链接、超大文件注解。这些旧树注解不会单独禁止加载。新安装拒绝符号链接和特殊文件，限制清单与 Web UI 各 256 KiB、单文件 256 MiB、包总大小 512 MiB、文件数 4096、扫描行数 64。
+`custom_nodes.list` 会保留 `broken` / `conflict` 行并展示原因；重复 ID 的全部副本都不能路由或 start。列表同时展示运行状态及旧树入口的目录外路径、符号链接、超大文件注解。这些旧树注解不会单独禁止加载。新安装拒绝符号链接和特殊文件，限制清单与 Web UI 各 256 KiB、单文件 256 MiB、包总大小 512 MiB、文件数 4096，已发现包目录条目最多 64 个。
 
 加载表示清单可路由。`recheck` 检查现有定义与当前动态类型和表单是否一致。`services.start` 启动常驻进程。节点执行器在启动时读取注册表。主控发布后，本地执行器池在下次派发时换代，已在执行的租约完成后回收。安装和卸载响应继续提供 `executor_reload_required` 字段，供旧客户端识别节点执行器的换代。
 
@@ -121,7 +121,7 @@ flow-cli journal custom-nodes deploy --source /srv/staging/ocr-node \
 
 超时会列出尚未就绪的 Agent，已完成的发布会保留。网络错误可用同一 `--request-id` 和参数继续确认。排空冲突需要等阻塞 Run 收尾后用新请求 ID 重试。管理员也可通过 `custom_nodes.deployment` 查询当前包和 Agent 状态。每台机器拥有独立节点包目录的部署可继续由运维分别发布包。
 
-卸载不撤销 journal 授予，同内容重装可继续匹配旧授予。I35 身份仍是 `sha256(manifest || entry)`；整包 `bundle_digest` 额外包含 UI、路径和执行权限，用于发布及恢复，不参与授予。
+卸载不撤销 journal 授予，同内容重装可继续匹配旧授予。普通包的 I35 身份仍是 `sha256(manifest || entry)`（桌面内置 Playwright 还把锁定的 Node 可执行文件与 `playwright/runtime` 树纳入内容身份）；整包 `bundle_digest` 额外包含 UI、路径和执行权限，用于发布及恢复，不参与授予。
 
 请求失败或响应丢失时保留原 `request_id` 和参数重试。`.ops` 中的永久回执不由 `command.status` 查询，也不自动修剪；封存后恢复不再读取源目录。发布前的明确拒绝会保存失败回执，释放该 ID 供新请求操作；已进入变更意图但证据不足的操作会阻止后续发布，避免其他 ID 抢占它尚未完成的节点类型或容量，避免覆盖后来一代目录。不要删除 `.ops`、`.publish.lock`、`.ops.lock` 或目录的 `.flow-install.json` 来强行重试。手工原位修改不具备受管理发布的租约保证。
 

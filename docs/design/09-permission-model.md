@@ -80,7 +80,7 @@ pub enum Principal {
     /// API key 主体（P2；见 §9）。桌面注入的 UUID token 也归此类
     ApiKey { id: String },
     /// 触发器：schedule / webhook，id = schedule_id / webhook_id
-    Trigger { source: RunSource, id: String },
+    Trigger { source: String, id: String },
     /// 远程执行 agent（mTLS CN 或 WSS token 反查）
     Agent { id: String },
     /// 节点包进程：身份 = id + 版本 + 内容哈希（§7）
@@ -100,8 +100,10 @@ pub enum Principal {
 
 ```rust
 pub enum Action {
-    Exec,        // 执行命令
-    FileWrite,   // 写/删文件
+    Exec,        // 执行进程
+    Shell,       // 执行脚本（摘要绑定）
+    FileWrite,   // 写文件
+    FileDelete,  // 删除文件（单独授权）
     FileRead,    // 受管文件读取；工作区内也按节点能力检查
     Net,         // HTTP 出网
     Secret,      // 读取某个 secret
@@ -112,15 +114,15 @@ pub enum Action {
 /// 每个变体的 action() 唯一确定 Action；禁止另外传入不一致的 action。
 /// Digest 指向不可变的完整载荷；执行前核验，不能只保存 UI 摘要。
 pub enum OperationSpec {
-    Exec { executable: String, argv: Vec<String>, cwd: String, env_digest: String },
-    Shell { executable: String, script_digest: String, cwd: String, env_digest: String },
+    Exec { executable: String, argv: Vec<String>, cwd: String, env_digest: String, stdin_digest: Option<String> },
+    Shell { executable: String, script_digest: String, cwd: String, env_digest: String, stdin_digest: Option<String> },
     FileWrite { path: String, content_digest: String },
     FileDelete { path: String },
     FileRead { path: String },
     Http { method: String, url: String, headers_digest: String, body_digest: String },
     Secret { secret_name: String },
     LlmCall { provider: String, model: String, payload_digest: String },
-    SendEmail { payload_digest: String },
+    SendEmail { recipients: Vec<String>, payload_digest: String },
 }
 
 pub enum RiskLevel { Low, Medium, High }   // 复用 agent-core 现有定义
@@ -134,7 +136,7 @@ pub enum RiskLevel { Low, Medium, High }   // 复用 agent-core 现有定义
 pub struct PermissionRequest {
     pub actor: Principal,           // 谁发起（Node/Plugin/Trigger）
     pub operation_id: String,       // 调用实例；沿用 operation 身份，工具调用含 turn/tool_call_id
-    pub spec: OperationSpec,        // 完整执行对象，action 由变体推导
+    pub specs: Vec<OperationSpec>,  // 完整执行对象集合；action 由各变体推导
     pub context: RequestContext,    // run/node/workflow/attempt/dispatch 与执行主体身份
     pub policy_digest: String,      // 冻结基础策略身份
     pub request_hash: String,       // 完整请求 canonical 编码的摘要（不含此字段与展示 preview）
@@ -151,7 +153,11 @@ pub struct DecisionRecord {
     pub by: Principal,              // LocalAdmin / ApiKey / System
     pub matched_capabilities: Vec<String>, // 分层记录命中项，拒绝时记录未满足的层
     pub modifiers: Modifiers,        // 见下
+    pub scope: ApprovalScope,        // Once | Run（缺省 Once）
+    pub reason: Option<String>,
 }
+
+pub enum ApprovalScope { Once, Run }
 
 pub struct Modifiers {
     pub sandbox: bool,        // 执行时套 sandbox-exec profile
@@ -222,7 +228,7 @@ ResourcePattern 首版闭集如下；它与 OperationSpec 分开，不能作为�
 | Secret | `names` 精确密钥名列表 | 只授权凭据读取/交付；不自动允许 LLM、HTTP 或邮件 |
 | Exec | `executable` + `argv_exact` | executable 为执行机器上的已解析绝对路径；不做 basename、argv 前缀或 shell 拆词匹配 |
 | Shell | `script_digest`（+ 可选 `executable`） | 默认没有此能力；仅授权完全相同的脚本摘要，UI 标明进程内动作无法细分控制 |
-| FileRead/FileWrite/FileDelete | `root=workdir` + `relative_path` 精确路径，或 `subtree` 目录 | 不支持任意 glob；解析真实根、路径组件及符号链接，越根拒绝；删除单独授权 |
+| FileRead/FileWrite/FileDelete | `path` 精确相对路径或 `subtree` 子树（均相对会话根） | 不支持任意 glob；解析真实根、路径组件及符号链接，越根拒绝；删除单独授权 |
 | Net | HTTP `methods` + `url_prefix` | 解析 scheme/host/port/路径段；重定向每跳再校验；不允许 URL userinfo |
 | LlmCall | provider/model 精确集合 | 请求内容仍绑定完整摘要，API key 另走 Secret |
 | SendEmail | 收件人精确集合 | To/Cc/Bcc 全部校验，正文/附件绑定完整摘要 |
@@ -363,7 +369,7 @@ OS 强制约束必须实际生效；不能在同层 OR 规则中合并出更宽�
 | G2 | 策略冻结 | `freeze_execution`（`execution_snapshot.rs`） | run 启动时冻结策略快照（执行模式 + workflow/node 能力及期限 + 自定义节点包授予），记 `PolicyFrozen` 事件（I30） |
 | G3 | 副作用授权 | `handle_request_operation`（`dispatch.rs:1360`） | **主闸门**。原「自动授权」改为：`PolicyEngine::check` → Allow 则照旧落 `OperationAuthorized` 发 Permit；Ask 则进入审批等待（§6）；Deny 则节点业务失败 |
 | G4 | 自定义节点包会话 | `custom_node_session.rs:58 open/invoke` | spawn 前校验自定义节点包能力授予（§7）；invoke 校验 method 在授予集内；SpawnConfig 按 modifiers 套沙箱 |
-| G5 | 工具调用 | harness turn 内 | 工具调用逐条上报 master 裁决（reverse request，§8）；仅按 `(operation_id, request_hash)` 去重传输重试 |
+| G5 | 工具调用 | harness turn 内 | 工具调用逐条上报 master 裁决（reverse request，§8）；ApprovalLedger 按 `tool_call_id` 去重传输重试 |
 | G6 | 业务面 | `journal_triggers.rs` | 已隔离（run_token、payload 红线、只能 signal human 节点）；**明确：业务 token 永远不能审批**（I33） |
 
 G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/G6 是收口。
@@ -376,11 +382,12 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
 ```text
 节点执行 → G3 评估得 Ask
-  → 同一事务: PermissionAsked{request, request_hash} + WaitRegistered(kind=Approval, deadline)
+  → 同一事务: PermissionAsked{gate, request, asked_at, deadline, operation_request?, matched}
+  → 折叠出非封口 Wait::Approval{operation_id, request_hash, deadline}（不写 WaitRegistered）
   → run.status 保持 Running（I14 同款：业务等待不是平台故障，不碰 AwaitingResume）
   → UI/CLI 审批卡片（命令全文/URL/diff 摘要、发起 principal、命中的能力项、风险提示）
   → run.approve / run.deny { run_id, node_id, operation_id, request_hash, scope, reason }
-  → 同一事务: PermissionDecided{...} + WaitResolved +（Allow 时 OperationIntent/Authorized）
+  → 同一事务: PermissionDecided{gate, record, request_fingerprint, status} +（Allow 时 OperationIntent/Authorized）
   → 提交后 Allow 才发 Permit 继续，Deny 则 NodeFailed
 ```
 
@@ -401,11 +408,11 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
 ### 6.1 等待、交付与恢复
 
-- 状态为 `PendingApproval → DecidedAllow | DecidedDeny`；Allow 对应的
+- 审批状态为 `Pending → Allowed | Denied | Expired | Superseded | Withdrawn`；Allow 对应的
   `OperationAuthorized` 与裁决同事务提交，Permit 交付可重试，但同一 operation
   不得触发第二次执行。裁决、TTL、取消通过 master 事务串行竞争，只有当前 pending
   实例能被决定。Deny 不创建 OperationAuthorized。
-- G3 的节点级审批在副作用授权之前挂起；PendingApproval 不占用运行中的工具进程。
+- G3 的节点级审批在副作用授权之前挂起；审批等待不占用运行中的工具进程。
   重启从 Wait 与请求恢复待办和原 deadline；批准后在原 operation 身份下恢复尚未执行的授权流程；dispatch 变更时先持久化绑定转移，
   重新计算含 dispatch 的请求摘要并让旧 pending/Permit 失效，旧审批不能自动套用。不得因等待重启而刷新 TTL。
 - G5 的工具级审批发生在活跃 turn 内：保存 turn/tool_call_id、operation_id 与
@@ -462,7 +469,7 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
    manifest 声明的是**需求上限**，不是授予；校验沿用「解析失败 = 禁用，不猜不跳过」。
 
-2. **内容哈希**：目录库按清单原始字节、入口二进制原始字节的顺序计算 SHA-256。
+2. **内容哈希**：普通包由目录库按清单原始字节、入口二进制原始字节的顺序计算 SHA-256（桌面内置 Playwright 还把锁定的 Node 可执行文件与 runtime 树纳入内容身份）。
    后端和 Worker 复用同一实现，授权键为 `(id, content_hash)`（I35）。
 
 3. **安装/升级授予**：首次部署或哈希变化时，自定义节点包进入「待授予」态——节点类型照常
@@ -519,10 +526,10 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 | 权限与 run 授权页 | Once/Run 显式选择，默认 Once；Run 展开完整操作、期限；workflow/node 能力在工作流权限页编辑 | Run 只免重复询问，不改变任何能力；不提供持久 Rule 或前缀授权按钮 |
 | 历史运行/自定义节点包运行视图 | 沿用冻结 UiProjection 与 Decision；显示当时身份、策略和裁决；待办状态另取当前 master | 卸载、升级后仍能查看；历史 Allow 不显示为可再次执行的授权 |
 
-审批页必须显示 Pending、Allowed、Denied、Expired、Cancelled、Uncertain 等明确状态；
-重复点击返回原裁决，冲突返回已被决定；到期时间以服务端为准。无 approve scope 的
+审批页显示 Pending、Allowed、Denied、Expired、Superseded、Withdrawn，以及 run 已终态时
+派生的 Cancelled 等明确状态；重复点击返回原裁决，冲突返回已被决定；到期时间以服务端为准。无 approve scope 的
 用户可以按读取权限查看脱敏状态，但操作入口不可用；服务端仍须独立拒绝越权 RPC。
-批准权限不自动包含规则管理或自定义节点包授予权限，创建 Run 授权、修改能力与自定义节点包授予首版仅限 admin；approve scope 只允许 Once，服务端拒绝其他 scope。
+批准权限不自动包含规则管理或自定义节点包授予权限；修改能力与自定义节点包授予仍仅限 admin。当前 `run.approve`/`run.deny` 按 approve scope 放行，持有 approve scope 的 key 也可提交 `scope=run`；`scope=run` 仍只登记精确操作免重复询问，不增加能力。
 
 自定义节点包可以继续声明 palette、params、run_view.summary_keys；**首版不新增审批 widget、
 自定义节点包自定义按钮、审批模板、链接回调或权限 RPC 别名**。关键权限展示由宿主闭集组件
@@ -568,9 +575,9 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
    ```rust
    pub struct TurnPermission {
-       pub execution_mode: ExecutionMode, // Plan 是不可提升的只读上限
-       pub policy_digest: String,        // 指向 master 冻结的 workflow/node 权限
-       pub permission_channel: PermissionChannel, // ReverseRequest | FailClosed；所有调用都走
+       pub execution_mode: String, // "execute" | "plan"；plan 是不可提升的只读上限
+       pub policy_digest: String,  // 指向 master 冻结的 workflow/node 权限
+       pub managed: bool,          // true = 所有工具调用走 permission/request 反向裁决
    }
    ```
 
@@ -583,7 +590,7 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
    走 §6。能力未协商、连接中断或 master 不可达时 fail closed，不回退 FullAuto。
    增加协议 minor 并提供能力协商 vectors；旧 host 不具备该能力时拒绝受管工具执行。
 
-3. **实例去重**：ApprovalLedger 按 `(operation_id, request_hash)` 只去重传输重试；
+3. **实例去重**：ApprovalLedger 按 `tool_call_id` 只去重传输重试（新的工具调用必有新 id）；
    第五次 `git status` 是新工具调用，必须有独立 Decision 与执行证据。减少人工询问
    使用 Run 授权 matcher，不能复用第一次调用的 Permit。会话缓存不能替代 journal。
 
@@ -626,18 +633,18 @@ journal 已是 append-only、逐事务 SHA-256、读时校验、离线 `maintena
 1. **决策与授予事件**。已落地以下 EventKind（`Event` 不新增通用 `actor` 字段，原因见 §13.4）：
 
    ```text
-   PolicyFrozen        { run_id, policy_digest, permission_schema_version }
-   PermissionAsked     { run_id, node_id, request, request_hash }
-   PermissionDecided   { operation_id, request_hash, evaluated_at, policy_revision, decision, by, matched_capabilities, modifiers, scope }
-   RunApprovalUpserted / Removed { run_id, node_id, operation_digest, expires_at, by }
-   WorkflowPermissionsChanged { workflow_id, definition_version, by }
-   PluginGrantUpserted { plugin_id, content_hash, capabilities, by }
+   PolicyFrozen        { policy_digest, permission_schema_version, legacy }
+   PermissionAsked     { gate, request, asked_at, deadline, operation_request?, matched }
+   PermissionDecided   { gate, record{operation_id, request_hash, evaluated_at, policy_revision, decision, by, matched_capabilities, modifiers, scope, reason?}, request_fingerprint, status }
+   RunApprovalUpserted / Removed { node_id, digest, by, …（Upserted 另含 actor, expires_at） }
+   WorkflowPermissionsChanged { workflow_id, definition_version, policy_digest, previous_digest, by }
+   PluginGrantUpserted { paused, plugin_id, content_hash, capabilities, legacy_confirmed, granted_at, by, grant_origin?, changed_by? }
    ```
 
    载荷沿用 secret 红线原则（secret 值注入在事件落盘之后），已知凭据必须使用 secret 引用；argv 展示与审计遵循同一脱敏规则，不允许将 secret 真值嵌入 argv。
 
-2. **哈希链**。`transactions` 表加 `prev_digest` 列，写入时 `digest = SHA-256(prev_digest
-   || body)`；`maintenance::verify()` 顺链校验。把「改了数据会被读时发现」升级为
+2. **哈希链**。`transactions` 表加 `prev_digest` / `chain_digest` 列，写入时
+   `chain_digest = SHA-256(prev_digest || digest(body))`；`maintenance::verify()` 顺链校验。把「改了数据会被读时发现」升级为
    「改了任何一帧，其后全部链断」（独立审计强化，不作为 OS 安全边界）。周期性把链头哈希导出锚定
    （OPS 层操作，不入代码）。
 
@@ -664,14 +671,14 @@ crate 变更清单：
 | crate | 变更 |
 | --- | --- |
 | `flow-dto` | Principal/Action/OperationSpec/ResourcePattern/WorkflowPermissions/NodePermissions/DecisionRecord DTO；新 EventKind 与 RPC 方法枚举（`run.approve/deny`、`permissions.*`） |
-| `flow-journal` | EventKind 扩展、`actor` 字段、`prev_digest` 列与链校验、工作流权限版本 / Run 精确授权 / 自定义节点包授予投影 |
+| `flow-journal` | EventKind 扩展、`prev_digest`/`chain_digest` 列与链校验、工作流权限版本 / Run 精确授权 / 自定义节点包授予投影 |
 | `flow-backend` | `policy.rs`（评估器，纯函数）、freeze 策略快照、G3 状态机、审批 wait 折叠、`permissions.*` RPC |
 | `flow-domain` | DefinitionData/Node 独立 permissions 字段与 checksum/兼容校验；`WaitKind::Approval`、`journal_state` 审批与 run 授权折叠 |
 | `flow-custom-node-sdk` | ReverseRequests 服务端：`permission/request` 方法；协议 minor +1 + vectors |
 | `flow-node-runtime` | `custom_node_session` 能力校验与反向请求服务；registry `content_hash`；SpawnConfig 沙箱参数 |
 | `flow-config` | manifest `[permissions]` / `[[permissions.capabilities]]`；部署 `[permissions] approval_ttl_ms`；workflow/node 权限在定义内；matcher 闭集校验 |
 | `custom-nodes/harness` | `TurnPermission` 传导、删 FullAuto 硬编码、ApprovalLedger 按调用实例去重 |
-| `web` | 宿主审批卡片/收件箱、workflow/node 权限与 Run 精确授权页、自定义节点包需求/升级差异与授予页、节点权限预检、历史权限投影、API key 设置 |
+| `web` | 宿主审批卡片/收件箱、workflow/node 权限与 Run 精确授权页、自定义节点包需求/升级差异与授予页、节点权限预检、历史权限投影（API key 设置卡未做） |
 
 ---
 
@@ -691,7 +698,7 @@ crate 变更清单：
 | I33 | 业务面凭据（webhook key、run_token）永远不能执行审批或规则管理 |
 | I34 | 审批等待必有 deadline；到期 = Deny + 节点业务失败，不存在无限等待或静默放行 |
 | I35 | 自定义节点包授予以 `(plugin_id, content_hash)` 为键；哈希变化未重授予 → 一切执行被拒 |
-| I36 | 按 `(operation_id, request_hash)` 去重传输重试；新调用必有独立裁决与执行证据，不复用 Permit |
+| I36 | 去重只覆盖传输重试（工具调用按 `tool_call_id`，操作请求按 operation_id + 请求指纹）；新调用必有独立裁决与执行证据，不复用 Permit |
 | I37 | Secret 读取与动作授权分别校验；同一操作全部需求获准后才解析交付凭据，审批不扩大密钥可见范围 |
 | I38 | 节点权限取 workflow 上限交集；Exec/Shell 内部细粒度限制要求实际 OS 执法，不支持则拒绝该限制组合 |
 
@@ -775,8 +782,8 @@ crate 变更清单：
   body.model 或冻结 agent 配置。
 - harness command 的 `command` 展开后必须是**规范化绝对路径**（不做 PATH 解析，
   TOCTOU）；`<sh|bash|zsh|dash|ksh> -c <script>` 归为 Shell（摘要绑定脚本全文）。
-- **挂起不计槽**：待审批派发交还 X_max 槽位（上限 A_MAX），`has_capacity` 扣除
-  挂起数；重启后 Approval 等待（无 operation）重派发，执行器沿用原 operation_id、
+- **挂起不计槽**：待审批派发从执行槽计数中扣除（`has_slot(parked)` 减 `parked_count`，上限 A_MAX）；
+  重启后 Approval 等待（无 operation）重派发，执行器沿用原 operation_id、
   继承原 deadline（§6.1）。工具级等待复用同一挂起机制。
 - **凭据交付**：Permit 携带 `credentials: Vec<PermitCredential>`（名→值），执行器
   按节点请求的 `credential.secret_ref` 取用（I37：全部需求获准后才解析）。

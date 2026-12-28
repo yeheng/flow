@@ -46,6 +46,7 @@ observations/
   00000002.jsonl
 ```
 
+- 执行器侧 `NodeLogger::bounded` 为每个派发（attempt）配置默认条数预算：debug/info 合计 10000 条，所有级别合计硬顶 100000 条；超预算在发射侧丢弃并计入 `ObservationLoss` 的队列/字节丢弃计数；
 - 单条记录编码上限 16 KiB；超限行在解析侧视为不完整历史，不会用无界缓冲读取；
 - 默认单段 16 MiB、总留存 64 MiB（`ObservationOptions`）；超预算从最老分段淘汰，
   记录 `retention_dropped`；淘汰删除失败时停止继续写入并标记 `history_incomplete`；
@@ -69,7 +70,7 @@ flow-executor 内节点/引擎/console
      每 100 ms 周期 flush，关闭时尾批 flush）
   → Message::ObservabilityBatch（同一单流协议，data 语义帧预算 ≤ 1 MiB）
   → flow-backend DispatchRunner 接收
-  → ObservationStore（四通路有界队列）→ 后台线程写 JSONL + manifest
+  → ObservationStore（有界队列 sync_channel(64)）→ 后台线程写 JSONL + manifest
 ```
 
 约定：

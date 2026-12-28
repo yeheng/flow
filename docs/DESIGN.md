@@ -85,4 +85,4 @@
 | 加 RPC 方法 | `flow-rpc/src/journal_v2.rs` 的 `READ_METHODS`/`WRITE_METHODS` + 对应 handler | [06](design/06-rpc.md) |
 | 改触发器 | `flow-rpc/src/journal_triggers.rs` | [06](design/06-rpc.md) |
 | 改 agent 中继 | `flow-agent/src/{runtime,relay,pool}.rs` | [04](design/04-remote-execution.md) |
-| 离线维护 | `flow-journal/src/bin/flow-journal-tool.rs`（`verify`/`rebuild-index`/`backup`）；`flow-journal-dev check-projection`（事实重放 diff） | [07](design/07-testing-and-recovery.md) |
+| 离线维护 | `flow-journal/src/bin/flow-journal-tool.rs`（`upgrade`/`verify`/`rebuild-index`/`backup`）；`flow-journal-dev check-projection`（事实重放 diff） | [07](design/07-testing-and-recovery.md) |

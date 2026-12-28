@@ -86,7 +86,7 @@ custom-nodes/
 | `flow-executor` | flow-node-runtime | 受管理执行子进程（通道 FD 经 argv `--channel-fd` 传递） |
 | `flow-agent` | flow-agent | 远程 Worker 中继与整工作流 Runner |
 | `flow-journal-tool` | flow-journal | journal 离线维护（verify/rebuild-index/backup） |
-| `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy），含 `check-projection` 事实重放校验 |
+| `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy/export-run/inspect-bundle），含 `check-projection` 事实重放校验 |
 | `flow-journal-bench` | flow-journal | journal 写入基准 |
 | `flow-harness-node` | custom-nodes/harness/node | Harness agent 模式的独立节点包进程 |
 | `flow-llm-node` | custom-nodes/llm/node | LLM 节点包进程 |
@@ -343,7 +343,7 @@ graph TB
 | --- | --- | --- | --- |
 | `ipc` | 全平台（缺省） | `flow-executor` 子进程 | 执行器缺失/协议版本不符直接失败，不静默回退 |
 | `remote` | 全平台 | 经 `flow-agent` 中继的远端执行器 | 单条 mTLS 或 WSS（v9 postcard 单流）；`mode=remote` 时 `[execution.remote]` 必填 |
-| `in_process` | **已删除** | — | 全平台配置即报错；`ExecutionMode` enum 只剩 `Ipc` |
+| `in_process` | **已删除** | — | 全平台配置即报错；`ExecutionModeKind` 保留该变体仅用于在 validate 处显式拒绝，有效值只有 `ipc`/`remote` |
 
 执行模式在**配置期与装配期双重把关**：`flow-config` 的 validate 在任何平台拒绝
 `in_process`，`JournalBackend::start_execution_ipc` 在运行期再拒一次；两处都明确

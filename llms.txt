@@ -13,7 +13,7 @@
 ```sh
 # 1. 启动服务（开发态）
 export FLOW_JOURNAL_TOKEN="$(openssl rand -base64 48)"   # 必须 ≥ 32 字节
-export FLOW_JOURNAL_DATA_DIR=./data/journal
+export FLOW_JOURNAL_DATA_DIR="$PWD/.flow-journal"
 cargo build -p flow-node-runtime --bin flow-executor   # 执行器：服务端按同目录/环境变量找它
 cargo run -p flow-rpc --bin flow-journal-server           # 默认 ws://127.0.0.1:9802
 
@@ -31,7 +31,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 ## 定义文件格式
 
-导入文件有两种形态，引擎只认第二种：
+导入文件有两种形态，两种都接受：
 
 ```jsonc
 // A. 信封形态（推荐）：name 决定 upsert 身份，导入导出可逆
@@ -133,7 +133,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 | `llm` | `llm` | 与内置 `llm` 相同（`url`/`body`/…） | `{status, headers, body}`（字节由 llm 自定义节点包传出） |
 | `harness`（仅 `mode=agent`） | `harness-agent` | 与内置 `harness` 相同 | `{exit_code, stdout, stderr, result?, agent}` |
 
-自定义节点的前提有两条硬门槛：**自定义节点包已部署**、**管理员已授予能力**（`permissions.grant`；随发行包内置的 `harness-agent`/`llm` 启动时自动授予，显式部署的替代版本仍需审核；桌面内置的 `playwright` 也需审核授权）。此外，自定义节点包 manifest 里 `required = true` 且**能在 workflow 层表达**的能力（例：`playwright` 的 `exec`）必须在 workflow 权限块里镜像一条能覆盖它的条目；族级 `any` 上限（`llm` 的 `net`、`playwright` 的 `net`/`file_*`）在 workflow 层无法表达，只能由管理员在授予页授予。任缺其一 `run.start` 被拒（`-32020`）。详见「自定义节点包与权限」。
+自定义节点的启动门有两条硬门槛（`mode: "bypass"` 的工作流跳过启动门；实际执行仍需要节点包存在）：**自定义节点包已部署**、**管理员已授予能力**（`permissions.grant`；随发行包内置的 `harness-agent`/`llm` 启动时自动授予，显式部署的替代版本仍需审核；桌面内置的 `playwright` 也需审核授权）。此外，自定义节点包 manifest 里 `required = true` 且**能在 workflow 层表达**的能力（例：`playwright` 的 `exec`）必须在 workflow 权限块里镜像一条能覆盖它的条目；族级 `any` 上限（`llm` 的 `net`、`playwright` 的 `net`/`file_*`）在 workflow 层无法表达，只能由管理员在授予页授予。任缺其一 `run.start` 被拒（`-32020`）。详见「自定义节点包与权限」。
 
 ### 各类型的参数细节
 
@@ -149,7 +149,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 }
 ```
 
-**`condition`** — 多分支。`cases` 按顺序逐条求值（短路：命中后不再碰后面的表达式），首个为真的分支被选中；全部不命中走兜底端口 `else`。每条 `{id, label, expr}`：`id` 就是出端口名（出边 `port` 填它），`label` 只是画布显示名，`expr` 是**表达式**而非函数体。按真值判定：非空字符串、非零数字为真。节点输出是命中分支表达式的值（走 `else` 时为 `null`），下游用 `nodes.<id>` 取。
+**`condition`** — 多分支。`cases` 按顺序逐条求值（短路：命中后不再碰后面的表达式），首个为真的分支被选中；全部不命中走兜底端口 `else`。每条 `{id, label, expr}`：`id` 就是出端口名（出边 `port` 填它），`label` 只是画布显示名，`expr` 是**表达式**而非函数体。按 JavaScript 真值判定（非空字符串、非零数字、对象和数组为真）。节点输出是命中分支表达式的值（走 `else` 时为 `null`），下游用 `nodes.<id>` 取。
 
 ```jsonc
 { "id": "route", "type": "condition", "params": {"cases": [
@@ -264,7 +264,7 @@ flow-cli run start my-flow --input '{"order_id":"o-1"}'
 
 纯计算定义（只有 `script` / `condition` 等）不需要权限块，照常跑。迁移 = 给定义补 `permissions` 块、导入新版本并发布。**权限块的变更需要 admin 主体**：主令牌（`FLOW_JOURNAL_TOKEN`）即 admin，API key 需要 `admin` scope。
 
-`"mode": "bypass"` 是显式的跳过权限检查开关：启动门、workflow/node 能力、自定义节点包授予都不阻挡执行，子工作流继承该模式；修改仍需要 admin。不建议用于含不可信代码或不受信自定义节点的工作流。
+`"mode": "bypass"` 是显式的跳过权限检查开关：启动门（含自定义节点包部署/授予检查）、workflow/node 能力都不阻挡执行（实际执行仍需对应节点包已部署），子工作流继承该模式；修改仍需要 admin。不建议用于含不可信代码或不受信自定义节点的工作流。
 
 能力对不上时同样 fail-closed（不会静默放行）：
 
@@ -274,13 +274,13 @@ permission denied: workflow 能力上限未满足
 
 ### 审批流
 
-`approval: "ask"` 的能力命中 → 节点挂起（run 仍在 running，不占执行槽）→ 收件箱 `approvals.list` → `run.approve` / `run.deny`。授权按 run + node + 操作指纹精确记账，`scope=once` 只批这一条，`run.approvals.revoke` 可撤销。
+`approval: "ask"` 的能力命中 → 节点挂起（run 仍在 running，不占执行槽）→ 收件箱 `approvals.list` → `run.approve` / `run.deny`。授权按 run + node + 操作指纹精确记账，`scope=once` 只批这一条；`scope=run` 另登记 Run 精确授权，仅免同 run/node 下精确操作的再次询问（不增加能力）；`run.approvals.revoke` 可撤销。
 
 ### 自定义节点包与权限
 
-自定义节点包声明的能力上限来自 manifest（`custom-node.toml` 的 `[permissions.capabilities]`，族级 `any`），管理员用 `permissions.grant` 授予；workflow / node 层再收窄。自定义节点包未部署或未授予 → `run.start` 直接拒（`-32020`）。
+自定义节点包声明的能力上限来自 manifest（`custom-node.toml` 的 `[permissions.capabilities]`，族级 `any`），管理员用 `permissions.grant` 授予；workflow / node 层再收窄。自定义节点包未部署或未授予 → `run.start` 直接拒（`-32020`；`mode: "bypass"` 跳过启动门）。
 
-**workflow 层必须镜像自定义节点包里能在 workflow 层表达的必需能力**（manifest 里 `required = true` 的那些）：缺一条就过不了授权。manifest 层可以写裸程序名 `program = "node"`，workflow/node 层则必须写执行机上解释器的**绝对路径** `executable`。以 `playwright` 为例，它的必需能力是 `exec`（`argv_exact = ["runtime/wrapper.js"]`），workflow 层要写成：
+**workflow 层必须镜像自定义节点包里能在 workflow 层表达的必需能力**（manifest 里 `required = true` 的那些；`mode: "bypass"` 除外）：缺一条就过不了授权。manifest 层可以写裸程序名 `program = "node"`，workflow/node 层则必须写执行机上解释器的**绝对路径** `executable`。以 `playwright` 为例，它的必需能力是 `exec`（`argv_exact = ["runtime/wrapper.js"]`），workflow 层要写成：
 
 ```jsonc
 {"id": "run-node", "action": "exec",
@@ -428,7 +428,7 @@ permission denied: workflow 能力上限未满足
 }
 ```
 
-需要"任一分支完成即启动"或"必须等全部成功"时，在目标节点加 `params.join`。
+semantics 2 默认 `selected`：等待全部入边确定后只走被选中的成功路径；需要全部前驱都成功时在目标节点写 `params.join: "all"`。没有“任一分支完成即启动”的 join 策略。
 
 没有单独的「并行」节点：普通节点的多条出边本身就会并行触发（上面 `start` 直接扇出两条 `http_call` 就是并行分支），合流规则写在**下游**节点的 `params.join` 上。
 
@@ -462,19 +462,21 @@ flow-cli run start my-flow --version 3 --detach     # 不等终态，直接返�
 
 ### 2. JSON-RPC（脚本 / CI）
 
-WebSocket JSON-RPC 2.0。**写方法必须带 `request_id`**（1..=128 字节）作幂等键，同键同参返回上次结果、同键异参报 `-32012`；每次调用都要带令牌（`_token`）。写方法返回的是**回执信封** `{committed, result, ...}`，业务结果在 `result` 里；读方法原样返回结果。
+WebSocket JSON-RPC 2.0。**写方法必须带 `request_id`**（1..=128 字节）作幂等键，同键同参返回上次结果、同键异参报 `-32012`；每次调用都要带令牌（`_token`）。写方法一般返回**回执信封** `{committed, result, ...}`，业务结果在 `result` 里；例外：`config.update` / `secrets.set` / `secrets.delete` 直接返回普通 JSON，`custom_nodes.install` / `uninstall` 返回普通 JSON 且回执在节点包目录 `.ops` 中。读方法原样返回结果。
 
 ```js
 // 导入并发布：一条命令完成 upsert + 版本 + 发布
-const { workflow_id, version, created } = await call("workflow.import", {
+const imported = await call("workflow.import", {
   name,
   definition,
   publish: true,
   request_id: rid(),
 });
+const { workflow_id, version, created } = imported.result;
 
 // 触发一次运行（同样要 request_id）
-const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
+const started = await call("run.start", { workflow_id, request_id: rid() });
+const { run_id } = started.result;
 ```
 
 ### 3. Web 编辑器
@@ -499,7 +501,7 @@ const { run_id } = await call("run.start", { workflow_id, request_id: rid() });
 - **重试缺省关闭**：`retry` 缺省 `max_attempts = 1`、`backoff_ms = 0`。只有 `script` / `condition` 支持自动纯计算重试；外部节点需显式 `effect_policy: "repeatable"` 与 `retry.max_attempts`。
 - **外部节点默认不自动重试**：`http_call` / `harness` / `email` / `llm` 的 `effect_policy` 默认为 `manual`——已授权但结果不明时挂起等人工裁决。只有显式声明 `repeatable`（重复调用始终安全）并配置了 `retry.max_attempts`，协调器才会自动重试。平台**不会**根据 GET 方法自动推断安全，也不承诺任意外部系统 exactly-once。
 - 人工介入点：`human_task` / `input` 等`run.signal`；外部操作结果不明时 `awaiting_resume` 等 `run.adjudicate` 裁决（`decision: "accept_output" | "retry" | "failed"`，带 `operation_id` 与 `reason`）；权限 `ask` 能力命中时等 `run.approve` / `run.deny`。
-- **执行器返回了但节点没落账** = 硬失败：run 直接失败并报出未结算的节点 id，不会把这次执行当成成功静默放过。
+- **执行器断链 / 崩溃 / Result 未送达**：不会冒充成功。已有授权的外部操作转 `uncertain` 等人工裁决（完整性为 `unknown` 或 `outcome_retained`）；等待审批的节点保留审批等待并按 TTL 重派发；纯计算失败或自动重试按已提交事实落账。
 
 ## 密钥
 
@@ -519,7 +521,7 @@ export FLOW_SECRET_RESEND_KEY="re_xxxxx"      # 环境变量来源
 - **stored**：设置页管理的持久化密钥，AES-256-GCM 加密落盘（主密钥在 `<data_dir>/secret.key`），可用 `secrets.list` / `secrets.set` / `secrets.delete` 管理；
 - **env**：`FLOW_SECRET_<名称>` 环境变量。
 
-`workflow.import` / `workflow.update` 会**提前校验**引用的密钥名是否存在——密钥没配置时导入即失败（`missing secret RESEND_KEY (FLOW_SECRET_RESEND_KEY)`，code `-32602`），不会等到运行期。`llm` 节点的凭据用`credential: {"scheme": "bearer", "secret_ref": "OPENAI_KEY"}` 声明，同样只存名称。
+`workflow.import` / `workflow.update` 会**提前校验**内置 `x-secret` 参数（`email.api_key`、`harness.api_key`）引用的密钥名是否存在——密钥没配置时保存即失败（`missing secret RESEND_KEY (FLOW_SECRET_RESEND_KEY)`，code `-32602`），不会等到运行期。`llm` 节点的凭据用 `credential: {"scheme": "bearer", "secret_ref": "OPENAI_KEY"}` 声明，同样只存名称；`secret_ref` 与自定义节点 Secret 字段的密钥是否存在**只在执行期派发取凭据时校验**，发布时不检查。
 
 ## 本地校验（不启动服务）
 
@@ -545,8 +547,8 @@ cat my-flow.workflow.json | cargo run -q -p flow-domain --example validate_def
 | 现象 / 错误码 | 原因与处理 |
 | --- | --- |
 | `-32001` unauthorized | 令牌缺失或不匹配（每次调用都要带 `_token`） |
-| `-32011` not found | 八个精确串之一：`run` / `workflow` / `workflow version` / `schedule` / `webhook` / `template` / `node` / `run approval` |
-| `-32012` conflict | 冲突，如同一 `request_id` 换了参数、删除已有 run 的工作流 |
+| `-32011` not found | 任何 `NotFound`：如 run、workflow、workflow version、schedule、webhook、template、node、run approval 不存在等；消息由服务端给出 |
+| `-32012` conflict | 冲突，如同一 `request_id` 换了参数、名称导入命中多个未删除工作流等；`workflow.delete` 为软删除，重复删除同一工作流幂等成功 |
 | `-32020` permission denied | 权限拒绝：缺权限块（legacy）、能力不匹配、自定义节点包未授予、缺 admin 权限改权限块；自定义节点侧：脚本失败 / 浏览器崩溃也走这一码，run 按 Uncertain 挂起等裁决 |
 | `-32021` limit | 超出限额，如子流程依赖闭包超过 128 份定义、自定义节点输出超过 8 MiB 捕获上限 |
 | `-32022` | 自定义节点参数畸形（防御性拦截） |

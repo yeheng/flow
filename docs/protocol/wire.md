@@ -240,8 +240,8 @@ unix fd 承载无需令牌（fd 本身就是能力）：双方均省略该字段
   "reason":null}}
 ```
 
-- `tool_call_id`：发起方（agent 提供方）侧唯一；宿主按 `(tool_call_id, 请求摘要)`
-  去重**传输重试**（同一调用的新请求必新 id）；
+- `tool_call_id`：发起方（agent 提供方）侧唯一；宿主按 `tool_call_id` 去重**传输重试**
+  （同一调用的新请求必新 id）；
 - `tool` / `params`：宿主按工具闭集派生需求集合，**自定义节点包自述仅供参考**，
   授权以宿主派生为准；
 - `allowed=true` 绑定本次 `tool_call_id`，不得挪用；拒绝时 `reason` 面向展示；

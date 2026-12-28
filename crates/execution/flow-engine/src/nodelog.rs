@@ -4,11 +4,11 @@
 //! - 日志发射即忘、永不阻塞节点执行（unbounded 通道，量由预算封顶）；
 //! - 预算是 **per-run** 共享状态（`Arc<LogBudget>`），driver 持有，NodeLogger
 //!   克隆 Arc——logger 是 per-node-attempt 的，判定必须落在 per-run 一处；
-//! - EventLog 对预算无感知，写盘策略（进程级持久）由 `EventLog::append_log` 承担。
+//! - 节点日志经有界观测通道送往后端的独立观测存储（有损、可丢弃）；
 //!
-//! 本模块同时承载**展示面的脱敏**：日志与快照先脱敏再落盘，执行用的展开后
+//! 本模块同时承载**展示面的脱敏**：日志与快照先脱敏再输出，执行用的展开后
 //! 参数不经过这里（快照即展示，没有第二个出口）。
-//! 不这样做的代价：日志与快照会进入事件库、PG 与前端，任何一处漏网都等于
+//! 不这样做的代价：日志与快照会进入观测存储、journal 与前端，任何一处漏网都等于
 //! 凭据永久落盘；而执行侧仍需原值，所以脱敏只能发生在「复制出去」的那一刻。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,8 +29,8 @@ pub const DEFAULT_LOG_BUDGET: usize = 10_000;
 ///
 /// debug/info 有 `max` 软预算，warn/error 按「错误可观测性不打折」不参与它
 /// （DESIGN.md §12.3）——但那个前提是「错误量是偶发的」。一个
-/// `while (true) console.error(…)` 的脚本就能把 event.jsonl / PG run_events
-/// 写到无界：软预算管不住 warn/error，前端环形缓存又只保护浏览器。磁盘比
+/// `while (true) console.error(…)` 的脚本就能把观测存储写得增长失控：软预算管不住
+/// warn/error，前端环形缓存又只保护浏览器。磁盘比
 /// 「多几条 error」更值得保护，所以给 warn/error 也设一道总量硬顶。
 ///
 /// 两道顶的关系：`hard_max = max(max, 硬顶常量)`。取 max 是为了
@@ -122,8 +122,7 @@ fn hard_max_for(max: usize) -> usize {
 
 /// 每 run 日志预算（debug/info 条数）。`FLOW_RUN_LOG_BUDGET` 可覆盖。
 ///
-/// 广播容量也跟着它核算（可观察性设计 §4：`max(基础容量, 预算)`），单机与
-/// Postgres 两个后端共用这一个读数，容量公式不分叉。
+/// 观测丢弃计数与容量口径共用这一个读数，不按后端分叉。
 pub fn budget_from_env() -> usize {
     std::env::var("FLOW_RUN_LOG_BUDGET")
         .ok()
@@ -532,7 +531,7 @@ mod tests {
     }
 
     /// 硬顶：warn/error 不消耗 debug/info 预算，但**不是无限额度**。
-    /// 一个 `while (true) console.error()` 的脚本能把 event.jsonl 写到无界，
+    /// 一个 `while (true) console.error()` 的脚本能把观测存储写到无界，
     /// 软预算管不住它（「错误不打折」的前提是错误量偶发）。
     #[test]
     fn hard_cap_stops_even_warn_and_error() {

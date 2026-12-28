@@ -40,7 +40,7 @@ P1 建议在扩大第三方接入前解决。P2 可跟随下一个兼容性版�
 
 ### P1-3　声明的必需能力与握手结果没有统一校验
 
-**已复现。** 临时 Echo 清单声明 `master-permit-v1`，示例握手返回空能力列表，完成显式安装授予后仍可在 `execute` 工作流成功运行。[协议要求](../protocol/wire.md#L181)规定受管场景必须协商这一能力。[运行时](../../crates/execution/flow-node-runtime/src/custom_node_session.rs#L129)发出该能力，但返回时只按需检查 `BinaryBlocks`。内置 [LLM 清单](../../custom-nodes/llm/node/custom-node.toml#L28)也声明了该要求，[实现](../../custom-nodes/llm/node/src/main.rs#L171)仅返回二进制能力。
+**已复现。** 临时 Echo 清单声明 `master-permit-v1`，示例握手返回空能力列表，完成显式安装授予后仍可在 `execute` 工作流成功运行。[协议要求](../protocol/wire.md#33-能力目录闭集)规定受管场景必须协商这一能力。[运行时](../../crates/execution/flow-node-runtime/src/custom_node_session.rs#L129)发出该能力，但返回时只按需检查 `BinaryBlocks`。内置 [LLM 清单](../../custom-nodes/llm/node/custom-node.toml#L28)也声明了该要求，[实现](../../custom-nodes/llm/node/src/main.rs#L171)仅返回二进制能力。
 
 **建议与验收**　区分宿主预授权与节点反向请求这两种能力，明确每个角色的必需集合。先对齐 LLM、Harness、Playwright 和示例，再由 SDK 统一检查所需能力。测试缺少必需能力时在 invoke 前明确拒绝，已支持的内置节点正常运行，旧清单沿用明确的兼容路径。
 

@@ -59,7 +59,7 @@ agent 使用一次性 executor：成功结果正常提交后，本地池仍回�
 
 Linux/macOS 看门狗每 250ms 检查 executor 会话各进程的 RSS 总和与数量，超过 1 GiB 或 64 个进程则退出；Unix 还设置继承到工具的 256 MiB 单文件硬上限。这是运行预算：RSS/PID 采样可能短时超量，RSS 会保守累加共享页，单文件限额不等于总磁盘限额，CPU 总量与总 token/费用没有独立硬限额。其他平台仅提供独立生命周期看门狗，资源隔离需由 worker 的 Job/容器补齐。主动脱离会话的进程和临时目录总量仍需部署级约束。
 
-workdir 可选，缺省为本次操作的随机临时工作目录；显式目录须在授权前通过存在性校验。临时目录和 FullAuto 都不构成 OS 安全沙箱。HOME、CARGO_HOME 与 XDG 路径仍按执行器白名单继承，工具可能访问其中的配置。conga 配置/项目状态单独钉定到本次操作临时根，不读取用户 conga settings。模型配置在 run 启动时冻结，回归使用 baseline 配置并执行零外部调用。
+workdir 可选，缺省为本次操作的随机临时工作目录；显式目录须在授权前通过存在性校验。临时目录和 `execute` 权限模式都不构成 OS 安全沙箱。HOME、CARGO_HOME 与 XDG 路径仍按执行器白名单继承，工具可能访问其中的配置。conga 配置/项目状态单独钉定到本次操作临时根，不读取用户 conga settings。模型配置在 run 启动时冻结，回归使用 baseline 配置并执行零外部调用。
 
 agent 仍是一个受管理 operation，内部模型/工具调用不逐个持久化，证据粒度为 `trace_granularity=process`。强制终止无法撤回已发生的外部副作用，也可能留下临时目录；清理与保留策略不能冒充逐工具恢复保证。
 
@@ -123,7 +123,7 @@ flow-journal-dev --data-dir NEW_DATA_DIRECTORY check-projection
 
 **CLI 不确定交付恢复**
 
-常规写命令可传全局 `--request-id KEY`。同一操作重试必须保留同一个键和原参数；传输失败会在 stderr 输出请求身份和命令 scope，不改变 stdout 的 JSON/管道合同。对提供持久回执的命令，使用 `command.status` 查询该 scope 与 request_id，再决定是否重试。`config.update`、`secrets.set/delete` 没有业务 journal 命令回执，应读取当前配置或密钥状态核对。
+常规写命令可传全局 `--request-id KEY`。同一操作重试必须保留同一个键和原参数；传输失败会在 stderr 输出请求身份和命令 scope，不改变 stdout 的 JSON/管道合同。对提供持久回执的命令，使用 `command.status` 查询该 scope 与 request_id，再决定是否重试。`config.update`、`secrets.set/delete` 没有业务 journal 命令回执，应读取当前配置或密钥状态核对；`custom_nodes.install` / `uninstall` 的回执保存在节点包目录 `.ops`，也不能用 `command.status` 查询。
 
 ```sh
 flow-cli --request-id order-20261019-42 run start WORKFLOW_ID --input '{"id":42}' --detach

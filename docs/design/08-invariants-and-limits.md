@@ -159,7 +159,7 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 | I33 | 业务面凭据（webhook key、run_token）永远不能执行审批或规则管理 |
 | I34 | 审批等待必有 deadline；到期 = Deny + 节点业务失败，不存在无限等待或静默放行 |
 | I35 | 自定义节点包授予以 `(plugin_id, content_hash)` 为键；哈希变化未重授予 → 一切执行被拒 |
-| I36 | 按 `(operation_id, request_hash)` 去重传输重试；新调用必有独立裁决与执行证据，不复用 Permit |
+| I36 | 去重只覆盖传输重试（工具调用按 `tool_call_id`，操作请求按 operation_id + 请求指纹）；新调用必有独立裁决与执行证据，不复用 Permit |
 | I37 | Secret 读取与动作授权分别校验；同一操作全部需求获准后才解析交付凭据，审批不扩大密钥可见范围 |
 | I38 | 节点权限取 workflow 上限交集；Exec/Shell 内部细粒度限制要求实际 OS 执法，不支持则拒绝该限制组合 |
 
@@ -180,7 +180,7 @@ master 派发方放弃等待、agent 侧强制收割，不能无限占用槽位�
 **已知取舍**：
 
 - **单写者与 WAL 成本**：写入由唯一 owner 串行决定，长读、大正文与维护会影响 WAL 和尾延迟；不提供多协调器 HA。
-- **订阅是轮询**：固定 50ms，无 gap-fill 状态机（§11.3）。
+- **订阅是轮询**：有积压连续扫描批次，追平后固定 50ms 轮询，无 gap-fill 状态机（§11.3）。
 - **历史保留未裁剪**：事实、永久回执、旧 attempt 与正文继续增长；本次没有引入 TTL 或 GC。
 - **审计吞吐受 W_BYTES 约束**：单 dispatch 在飞审计 ≤ 2 MiB，是协议硬上限。
 - **传统 remote Worker 的 drain 运维入口未接线**：`AgentManager::drain` 目前只有测试/e2e 调用（§7.6）；整次 Run Runner 已有 `flow-cli journal agents drain/resume`。

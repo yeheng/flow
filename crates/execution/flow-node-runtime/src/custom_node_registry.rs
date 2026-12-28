@@ -84,7 +84,7 @@ pub struct CustomNodeRegistry {
 }
 
 impl CustomNodeRegistry {
-    /// 加载：内置默认注册 + manifest 目录发现（缺省 `<flow_home>/plugins`）。
+    /// 加载：内置默认注册 + manifest 目录发现（缺省 `<flow_home>/custom-nodes`；无该目录时兼容 `<flow_home>/plugins`）。
     ///
     /// 环境变量（执行器环境白名单已放行）：
     /// - `FLOW_CUSTOM_NODES_DIR`：自定义节点目录显式覆盖（测试/部署布局用）；

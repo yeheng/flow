@@ -1,10 +1,10 @@
 # harness-agent 插件 manifest（打包源头；部署时随 bin/ 一起拷入
-# <flow_home>/plugins/harness-agent/）。
+# <flow_home>/custom-nodes/harness-agent/）。
 #
-# 声明纪律见 docs/plans/2026-11-06-plugin-system.md §4：
+# 声明纪律见 docs/protocol/wire.md 与 docs/features/custom-node-services.md：
 # - runtime 用 node_types 路由派发，用 methods.invoke 调用；
 # - backend 用 [config] 做 [harness.agent] 值的三源合一解析（单一入口
-#   plugin_config::resolve_plugin_config），resolved 快照随 run 冻结；
+#   crates/workflow/flow-backend/src/custom_node_config.rs），resolved 快照随 run 冻结；
 # - master/web 消费 ui 段（配置表单/调色板/运行视图，U 系列接线）；
 # - 协议快筛用 protocol（握手仍是权威裁决）。
 #

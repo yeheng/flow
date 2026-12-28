@@ -99,7 +99,7 @@ Attempt {          // 一次 dispatch 的账本：结果屏障记在这里
 }
 Operation { operation_id, fingerprint, permit_id, request, outcome: Option<StoredValue> }
 Prepared   { input, predecessors, params, engine_build, node_semantics }
-Wait       { kind: WaitKind, wake_at, child_run_id, output, operation_id?, request_hash? }
+Wait       { kind: WaitKind, wake_at, child_run_id, output, operation_id?, request_hash? }  // Approval 的 deadline 在 wire 上复用 wake_at
 
 ```
 

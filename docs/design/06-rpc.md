@@ -24,8 +24,9 @@ key 管理 v1 = `flow.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不�
 
 1. **写命令必须带 `request_id`**（`is_write_method` → 空即 `-32602`）；
 2. **写命令的返回要解包成 `CommandReceipt`**（读面直接返回值；例外：
-   `config.update` / `secrets.set` / `secrets.delete` 三个写方法直接返回普通
-   JSON，不落 Command 回执）；
+   `config.update` / `secrets.set` / `secrets.delete` / `custom_nodes.install` /
+   `custom_nodes.uninstall` 直接返回普通 JSON，不落 Command 回执；后两者的回执
+   在节点包目录 `.ops`，见下）；
 3. `command_scope()` 由调用方（CLI）用来推 scope，**服务端自己从不调用它**。
 
 分类的实际效果是「写面有幂等键与提交游标，读面没有」——因为只有写面会改变权威
@@ -107,10 +108,10 @@ sequenceDiagram
     participant P as SQLite 查询
 
     C->>S: run.subscribe{run_id, mode, from_seq, from_lsn}
-    S->>P: store.get_summary("run", run_id)
-    P-->>S: 无此行 → 立即结束（不发任何通知）
-    loop 固定 50ms 轮询（无 caught_up 标志、无补帧状态机）
-        S->>T: tail.next(upper) 取下一事务
+    loop 有积压连续扫描批次；追平后固定 50ms 轮询（无补帧状态机）
+        S->>P: store.get_summary("run", run_id)
+        P-->>S: 无此行 → Ok(None) 结束（不发任何通知）
+        S->>T: tail.next(upper) 扫描一批（约 ≤1 MiB）事实
         S->>S: control: run_seq > from_seq
         S->>S: audit: lsn > from_lsn 且 (audit_seq>0 或 LateAudit)
         S->>C: run.event ← PositionedEvent{lsn, event_index, event}
@@ -120,11 +121,12 @@ sequenceDiagram
 ```
 
 通知体是**原样的 `PositionedEvent`**（`{lsn, event_index, event}`），没有包装
-信封、没有裁剪。每批累积到 `MAX_LINE_BYTES`（1 MiB）即发送；单条超限时先发一帧
-`{"type":"stream_error","code":"RESPONSE_TOO_LARGE"}` 再关闭。
+信封、没有裁剪。`RunEventTail` 在单个扫描批内累积到约 `MAX_LINE_BYTES`（1 MiB）
+后交给订阅循环逐条发送；单条编码超出 `MAX_LINE_BYTES - 1024` 时先发一帧
+`{"type":"stream_error","code":"RESPONSE_TOO_LARGE"}` 再关闭。每次推送有 2 秒
+发送超时；订阅期间凭据失效会先发 `code:"UNAUTHORIZED"` 再断流。
 
-**刻意的简单**：固定 50ms 轮询，**没有** `caught_up` 标志，**没有** gap-filling
-状态机，**没有**首帧快照（直接从 `from_seq`/`from_lsn` 起 tail）。（旧文档描述的
+**刻意的简单**：有积压时连续读取扫描批，追平（`caught_up`）后固定 50ms 轮询；**没有** gap-filling 状态机，**没有**首帧快照（直接从 `from_seq`/`from_lsn` 起 tail）。（旧文档描述的
 `run_tail` 相位机已随 v1 删除。）代价是轮询开销与「从 0 开始要重放全程」，
 收益是订阅路径没有第二个状态机需要维护——而订阅状态机一旦出错，表现为
 「前端事件丢一半」这类极难复现的问题。
@@ -157,7 +159,7 @@ audit 按 `lsn` + `audit_seq` 推进（含执行器审计事实与迟到的 `Lat
 
 ### 11.5 触发器
 
-**cron**（`journal_triggers::fire_due`）：20s tick；取
+**cron**（`journal_triggers::fire_due`）：默认 20s tick（`[server].journal_trigger_tick_secs`）；取
 `previous_before(now + 1ns)`——向前挪 1 纳秒使恰好落在时隙边界的 now 本身被纳入
 本次判定（不是时钟抖动容错）；去重键 = **该触发时隙**的 RFC3339 时刻字符串
 （不是「下一次」触发时间——那只用于 schedule.list 的展示字段）。
@@ -188,7 +190,7 @@ audit 按 `lsn` + `audit_seq` 推进（含执行器审计事实与迟到的 `Lat
 | --- | --- | --- |
 | `approvals.list` | 读 | 待审批收件箱（`run_id?`、`all?`），卡片字段逐字来自 master 持久请求 |
 | `permissions.effective` | 读 | 有效权限投影（`workflow_id`+`version` 设计期 / `run_id` 运行期，不混用） |
-| `permissions.audit.page` | 读 | 数据集级权限审计分页（`run_id?`、`decision?`；CLI `journal permissions-audit` 出 JSONL） |
+| `permissions.audit.page` | 读 | 数据集级权限审计分页（`run_id?`、`decision?`、`cursor?`、`limit?`；CLI `journal permissions-audit` 出 JSONL） |
 | `run.approve` | 写 | 裁决当前 pending 实例（`scope` once/run；幂等按 `request_hash`） |
 | `run.deny` | 写 | 拒绝当前 pending 实例（reason 必填 ≤4096B） |
 | `run.approvals.revoke` | 写 | 撤销一条 Run 精确授权 |

@@ -2,7 +2,7 @@
 # → ./flow.toml → flow 主目录 ~/.flow/flow.toml），或放到 flow-journal-server 工作目录。
 # flow 主目录（FLOW_HOME 环境变量可覆盖，缺省 ~/.flow）统一承载：flow.toml 配置、
 # journal 数据库（journal/）、storage 数据目录（data/）、harness agent 沙箱（harness/）。
-# 分层：CLI 参数 > 环境变量（FLOW_* 全部保留）> 本文件 > 内置默认值。
+# 分层：CLI 参数 > 环境变量（当前支持的 FLOW_* 覆盖见 crates/product/flow-config/src/lib.rs）> 本文件 > 内置默认值。
 # 本文件列出的是**非默认值或常用项**；全部字段见 crates/product/flow-config/src/lib.rs。
 # Web 设置页（/settings）保存时整文件重写，手工注释不会保留。
 # 旧 [server].rpc_addr / http_addr / scheduler_tick_secs 与 [pg] 段已随 v1
@@ -42,10 +42,10 @@ mode = "ipc"
 # IPC 执行槽位（1..=16）
 x_max = 4
 # 启动时预热一个空闲执行器：省去首次派发的进程启动 + 握手延迟，代价是
-# 常驻一个空闲进程（占用一个 x_max 槽位）。桌面 app 默认开启，服务端默认关闭。
+# 常驻一个空闲进程（占用一个 x_max 槽位）。无 flow.toml 时桌面 app 默认开启（x_max=8），服务端默认关闭。
 # prewarm = false
 
-# mode = "remote" 时必填（control_addr + 证书三件套 + 超时；原 FLOW_REMOTE_* 四件套）
+# mode = "remote" 时必填（control_addr + 证书三件套 + 超时；可用 FLOW_REMOTE_* 环境变量覆盖）
 # [execution.remote]
 # control_addr = "10.0.0.8:9700"
 # ca_cert = "/etc/flow/ca.pem"
@@ -77,7 +77,7 @@ x_max = 4
 # - FLOW_SECRET_*（密钥，Web 设置页可管理；执行时 stored 优先、env 兜底）
 # - FLOW_JOURNAL_TOKEN（每工作区凭据，仅环境变量）
 # - 执行协议常量（帧上限/超时族，crates/execution/flow-dispatcher/src/execution_protocol/contract.rs，改即协议变更）
-# - FLOW_RUN_LOG_BUDGET 等 engine 内部预算（读取点在 driver 深处，维持环境变量）
+# - 观测日志条数预算/丢弃由执行器 NodeLogger 内部控制，不走配置文件
 
 # 权限模型的全局参数（09 §6）：人工审批等待 TTL（毫秒，60s..=7d；缺省 24h）。
 # 已登记询问的 deadline 随事实持久化，改配置不刷新旧询问。

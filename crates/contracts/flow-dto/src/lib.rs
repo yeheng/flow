@@ -214,7 +214,7 @@ pub struct Webhook {
     pub created_at: DateTime<Utc>,
 }
 
-/// 一次运行的完整记录（runs 表的投影）。
+/// 一次运行的完整记录（当前实体 run 的投影）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
     /// 运行 id。
@@ -266,7 +266,7 @@ pub struct WorkflowRunStats {
     pub by_status: std::collections::BTreeMap<String, i64>,
 }
 
-/// 可复用节点模板（node_templates 表）：画布片段（节点 + 内部边）+ 命名信封。
+/// 可复用节点模板（当前实体中的 `template` 记录）：画布片段（节点 + 内部边）+ 命名信封。
 /// 片段**不是完整 Definition**——不走整图校验（`Definition::validate`），只在
 /// 保存/读取时做逐节点参数校验；因此 start/end 节点可含可不含。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,9 +277,9 @@ pub struct NodeTemplate {
     pub name: String,
     /// 面板分组标签（可空；空 = 通用）。
     pub category: Option<String>,
-    /// 片段节点：[{id, type, name, position, params}]
+    /// 片段节点：[{id, type, name, params, position?}]（白名单归一化）
     pub nodes: Value,
-    /// 片段内部边：[{source, target, sourceHandle, targetHandle}]
+    /// 片段内部边：[{source, target, sourceHandle?, targetHandle?}]
     pub edges: Value,
     /// 创建时间。
     pub created_at: DateTime<Utc>,

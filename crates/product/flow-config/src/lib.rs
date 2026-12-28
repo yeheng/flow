@@ -6,15 +6,16 @@
 //! ```toml
 //! [server]   cron 调度器开关与 journal 触发器 tick
 //! [storage]  backend（journal）、data_dir
-//! [execution] 执行模式（in_process|ipc|remote）、executor_bin、x_max、[remote]
+//! [execution] 执行模式（ipc|remote；in_process 显式拒绝）、executor_bin、x_max、[remote]
 //! [journal]  journal-server 的监听地址与数据目录（token 仍是环境变量——凭据）
 //! ```
 //!
 //! 分层加载（高覆盖低）：**CLI `--config`（显式路径）> 环境变量 > 配置文件 >
-//! 内置默认值**。所有 `FLOW_*` 环境变量保持原语义（向后兼容：既有部署脚本
-//! 与测试不受影响）；配置文件缺省时行为与从前逐字一致。flow-server 退役后
-//! 旧 `[server].rpc_addr / http_addr / scheduler_tick_secs` 与 `FLOW_ADDR /
-//! FLOW_HTTP_ADDR` 不再生效（deny_unknown_fields 会让存量配置显式报错）。
+//! 内置默认值**。现有 `FLOW_*` 环境变量保持原语义（既有部署脚本与测试不受
+//! 影响）；配置文件缺省时行为与从前一致。flow-server 退役后旧配置键
+//! `[server].rpc_addr / http_addr / scheduler_tick_secs` 与 `[pg]` 会被
+//! deny_unknown_fields 显式拒绝；旧环境变量 `FLOW_ADDR / FLOW_HTTP_ADDR`
+//! 不再读取（不再生效）。
 //!
 //! # 统一目录布局（flow 主目录）
 //!

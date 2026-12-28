@@ -150,7 +150,7 @@ VITE_FLOW_HTTP=http://127.0.0.1:9803 npm run dev   # webhook HTTP 入口（触�
 「设置」页（`/#/settings`）分区为运行环境、环境变量、密码与密钥、服务与连接（浏览器）、执行器、Harness、自定义节点与服务。下面对统一配置与密钥做补充说明：
 
 - **统一配置**：读写服务端 `flow.toml`（分层：CLI `--config` > 环境变量 > 配置文件
-  > 内置默认值；示例见仓库根 `flow.config.example.toml`）。修改**重启后生效**，
+  > 内置默认值；示例见仓库根 `flow.config.example.toml`）。修改**重启后生效**（`[permissions].approval_ttl_ms` 立即用于新审批），
   页面会标注哪些分区仍被环境变量覆盖（如 `FLOW_JOURNAL_ADDR`）。桌面端隐藏独立
   RPC 监听地址类分区，桌面配置文件位于 flow 主目录 `~/.flow/flow.toml`（可用
   `FLOW_HOME` 覆盖）；`[[api_keys]]` 只能手工改文件，不在此页保存；
@@ -233,7 +233,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
   - 定时调度：新建表单（cron 5 字段 + 可选 JSON input）+ 列表（cron 表达式、
     下次触发时间本地化显示、启停、删除）。`next_fire_at` 由服务端算好
     （`schedule.create`/`schedule.list` 返回），前端不解析 cron；非法 cron 由后端
-    -32010 经 toast 展示；页面激活期间 10s 轮询；
+    -32602 经 toast 展示；页面激活期间 10s 轮询；
   - 调度编辑：行内「编辑」改 cron + 触发 input（JSON 文本域），保存走
     `schedule.update`（`api.updateSchedule`），只提交改动项——input 保持原样 = 不改
     （`undefined`），清空 = 删除输入（`null`），改成新 JSON = 替换；非法 JSON 前端拦截，
@@ -276,7 +276,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
   最终输出与逐节点结果的差异；
   `StoredValue` 大值引用以可行动占位展示，不泄漏内部指针。也可在运行详情手动「对比基线」
   输入任意基线 run id。
-- 跨工作流回归会被限制为基线工作流：外部操作 fixture 按节点身份匹配，换工作流基本必然 miss。
+- Web 回归弹窗固定为基线所属工作流（外部操作 fixture 按节点身份匹配，换工作流基本必然 miss）；RPC/CLI 的 `run.regress` 仍可用 `workflow_id` 指定其他候选工作流。
 - 基线 run 详情的「回归候选」折叠区按来源标记扫描本工作流最近 500 条运行，列出候选并可一键
   「与它对比」；对比覆盖递归子 run（`children.*`）、错误与请求指纹（`nodes.*.request`）差异，
   差异超过 64 条时提示截断。
@@ -293,7 +293,7 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
 
 ## 人工裁决 uncertain 操作（P1）
 
-- 外部操作（http_call/harness/email）在崩溃/断链后进入「已授权但结果未知」的 uncertain 等待：
+- 外部操作（http_call/harness/email/llm 与自定义节点）在崩溃/断链后进入「已授权但结果未知」的 uncertain 等待：
   系统绝不自动重发。运行面板显示「外部操作结果待确认」，必须人工核对后裁决：
   接受产出（可填人工认定的产出 JSON）、授权重发（明示可能重复副作用）、判定失败。
 - 裁决理由必填（≤4096 字节），经 `run.adjudicate` 落为 journal 事实；它是重发的唯一授权凭据，

@@ -1,8 +1,9 @@
 //! flow-journal-dev：SQLite 开发运行器（bin: flow-journal-dev）。
 //!
-//! run / resume / status / import-legacy。
+//! run / resume / status / import-legacy / check-projection / export-run / inspect-bundle。
 //! run 安装定义并真实执行；resume 只恢复「按已提交事实安全」的工作；
 //! import-legacy 把停写 legacy（v1 SQLite）数据集保全为只读基线；
+//! check-projection 离线重放事实核对当前实体；export-run / inspect-bundle 处理证据包；
 //!
 //! 运行：cargo run -p flow-backend --bin flow-journal-dev -- --data-dir <dir> status
 
@@ -14,7 +15,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "flow-journal-dev",
     version,
-    about = "SQLite 开发运行器（run / resume / status / import-legacy）",
+    about = "SQLite 开发运行器（run / resume / status / import-legacy / check-projection / export-run / inspect-bundle）",
     arg_required_else_help = true
 )]
 struct JournalDev {

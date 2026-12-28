@@ -1,6 +1,6 @@
 //! 自定义节点包配置三源合一（**单一入口**，R3）。
 //!
-//! 设计（docs/plans/2026-11-06-plugin-system.md §5）：自定义节点包配置的合并
+//! 设计（docs/features/custom-node-services.md）：自定义节点包配置的合并
 //! 只许发生在这里——manifest 声明（default/闭集/边界）+ 用户值
 //!（[harness.agent] 配置段）+ secret 引用（节点级，不在此层）。自定义节点包
 //! 永远只见最终快照，不见合并过程；执行器结构性禁读 manifest，它收到的

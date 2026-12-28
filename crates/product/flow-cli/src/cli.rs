@@ -22,7 +22,7 @@ use crate::error::CliError;
     version,
     about = "flow 工作流引擎命令行客户端",
     long_about = "flow 工作流引擎命令行客户端。\n\n\
-                  覆盖：workflow 增删改查与导入导出、run 手动触发与查询取消。\n\
+                  覆盖：workflow 增删改查与导入导出、run 触发/查询/取消/审批/回归/观测日志，以及 journal 低层管理命令。\n\
                   服务端需另行运行（flow-journal-server），地址用 --url 或 FLOW_RPC 指定。",
     arg_required_else_help = true
 )]
@@ -101,7 +101,7 @@ pub enum WorkflowCommand {
         #[arg(long)]
         version: i64,
     },
-    /// 删除工作流（已产生 run 记录时服务端拒绝）
+    /// 删除工作流（软删除：列表隐藏、触发器移除、禁止新运行，历史保留）
     Delete {
         workflow_id: String,
         /// 跳过确认提示

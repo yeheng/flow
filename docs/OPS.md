@@ -37,7 +37,7 @@ dist/journal/
 ```
 
 **`flow-executor` 必须与主进程同目录**。定位规则
-（`ExecutorInvocation::locate`，`flow-dispatcher/src/execution_protocol/contract.rs`）：
+（`ExecutorInvocation::locate`，`crates/execution/flow-dispatcher/src/execution_protocol/contract.rs`）：
 
 ```
 FLOW_EXECUTOR_BIN 显式路径（最高优先）
@@ -75,8 +75,8 @@ flow-agent 机（N 台）：
 #### C. 桌面内嵌（Tauri）
 
 - `web/src-tauri` 在 app 进程内直接调用同一个 RPC 模块，不起独立 server。
-- 默认开启 `execution.prewarm = true`（省首次派发的进程启动 + 握手延迟）；
-  服务端默认关闭。
+- 无 `flow.toml` 时默认开启 `execution.prewarm = true`（省首次派发的进程启动 + 握手延迟）与 `x_max = 8`；
+  有配置文件时以文件为准（默认值 `x_max = 4`、`prewarm = false`）。服务端默认关闭预热。
 - `prewarm` 会占一个 `x_max` 槽位；失败自动降级为懒加载。
 
 #### D. 整次 workflow 由 Agent 执行
@@ -194,6 +194,8 @@ CLI --config（显式路径）  >  环境变量  >  flow.toml  >  内置默认�
 
 ### 2.2 完整配置面
 
+（`[harness.agent]` 字段见「Harness Agent 部署与安全边界」，其余字段与 `crates/product/flow-config/src/lib.rs` 对齐。）
+
 ```toml
 [server]
 scheduler_enabled = true          # cron 调度器开关
@@ -206,11 +208,11 @@ data_dir = "data"                 # 密钥存储 + 桌面历史数据（相对 f
 [execution]
 mode = "ipc"                      # ipc | remote；in_process 全平台已删除
 executor_bin = null               # 缺省定位同目录 flow-executor
-x_max = 4                         # 1..=16，既是池容量也是 A_MAX 上限（桌面默认 8）
-prewarm = false                   # 启动时预热一个空闲执行器（桌面默认 true）
+x_max = 4                         # 1..=16，既是池容量也是 A_MAX 上限（无 flow.toml 时桌面默认 8）
+prewarm = false                   # 启动时预热一个空闲执行器（无 flow.toml 时桌面默认 true）
 
 [execution.remote]                # mode=remote 时必填
-control_addr = "master:9700"      # v5 起唯一上联地址（单流，无第二条 data 连接）
+control_addr = "master:9700"      # 唯一上联地址（当前 v9 postcard 单流，无第二条 data 连接）
 ca_cert = "..."                   # 三者都不能为空
 cert = "..."
 key = "..."
@@ -220,7 +222,7 @@ wss_addr = null                   # 代理终止 TLS 场景；与 [[execution.re
 # id = "agent-01"
 # token = "…"                      # id/token 在表内都不得重复（token→身份必须一对一）
 # data_addr 已废弃：值被忽略，仅为存量配置兼容保留
-#   （上联自 v4 单流化起只有一条连接，v5 延续；不存在独立的 data 通道）
+#   （上联已单流化，只有一条连接；不存在独立的 data 通道）
 
 [journal]
 addr = "127.0.0.1:9802"           # WS RPC
@@ -240,8 +242,9 @@ approval_ttl_ms = 86400000        # 人工审批 TTL（60s..=7d，缺省 24h）�
 `[[api_keys]]` 改完约 1 秒生效，不用重启。被移除或到期的 key，已打开的订阅会同时断开。
 文件写错时沿用上一份并记一条警告。通过 `config.update` 修改 `[permissions].approval_ttl_ms` 会立即用于新审批（已登记询问不刷新），其余分区改完要重启。
 
-**`deny_unknown_fields`**：配置里出现已删除的键（如 `[server].rpc_addr`、
-`FLOW_ADDR`）会**显式报错**，不会静默忽略。存量配置升级时必须先清理。
+**`deny_unknown_fields`**：TOML 配置里出现已删除的键（如 `[server].rpc_addr`、
+`[server].scheduler_tick_secs`、`[pg]`、`[journal.cluster]`）会**显式报错**，不会静默忽略；
+已删除的旧环境变量（如 `FLOW_ADDR`、`FLOW_HTTP_ADDR`、`FLOW_CLUSTER_DATABASE_URL`）不再读取、不再生效。存量配置升级时必须先清理。
 
 cluster 注册中心已移除。升级时删除整个 `[journal.cluster]` 段、部署参数
 `--features journal-cluster` 及 `FLOW_CLUSTER_DATABASE_URL` 环境变量。旧 RPC
@@ -254,6 +257,7 @@ cluster 注册中心已移除。升级时删除整个 `[journal.cluster]` 段、
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `FLOW_JOURNAL_TOKEN` | **是** | 同一个 token 值，**两种承载方式**（见下），**≥ 32 字节** |
+| `FLOW_RPC` | 否 | `flow-cli` 的 WS RPC 地址（如 `wss://master:9802`；缺省 `ws://127.0.0.1:9802`） |
 | `FLOW_JOURNAL_DATA_DIR` | 否 | journal 权威目录（覆盖 `[journal].data_dir`；缺省 `~/.flow/journal`） |
 | `FLOW_JOURNAL_ADDR` | 否 | 覆盖 `[journal].addr` |
 | `FLOW_JOURNAL_HTTP_ADDR` | 否 | 覆盖 `[journal].http_addr` |
@@ -274,7 +278,8 @@ cluster 注册中心已移除。升级时删除整个 `[journal.cluster]` 段、
 | `FLOW_SHUTDOWN_GRACE_SECS` | 否 | 停止时最多等在飞的外部操作多少秒（§4.1）。缺省 0，不等 |
 | `FLOW_FROZEN` | 否 | `1` 冻结启动，只用于从备份恢复后的核对（§6.4） |
 | `FLOW_AGENT_WORKFLOW_ENV` | 否 | 整次 Run Runner 的非秘密环境配置（JSON 对象） |
-| `FLOW_AGENT_ENROLLMENT_TOKEN` / `FLOW_AGENT_MASTER_URL` / `FLOW_AGENT_STATE_DIR` | 否 | Runner 首次邀请令牌、Master WebSocket 地址与状态目录 |
+| `FLOW_AGENT_ENROLLMENT_TOKEN` / `FLOW_AGENT_MASTER_URL` / `FLOW_AGENT_STATE_DIR` | 否 | 整次 Run Runner 的首次邀请令牌、Master WebSocket 地址与状态目录 |
+| `FLOW_AGENT_CONTROL_ADDR` / `FLOW_AGENT_ID` / `FLOW_AGENT_CA` / `FLOW_AGENT_CERT` / `FLOW_AGENT_KEY` / `FLOW_AGENT_SNI` / `FLOW_AGENT_SLOTS` / `FLOW_AGENT_WSS_URL` / `FLOW_AGENT_TOKEN` | 否 | 传统 Worker 中继 `flow-agent` 对应 CLI 参数的环境变量形式（CLI 参数优先） |
 | `FLOW_SECRET_<名称>` | 否 | 密钥（如 `FLOW_SECRET_RESEND_KEY`），只走 env 不进配置 |
 | `RUST_LOG` | 否 | env-filter；缺省 `info,flow_engine=debug,flow_rpc=debug,flow_backend=debug` |
 
@@ -348,7 +353,7 @@ flow-agent \
   自报的 `x-flow-agent-id` 头只做一致性断言（不匹配即 401）。
 
 逐节点 Worker 中继的连接参数来自 CLI 参数与对应环境变量，CLI 参数优先。旧 `[agent]` 分区在读取时忽略，保存配置时移除。
-`--data-addr` 已废弃——上联自 v4 单流化起就是单条 TLS 连接（v5 延续），该参数被
+`--data-addr` 已废弃——上联已单流化为单条 TLS 连接，该参数被
 忽略（不报错，只为存量脚本兼容）。所谓「单流」是指控制语义与 data 语义的帧复用
 同一条物理连接，靠接收侧的帧预算分类区分，**不是**有两条连接。
 
@@ -513,7 +518,7 @@ flow-cli journal call run.adjudicate --params /tmp/decision.json
 | 历史/正文/回执 | 本次保留全部，不引入 TTL 或 GC |
 | observations | 独立的容量与条数限额 |
 
-命令大输入和定义先进入匿名临时文件，暂存总预算 16 MiB、单值最多 8 MiB。writer 逐块读取，值块、发布与最终命令共享一次 COMMIT；拒绝或重复请求不会发布暂存值，取消／崩溃会释放未提交的暂存文件。历史事实与外部调用捕获证据继续完整保留。
+命令大输入先进入匿名临时文件（单值上限 `VALUE_BUDGET = 8 MiB`，定义本体上限 `MAX_LINE_BYTES = 1 MiB`），暂存总预算 16 MiB。writer 逐块读取，值块、发布与最终命令共享一次 COMMIT；拒绝或重复请求不会发布暂存值，取消／崩溃会释放未提交的暂存文件。历史事实与外部调用捕获证据继续完整保留。
 
 容量测量分开统计当前实体、事实、BLOB、索引、WAL 和空闲页。长读和大值会影响 WAL
 回收与备份成本。checkpoint 是 SQLite WAL 维护，不再产生应用状态快照。
@@ -588,7 +593,7 @@ agent 上联握手 `AgentHello`/`AgentWelcome` 的 `version` 字段不符直接�
 不协商、不降级、不逐帧校验（版本门集中在握手）。postcard 的变体索引是
 位置编码，没有版本门的跨版本配对会静默错解成另一个消息类型。
 
-改 `flow-dispatcher/src/execution_protocol/contract.rs` 的任何常量都构成协议变更，
+改 `crates/execution/flow-dispatcher/src/execution_protocol/contract.rs` 的任何常量都构成协议变更，
 必须 bump `PROTOCOL_VERSION`。升级 = **同批替换全部二进制**
 （`flow-journal-server` + `flow-executor` + `flow-agent`）。
 v7 的执行上下文和 regression 隔离、v8 的权限模型、v9 的 condition 多分支（`branch` 改为端口名、
@@ -683,19 +688,17 @@ sed -n 's/^FLOW_OTLP //p' cli.stderr server.stderr > traces.jsonl
 
 ## 11. 事故检查单
 
-按顺序过一遍，多数「引擎坏了」其实是这三类之一。
+按顺序过一遍，多数「引擎坏了」其实是这些情况之一（没有独立投影，不存在投影追赶问题）。
 
 ```
 □ 1. 服务起来了吗？
      - 没有 local_addr= 启动行 → 起失败，错误信息就是原因（§2.4 表）
      - data directory is locked → 有残留进程
 
-□ 2. 投影追平了吗？
-
-□ 3. 写者健康吗？
+□ 2. 写者健康吗？
      - 日志有 "coordinator stalled: journal writer failed" → 磁盘问题，已停摆
 
-□ 4. run 停在哪？
+□ 3. run 停在哪？
      - awaiting_resume → 需要人工裁决（§6.2），不是故障
      - running + 节点 waiting{signal} → 人工节点在等，不是故障
      - running + 节点 waiting{retry|旧 delay} → 定时未到，查 wake_at
@@ -703,7 +706,7 @@ sed -n 's/^FLOW_OTLP //p' cli.stderr server.stderr > traces.jsonl
      - running + 节点 waiting{child} → 子 run 未终态
      - running 且无等待 → 协调循环问题，看 coordinator_ticks 是否在涨
 
-□ 5. remote 模式额外看：
+□ 4. remote 模式额外看：
      - agent 连上了吗（AgentWelcome 收到了吗）
      - CapacityReport 在更新吗（slots_total 在变吗）
      - 有 Resume 对账的 ReconcileRequired 吗（那需要人工核对）
@@ -755,7 +758,7 @@ Harness 的 agent 模式由自定义节点包 `harness-agent` 提供。部署时
 
 - HOME、XDG、CARGO_HOME 继承执行器环境白名单，**不指向临时根**。工具可能读取 git/ssh/registry 等配置；
   需要隔离时用独立 worker 用户与受限容器。CONGA_CONFIG_DIR/CONGA_PROJECT_DIR 单独钉定到本次操作临时根。
-- FullAuto 允许读写、联网和 shell；随机 workdir 是临时工作目录，不是 OS 安全沙箱。
+- 受管 harness agent 的工具动作逐次按 workflow/node 权限裁决；`execute` 模式允许经授权的读写、联网和 shell，随机 workdir 只是临时工作目录，不是 OS 安全沙箱。
 - 正常路径尽力删除临时根；强制退出可能留有 `flow-harness-*` 目录。只在确认相关 executor 已回收后清理这些目录。
 - 工作流每个对象在协调器常驻最新版本与最高已发布版本；旧版本按需从 SQLite 读取。
   软删除保留对象和历史，已启动 run 的冻结定义与回执仍有效。
