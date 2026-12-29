@@ -25,10 +25,10 @@
 
 ## 使用 Playwright 浏览器节点
 
-桌面版自带 Node.js 和 Playwright，无需另外安装节点包。浏览器按需下载。
+桌面版自带 Node.js、Playwright 和 Chromium（含无头模式）。首次使用自动在本地校验并解压，无需联网或配置环境变量。Full 版还包含 Firefox 和 WebKit。
 
 1. 在画布添加「Playwright 浏览器」并双击节点。核对脚本入口后授权 `pw-exec`。**脚本可用当前账号读写文件、联网和启动程序，只运行可信脚本。**
-2. 点击「准备 chromium」，等待离线页面自检通过。再确认允许当前工作流自动调用这个入口，点击「填入离线示例」。
+2. 可点击「检查 chromium」验证离线页面，也可以直接运行。确认允许当前工作流自动调用这个入口，点击「填入离线示例」。
 3. 将开始、Playwright 和结束节点依次连接，保存并运行。节点输出中的 `result.title` 应为 `Flow OK`。
 
 已安装的同名节点包优先。服务端、Agent 和旧版桌面仍可使用[独立安装包和示例工作流](custom-nodes/playwright/README.md)。

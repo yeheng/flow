@@ -1,0 +1,94 @@
+'use strict';
+
+// Copied only into the desktop runtime. Its manifest is part of the reviewed
+// node identity. Keep the large archive outside the catalog's recursive scan.
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+function digest(file, buf = Buffer.allocUnsafe(512 * 1024)) {
+  const hash = createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null))) hash.update(buf.subarray(0, n));
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Include every entry (including extra libraries), relative link and executable
+// bit. Never descend through symlinks. Ignore mtimes and platform umasks.
+function treeDigest(root) {
+  const hash = createHash('sha256');
+  const buf = Buffer.allocUnsafe(512 * 1024);
+  function visit(rel) {
+    const file = path.join(root, rel);
+    const stat = fs.lstatSync(file);
+    if (stat.isDirectory()) {
+      hash.update(JSON.stringify([rel, 'dir']));
+      for (const name of fs.readdirSync(file).sort()) visit(path.join(rel, name));
+    } else if (stat.isFile()) {
+      // Playwright refreshes this empty host-specific marker on launch.
+      if (path.basename(rel) === 'DEPENDENCIES_VALIDATED' && !stat.size) return;
+      hash.update(JSON.stringify([rel, 'file', !!(stat.mode & 0o100), digest(file, buf)]));
+    } else if (stat.isSymbolicLink()) {
+      const link = fs.readlinkSync(file);
+      const dest = path.relative(root, path.resolve(path.dirname(file), link));
+      if (path.isAbsolute(link) || path.isAbsolute(dest) || dest.split(path.sep)[0] === '..')
+        throw new Error('External browser link: ' + rel);
+      hash.update(JSON.stringify([rel, 'link', link]));
+    } else throw new Error('Invalid browser entry: ' + rel);
+  }
+  if (!fs.lstatSync(root).isDirectory()) throw new Error('Invalid browser directory');
+  visit('');
+  return hash.digest('hex');
+}
+
+function tar(args) {
+  const tool = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
+  execFileSync(tool, args, { windowsHide: true, env: { ...process.env, COPYFILE_DISABLE: '1' } });
+}
+
+function resolveBrowsers(runtime, browser, cache) {
+  const home = process.env.FLOW_HOME;
+  cache ??= path.join(home && path.isAbsolute(home) ? home : path.join(os.homedir(), '.flow'), 'browsers');
+  const meta = JSON.parse(fs.readFileSync(path.join(runtime, 'runtime-manifest.json'), 'utf8'));
+  if (meta.schema !== 1 || meta.platform !== process.platform || meta.arch !== process.arch ||
+      meta.playwright !== require(path.join(runtime, 'node_modules/playwright/package.json')).version ||
+      !/^[a-f0-9]{64}$/.test(meta.tree)) throw new Error('Flow 浏览器版本或平台不匹配');
+  if (!meta.browsers.includes(browser)) throw new Error(browser + ' 需要 Flow Full 完整版');
+  const dir = path.join(cache, meta.tree);
+  const verify = file => {
+    if (treeDigest(file) !== meta.tree) throw new Error('浏览器文件校验失败，请移除缓存后重试：' + file);
+  };
+  if (fs.existsSync(dir)) {
+    verify(dir);
+    return dir;
+  }
+
+  const archive = path.join(runtime, '..', 'browsers.tar.gz');
+  if (digest(archive) !== meta.archive) throw new Error('浏览器归档损坏，请重新安装 Flow');
+  fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
+  const tmp = fs.mkdtempSync(path.join(cache, '.extract-'));
+  try {
+    tar(['-xzf', archive, '-C', tmp]);
+    verify(tmp);
+    try {
+      fs.renameSync(tmp, dir);
+    } catch (error) {
+      // A concurrent first launch may have published the same immutable tree.
+      if (!fs.existsSync(dir)) throw error;
+      verify(dir);
+    }
+    return dir;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+module.exports = { digest, treeDigest, tar, resolveBrowsers };

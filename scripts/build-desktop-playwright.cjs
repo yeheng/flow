@@ -39,3 +39,4 @@ const resources = path.join(bin, 'playwright');
 stageRuntime(path.join(resources, 'runtime'));
 fs.copyFileSync(path.join(cache, folder, 'LICENSE'), path.join(resources, 'NODE-LICENSE.txt'));
 fs.copyFileSync(path.join(cache, folder, binary), path.join(bin, 'flow-playwright-js-' + target + (windows ? '.exe' : '')));
+require('./build-desktop-browsers.cjs').build(resources, platform, version, target);

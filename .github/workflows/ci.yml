@@ -425,14 +425,20 @@ jobs:
   desktop:
     name: desktop (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      FLOW_BROWSER_PROFILE: ${{ matrix.profile || 'standard' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macos-aarch64
-            runner: macos-26-intel
+            runner: macos-26
             target: aarch64-apple-darwin
+            bundles: app
+          - name: macos-x86_64
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
             bundles: app
           - name: windows-x86_64
             runner: windows-latest
@@ -443,6 +449,7 @@ jobs:
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb
+            profile: full
     steps:
       - uses: actions/checkout@v4
 
@@ -482,14 +489,24 @@ jobs:
         working-directory: web
         run: npm ci
 
-      # 安装包将执行器作为同目录 sidecar 分发。
-      - name: 构建执行器（externalBin）
-        shell: bash
-        run: sh scripts/build-desktop-executor.sh ${{ matrix.target }}
+      - name: 检查离线浏览器打包逻辑
+        run: node --test scripts/desktop-browsers.test.cjs
 
-      # tauri build 会先跑 tauri.conf.json 的 beforeBuildCommand（npm run build）。
-      # src-tauri 是独立 workspace（自带 Cargo.lock），产物落在
-      # web/src-tauri/target/<target>/release/bundle/ 下。
+      - uses: actions/cache@v4
+        with:
+          path: target/playwright-cache
+          key: pw-v1-${{ matrix.target }}-${{ env.FLOW_BROWSER_PROFILE }}-${{ hashFiles('custom-nodes/playwright/runtime/package-lock.json') }}
+
+      - name: 安装 Linux 浏览器测试依赖
+        if: runner.os == 'Linux'
+        working-directory: custom-nodes/playwright/runtime
+        run: |
+          npm ci --ignore-scripts --no-bin-links
+          browsers=chromium
+          if [ "$FLOW_BROWSER_PROFILE" = full ]; then browsers="chromium firefox webkit"; fi
+          node node_modules/playwright/cli.js install-deps $browsers
+
+      # beforeBuildCommand 统一构建 sidecar 和浏览器资源。
       - name: 构建 Tauri 应用
         working-directory: web
         run: npm run build:desktop -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
@@ -536,6 +553,10 @@ jobs:
           Compress-Archive -Path "portable/*" -DestinationPath "staging/$name"
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
+
+      - name: 从实际成品运行内置浏览器
+        shell: bash
+        run: bash scripts/check-desktop-bundles.sh ${{ matrix.target }}
 
       - name: 打包 zip（Linux）
         if: runner.os == 'Linux'

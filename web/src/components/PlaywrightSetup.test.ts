@@ -47,7 +47,7 @@ beforeEach(() => {
   delete editor.definitionOptions.permissions;
 });
 
-it("requires separate clicks for package review, browser preparation and workflow permission", async () => {
+it("requires separate clicks for package review, optional browser check and workflow permission", async () => {
   const pending = { ...pkg, grant_state: "pending" };
   vi.mocked(listCustomNodes)
     .mockResolvedValueOnce({ can_grant: true, plugins: [pending] })
@@ -60,6 +60,8 @@ it("requires separate clicks for package review, browser preparation and workflo
   expect(grantCustomNode).toHaveBeenCalledWith(pending, ["pw-exec"]);
   expect(invoke).not.toHaveBeenCalled();
   const [prepare, allow, example] = panel.findAll("button");
+  expect(prepare!.text()).toContain("检查 firefox");
+  expect(panel.text()).not.toContain("联网下载");
   await prepare!.trigger("click");
   await flushPromises();
   expect(invoke).toHaveBeenCalledWith("flow_prepare_playwright", {
