@@ -549,7 +549,7 @@ mod tests {
             return;
         };
         guard.params.timeout = Duration::from_millis(500);
-        let error = run_playwright(&guard.params, &guard.root, "node")
+        let error = run_playwright(&guard.params, guard.root.path(), "node")
             .await
             .unwrap_err();
         assert_eq!(error.code, TIMEOUT_ERROR);
@@ -582,7 +582,7 @@ mod tests {
         else {
             return;
         };
-        let error = run_playwright(&guard.params, &guard.root, "node")
+        let error = run_playwright(&guard.params, guard.root.path(), "node")
             .await
             .expect_err("exit 3 必须是错误");
         assert_eq!(error.code, ENVIRONMENT_ERROR, "message: {}", error.message);
@@ -600,7 +600,7 @@ mod tests {
         let Some(guard) = node_wrapper_fixture("process.exit(1);") else {
             return;
         };
-        let error = run_playwright(&guard.params, &guard.root, "node")
+        let error = run_playwright(&guard.params, guard.root.path(), "node")
             .await
             .expect_err("exit 1 必须是错误");
         assert_eq!(error.code, SCRIPT_ERROR);
@@ -634,7 +634,7 @@ mod tests {
             script: format!("return 1; //{}", "x".repeat(200 * 1024)),
             ..guard.params.clone()
         };
-        let envelope = run_playwright(&big, &guard.root, "node")
+        let envelope = run_playwright(&big, guard.root.path(), "node")
             .await
             .expect("大脚本不应丢结果");
         assert_eq!(envelope["status"], "success");
@@ -656,7 +656,7 @@ mod tests {
         let Some(guard) = node_wrapper_fixture(wrapper) else {
             return;
         };
-        let envelope = run_playwright(&guard.params, &guard.root, "node")
+        let envelope = run_playwright(&guard.params, guard.root.path(), "node")
             .await
             .expect("stderr 风暴不应卡死");
         assert_eq!(envelope["result"], "ok");
@@ -670,7 +670,7 @@ mod tests {
     /// 真 node 上跑一个临时 wrapper 的 fixture。本机无 node 时返回 None
     /// （调用方跳过，不算失败）。
     struct WrapperFixture {
-        root: PathBuf,
+        root: tempfile::TempDir,
         params: ValidatedParams,
     }
 
@@ -685,12 +685,8 @@ mod tests {
             eprintln!("跳过：本机无 node");
             return None;
         }
-        let root = std::env::temp_dir().join(format!(
-            "flow-pw-fx-{}-{:p}",
-            std::process::id(),
-            wrapper_source
-        ));
-        let runtime = root.join("runtime");
+        let root = tempfile::tempdir().expect("创建 fixture 目录");
+        let runtime = root.path().join("runtime");
         std::fs::create_dir_all(&runtime).expect("创建 fixture runtime");
         std::fs::write(runtime.join("wrapper.js"), wrapper_source).expect("写 fixture wrapper");
         Some(WrapperFixture {
@@ -702,11 +698,5 @@ mod tests {
                 timeout: Duration::from_millis(20_000),
             },
         })
-    }
-
-    impl Drop for WrapperFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
     }
 }

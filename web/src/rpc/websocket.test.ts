@@ -66,12 +66,20 @@ describe("WebSocketClient.call：超时上界与畸形帧可观测", () => {
 
   it("服务端连接活着但不回：call 在超时点 reject，不再挂到断开", async () => {
     const client = freshClient();
+    vi.useFakeTimers();
     const started = Date.now();
     const p = client.call("workflow.list", {}, 60);
+    const rejection = expect(p).rejects.toThrow(/超时/);
+    const settled = vi.fn();
+    void p.then(settled, settled);
     const ws = MockWebSocket.instances[0];
     ws.open();
-    await vi.waitFor(() => expect(ws.sent).toHaveLength(1));
-    await expect(p).rejects.toThrow(/超时/);
+    await vi.advanceTimersByTimeAsync(59);
+    expect(ws.sent).toHaveLength(1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    await rejection;
     expect(Date.now() - started).toBeLessThan(DEFAULT_CALL_TIMEOUT_MS);
     await expect(p).rejects.toBeInstanceOf(RpcError);
     // 超时后清理 pending：迟到的响应被忽略，不再触发 resolve。

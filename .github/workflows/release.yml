@@ -10,6 +10,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      browser_profile:
+        description: '桌面内置浏览器规格'
+        type: choice
+        options: [standard, full]
+        default: standard
       verify_only:
         description: '只构建并跑产物断言，不创建 Release、不上传产物'
         type: boolean
@@ -81,14 +86,14 @@ jobs:
     permissions:
       contents: write
     env:
+      FLOW_BROWSER_PROFILE: ${{ inputs.browser_profile || vars.FLOW_BROWSER_PROFILE || 'standard' }}
       APP_VERSION: ${{ needs.prepare.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # 与 CI 共用 Intel 运行器镜像，按 target 交叉编译 ARM64 应用和随包二进制。
           - name: macos-aarch64
-            runner: macos-26-intel
+            runner: macos-15
             target: aarch64-apple-darwin
             bundles: app
           - name: macos-x86_64
@@ -142,57 +147,27 @@ jobs:
         working-directory: web
         run: npm ci
 
-      # 安装包将执行器作为同目录 sidecar 分发。
-      - name: 构建执行器（externalBin）
-        shell: bash
-        run: sh scripts/build-desktop-executor.sh ${{ matrix.target }}
+      - name: 检查离线浏览器打包逻辑
+        run: node --test scripts/desktop-browsers.test.cjs
 
-      # tauri build 会先跑 tauri.conf.json 的 beforeBuildCommand（npm run build）。
-      # src-tauri 是独立 workspace（自带 Cargo.lock），产物落在
-      # web/src-tauri/target/<target>/release/bundle/ 下。
+      - uses: actions/cache@v4
+        with:
+          path: target/playwright-cache
+          key: pw-v1-${{ matrix.target }}-${{ env.FLOW_BROWSER_PROFILE }}-${{ hashFiles('custom-nodes/playwright/runtime/package-lock.json') }}
+
+      - name: 安装 Linux 浏览器测试依赖
+        if: runner.os == 'Linux'
+        working-directory: custom-nodes/playwright/runtime
+        run: |
+          npm ci --ignore-scripts --no-bin-links
+          browsers=chromium
+          if [ "$FLOW_BROWSER_PROFILE" = full ]; then browsers="chromium firefox webkit"; fi
+          node node_modules/playwright/cli.js install-deps $browsers
+
+      # beforeBuildCommand 统一构建 sidecar 和浏览器资源。
       - name: 构建 Tauri 应用
         working-directory: web
         run: npm run build:desktop -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-
-      # 打包契约：随包内置的自定义节点与 flow-executor 必须同目录——
-      # 自动授权只看执行文件的兄弟目录（bundled_identity）。sidecar 的落点
-      # 由 Tauri 按平台决定，所以断言以产物为准，落点一变就在这里拦住。
-      - name: 断言内置自定义节点与执行器同目录
-        shell: bash
-        run: |
-          set -euo pipefail
-          BUNDLE="web/src-tauri/target/${{ matrix.target }}/release/bundle"
-          FAIL=0
-          check() { # $1=二进制目录 $2=后缀 $3=资源目录
-            for bin in flow-executor flow-harness-node flow-llm-node flow-playwright-node flow-playwright-js; do
-              if [ ! -f "$1/$bin$2" ]; then echo "::error::缺少 $1/$bin$2"; FAIL=1; fi
-            done
-            test -f "$3/playwright/runtime/wrapper.js"
-            test -f "$3/playwright/runtime/node_modules/playwright/cli.js"
-            if [ "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}" ]; then
-              "$1/flow-playwright-js$2" "$3/playwright/runtime/node_modules/playwright/cli.js" --version
-            fi
-          }
-          case "${{ runner.os }}" in
-            macOS)
-              CONTENTS="$BUNDLE/macos/Flow.app/Contents"
-              check "$CONTENTS/MacOS" "" "$CONTENTS/Resources" ;;
-            Windows)
-              DIR="web/src-tauri/target/${{ matrix.target }}/release"
-              check "$DIR" ".exe" "$DIR" ;;
-            Linux)
-              # AppImage：解开 squashfs 看 usr/bin
-              IMG=$(find "$BUNDLE/appimage" -name '*.AppImage' | head -n1)
-              [ -n "$IMG" ] || { echo "::error::没有 AppImage 产物"; exit 1; }
-              rm -rf squashfs-root && "$(pwd)/$IMG" --appimage-extract >/dev/null
-              check squashfs-root/usr/bin "" squashfs-root/usr/lib/Flow
-              rm -rf squashfs-root
-              DEB=$(find "$BUNDLE/deb" -name '*.deb' | head -n1)
-              [ -n "$DEB" ] || { echo "::error::没有 deb 产物"; exit 1; }
-              dpkg-deb -x "$DEB" unpacked-deb
-              check unpacked-deb/usr/bin "" unpacked-deb/usr/lib/Flow ;;
-          esac
-          exit "$FAIL"
 
       - name: 打包 zip（macOS）
         if: runner.os == 'macOS'
@@ -237,6 +212,10 @@ jobs:
           $hash = (Get-FileHash "staging/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File -Encoding ascii "staging/$name.sha256"
 
+      - name: 从实际成品运行内置浏览器
+        shell: bash
+        run: bash scripts/check-desktop-bundles.sh ${{ matrix.target }}
+
       - name: 打包 zip（Linux）
         if: runner.os == 'Linux'
         run: |
@@ -273,11 +252,8 @@ jobs:
           digest = hashlib.sha256(output.read_bytes()).hexdigest()
           output.with_suffix('.zip.sha256').write_text(f'{digest}  {output.name}\n', encoding='ascii')
           PY
-          # Intel runner 无法启动交叉编译的 arm64 节点。
-          if [ "${{ matrix.name }}" != macos-aarch64 ]; then
-            node "$DIR/setup.cjs"
-            test -s "$DIR/chromium.workflow.json"
-          fi
+          node "$DIR/setup.cjs"
+          test -s "$DIR/chromium.workflow.json"
 
       - name: 上传 Playwright 节点包
         if: needs.prepare.outputs.verify_only != 'true'

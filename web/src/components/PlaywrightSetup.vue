@@ -136,8 +136,10 @@ function allow() {
             <option value="firefox">Firefox</option>
             <option value="webkit">WebKit</option>
           </select>
-          <AppButton :disabled="busy" @click="prepare">准备 {{ browser }}</AppButton>
-          <span class="text-xs text-muted-foreground">先自检，缺少浏览器时联网下载</span>
+          <AppButton :disabled="busy" @click="prepare">检查 {{ browser }}</AppButton>
+          <span class="text-xs text-muted-foreground"
+            >Chromium 可直接离线运行，Firefox 和 WebKit 需 Full 版</span
+          >
         </div>
         <template v-if="props.browser">
           <p v-if="permissions && permissions.mode !== 'execute'">

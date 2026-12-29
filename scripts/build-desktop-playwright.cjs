@@ -27,7 +27,7 @@ fs.mkdirSync(cache, { recursive: true });
 const valid = file => fs.existsSync(file) && createHash('sha256').update(fs.readFileSync(file)).digest('hex') === digest;
 if (!valid(archive)) {
   const tmp = archive + '.' + process.pid;
-  execFileSync('curl', ['-fSL', '--retry', '3', '-o', tmp, 'https://nodejs.org/dist/' + version + '/' + name], { stdio: 'inherit' });
+  execFileSync('curl', ['-fSL', '--retry', '6', '-o', tmp, 'https://nodejs.org/dist/' + version + '/' + name], { stdio: 'inherit' });
   if (!valid(tmp)) throw new Error('Node.js SHA-256 校验失败：' + name);
   fs.renameSync(tmp, archive);
 }
@@ -39,3 +39,4 @@ const resources = path.join(bin, 'playwright');
 stageRuntime(path.join(resources, 'runtime'));
 fs.copyFileSync(path.join(cache, folder, 'LICENSE'), path.join(resources, 'NODE-LICENSE.txt'));
 fs.copyFileSync(path.join(cache, folder, binary), path.join(bin, 'flow-playwright-js-' + target + (windows ? '.exe' : '')));
+require('./build-desktop-browsers.cjs').build(resources, platform, version, target);
