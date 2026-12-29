@@ -101,8 +101,10 @@ async function main() {
     if (desktop) {
       const { resolveBrowsers, privateBrowser } = require('./desktop.cjs');
       const cache = resolveBrowsers(__dirname, browserName);
-      process.env.PLAYWRIGHT_BROWSERS_PATH = process.platform === 'linux' && browserName !== 'chromium'
-        ? privateBrowser(cache, browserName) : cache;
+      const isolate = process.platform === 'win32' ||
+        (process.platform === 'linux' && browserName !== 'chromium');
+      process.env.PLAYWRIGHT_BROWSERS_PATH = isolate
+        ? privateBrowser(cache, browserName, headless) : cache;
     }
     playwright = require('./node_modules/playwright');
   } catch (error) {

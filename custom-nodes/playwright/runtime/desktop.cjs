@@ -102,22 +102,25 @@ function resolveBrowsers(runtime, browser, cache) {
   }
 }
 
-// Firefox can write beside its executable on Linux. Give mutable engines
-// private copies so concurrent launches never modify the verified cache.
-function privateBrowser(dir, browser) {
+// Windows Chromium and Linux Firefox can write next to their executables.
+// Copy only the selected engine, keeping the verified tree immutable.
+function privateBrowser(dir, browser, headless = true) {
   const entries = fs.readdirSync(dir);
-  const engines = entries.filter(name => name.startsWith(browser + '-') || name.startsWith(browser + '_'));
-  if (engines.length !== 1) throw new Error('缺少唯一的浏览器目录：' + browser);
+  const engine = browser === 'chromium' && headless ? 'chromium_headless_shell' : browser;
+  const engines = entries.filter(name => name.startsWith(engine + '-') ||
+    (name.startsWith(engine + '_') && name.includes('_special-')));
+  if (engines.length !== 1) throw new Error('缺少唯一的浏览器目录：' + engine);
   // Linux MiniBrowser's launcher splits its own pathname on whitespace.
   // Only relocate its disposable copy, leaving FLOW_HOME and the verified tree intact.
   let parent = path.dirname(dir);
-  if (browser === 'webkit' && /\s/.test(parent)) {
+  if (process.platform === 'linux' && browser === 'webkit' && /\s/.test(parent)) {
     parent = /\s/.test(os.tmpdir()) ? '/tmp' : os.tmpdir();
   }
   const tmp = fs.mkdtempSync(path.join(parent, '.session-'));
   const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   try {
-    for (const name of [...engines, ...entries.filter(item => item.startsWith('ffmpeg-'))]) {
+    const helpers = entries.filter(name => name.startsWith('ffmpeg-') || name.startsWith('winldd-'));
+    for (const name of [...engines, ...helpers]) {
       fs.cpSync(path.join(dir, name), path.join(tmp, name), {
         recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
       });

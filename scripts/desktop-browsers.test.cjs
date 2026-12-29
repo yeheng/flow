@@ -97,3 +97,34 @@ test('Linux WebKit launcher receives a whitespace-free path even with a spaced T
     assert.doesNotMatch(session, /\s/);
     assert.equal(fs.existsSync(session), false);
   });
+
+test('Chromium repeats headless and headed launches without mutating the verified Windows layout', t => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'Flow 离线 '));
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  const dir = path.join(cache, 'verified');
+  const shell = 'chromium_headless_shell-1259';
+  const full = 'chromium-1259';
+  for (const name of [shell, full, 'ffmpeg-1013', 'winldd-1007']) {
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+    fs.writeFileSync(path.join(dir, name, 'bin.exe'), 'original');
+  }
+  const before = treeDigest(dir);
+  const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
+  for (const mode of ['headless', 'headless', 'headed']) {
+    const tmp = require('node:child_process').execFileSync(process.execPath, ['-e', `
+      const tmp = require(process.argv[1]).privateBrowser(process.argv[2], 'chromium', process.argv[3] === 'headless');
+      const expected = process.argv[3] === 'headless' ? process.argv[4] : process.argv[5];
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      assert.deepEqual(fs.readdirSync(tmp).sort(), [expected, 'ffmpeg-1013', 'winldd-1007']);
+      for (const name of fs.readdirSync(tmp)) {
+        assert.equal(fs.readFileSync(tmp + '/' + name + '/bin.exe', 'utf8'), 'original');
+        fs.writeFileSync(tmp + '/' + name + '/bin.exe', 'modified');
+        fs.writeFileSync(tmp + '/' + name + '/debug.log', 'runtime output');
+      }
+      process.stdout.write(tmp);
+    `, helper, dir, mode, shell, full], { encoding: 'utf8' });
+    assert.equal(fs.existsSync(tmp), false);
+    assert.equal(treeDigest(dir), before);
+  }
+});
