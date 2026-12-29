@@ -99,8 +99,10 @@ async function main() {
     // Playwright resolves its registry at require time. Override inherited caches
     // only for the bundled interpreter, including the --check path.
     if (desktop) {
-      process.env.PLAYWRIGHT_BROWSERS_PATH =
-        require('./desktop.cjs').resolveBrowsers(__dirname, browserName);
+      const { resolveBrowsers, privateBrowser } = require('./desktop.cjs');
+      const cache = resolveBrowsers(__dirname, browserName);
+      process.env.PLAYWRIGHT_BROWSERS_PATH = process.platform === 'linux' && browserName !== 'chromium'
+        ? privateBrowser(cache, browserName) : cache;
     }
     playwright = require('./node_modules/playwright');
   } catch (error) {

@@ -55,3 +55,27 @@ test('offline archive round trip, version isolation and tamper checks', t => {
     assert.throws(build, /External browser link/);
   }
 });
+
+test('Linux browser writes stay in a disposable session, including concurrent launches',
+  { skip: process.platform !== 'linux' }, t => {
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-cache-'));
+    t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+    const dir = path.join(cache, 'verified');
+    for (const name of ['firefox-1', 'webkit-2', 'ffmpeg-3']) {
+      fs.mkdirSync(path.join(dir, name), { recursive: true });
+      fs.writeFileSync(path.join(dir, name, 'bin'), 'data', { mode: 0o755 });
+    }
+    const before = treeDigest(dir);
+    const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
+    require('node:child_process').execFileSync(process.execPath, ['-e', `
+      const { privateBrowser } = require(process.argv[1]);
+      const a = privateBrowser(process.argv[2], 'firefox');
+      const b = privateBrowser(process.argv[2], 'firefox');
+      const fs = require('node:fs');
+      fs.writeFileSync(a + '/firefox-1/bin', 'changed');
+      fs.accessSync(b + '/ffmpeg-3/bin', fs.constants.X_OK);
+      require('node:assert/strict').equal(fs.readFileSync(b + '/firefox-1/bin', 'utf8'), 'data');
+    `, helper, dir]);
+    assert.deepEqual(fs.readdirSync(cache), ['verified']);
+    assert.equal(treeDigest(dir), before);
+  });

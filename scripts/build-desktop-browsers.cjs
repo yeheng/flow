@@ -17,7 +17,7 @@ function pack(resources, dir, info) {
   const runtime = path.join(resources, 'runtime');
   const archive = path.join(resources, 'browsers.tar.gz');
   const tree = treeDigest(dir);
-  tar(['-czf', archive, '-C', dir, '.']);
+  tar('create', archive, dir);
   const manifest = {
     schema: 1, platform: process.platform, arch: process.arch, ...info,
     playwright: require(path.join(runtime, 'node_modules/playwright/package.json')).version,

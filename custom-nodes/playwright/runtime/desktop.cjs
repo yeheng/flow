@@ -48,10 +48,21 @@ function treeDigest(root) {
   return hash.digest('hex');
 }
 
-function tar(args) {
+function tar(mode, archive, cwd) {
   const tool = process.platform === 'win32'
     ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
-  execFileSync(tool, args, { windowsHide: true, env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  // Windows tar can lose Unicode paths in argv. Let Node open both paths
+  // and pass only ASCII options plus an inherited binary file handle.
+  const create = mode === 'create';
+  const fd = fs.openSync(archive, create ? 'w' : 'r');
+  try {
+    execFileSync(tool, create ? ['-czf', '-', '.'] : ['-xzf', '-'], {
+      cwd, windowsHide: true, env: { ...process.env, COPYFILE_DISABLE: '1' },
+      stdio: create ? ['ignore', fd, 'pipe'] : [fd, 'ignore', 'pipe'],
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function resolveBrowsers(runtime, browser, cache) {
@@ -76,7 +87,7 @@ function resolveBrowsers(runtime, browser, cache) {
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
   const tmp = fs.mkdtempSync(path.join(cache, '.extract-'));
   try {
-    tar(['-xzf', archive, '-C', tmp]);
+    tar('extract', archive, tmp);
     verify(tmp);
     try {
       fs.renameSync(tmp, dir);
@@ -91,4 +102,26 @@ function resolveBrowsers(runtime, browser, cache) {
   }
 }
 
-module.exports = { digest, treeDigest, tar, resolveBrowsers };
+// Firefox can write beside its executable on Linux. Give mutable engines
+// private copies so concurrent launches never modify the verified cache.
+function privateBrowser(dir, browser) {
+  const entries = fs.readdirSync(dir);
+  const engines = entries.filter(name => name.startsWith(browser + '-') || name.startsWith(browser + '_'));
+  if (engines.length !== 1) throw new Error('缺少唯一的浏览器目录：' + browser);
+  const tmp = fs.mkdtempSync(path.join(path.dirname(dir), '.session-'));
+  const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    for (const name of [...engines, ...entries.filter(item => item.startsWith('ffmpeg-'))]) {
+      fs.cpSync(path.join(dir, name), path.join(tmp, name), {
+        recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
+      });
+    }
+    process.once('exit', cleanup);
+    return tmp;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+module.exports = { digest, treeDigest, tar, resolveBrowsers, privateBrowser };
