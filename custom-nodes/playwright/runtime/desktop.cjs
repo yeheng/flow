@@ -108,7 +108,13 @@ function privateBrowser(dir, browser) {
   const entries = fs.readdirSync(dir);
   const engines = entries.filter(name => name.startsWith(browser + '-') || name.startsWith(browser + '_'));
   if (engines.length !== 1) throw new Error('缺少唯一的浏览器目录：' + browser);
-  const tmp = fs.mkdtempSync(path.join(path.dirname(dir), '.session-'));
+  // Linux MiniBrowser's launcher splits its own pathname on whitespace.
+  // Only relocate its disposable copy, leaving FLOW_HOME and the verified tree intact.
+  let parent = path.dirname(dir);
+  if (browser === 'webkit' && /\s/.test(parent)) {
+    parent = /\s/.test(os.tmpdir()) ? '/tmp' : os.tmpdir();
+  }
+  const tmp = fs.mkdtempSync(path.join(parent, '.session-'));
   const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   try {
     for (const name of [...engines, ...entries.filter(item => item.startsWith('ffmpeg-'))]) {

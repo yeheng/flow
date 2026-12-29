@@ -11,6 +11,9 @@ test('only build native profiles', () => {
   const native = process.platform + '-' + process.arch;
   assert.deepEqual(plan(native, 'standard'), ['chromium']);
   assert.deepEqual(plan(native, 'full'), ['chromium', 'firefox', 'webkit']);
+  const dist = native.replace(/^win32-/, 'win-');
+  assert.deepEqual(plan(dist, 'standard'), ['chromium']);
+  assert.throws(() => plan('win-' + (process.arch === 'x64' ? 'arm64' : 'x64'), 'standard'), /native/);
   assert.throws(() => plan('wrong-arch', 'standard'), /native/);
   assert.throws(() => plan(native, 'typo'), /PROFILE/);
 });
@@ -78,4 +81,19 @@ test('Linux browser writes stay in a disposable session, including concurrent la
     `, helper, dir]);
     assert.deepEqual(fs.readdirSync(cache), ['verified']);
     assert.equal(treeDigest(dir), before);
+  });
+
+test('Linux WebKit launcher receives a whitespace-free path even with a spaced TMPDIR',
+  { skip: process.platform !== 'linux' }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Flow 离线 '));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, 'webkit-2405'));
+    const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
+    const session = require('node:child_process').execFileSync(process.execPath, ['-e', `
+      const tmp = require(process.argv[1]).privateBrowser(process.argv[2], 'webkit');
+      require('node:fs').accessSync(tmp + '/webkit-2405');
+      process.stdout.write(tmp);
+    `, helper, dir], { env: { ...process.env, TMPDIR: dir }, encoding: 'utf8' });
+    assert.doesNotMatch(session, /\s/);
+    assert.equal(fs.existsSync(session), false);
   });

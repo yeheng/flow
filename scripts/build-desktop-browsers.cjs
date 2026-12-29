@@ -6,7 +6,8 @@ const helper = '../custom-nodes/playwright/runtime/desktop.cjs';
 const { digest, treeDigest, tar } = require(helper);
 
 function plan(platform, profile) {
-  if (platform !== process.platform + '-' + process.arch)
+  // Node distribution names use win-x64, process.platform reports win32.
+  if (platform.replace(/^win-/, 'win32-') !== process.platform + '-' + process.arch)
     throw new Error('Playwright requires a native runner for ' + platform);
   if (profile === 'standard') return ['chromium'];
   if (profile === 'full') return ['chromium', 'firefox', 'webkit'];
