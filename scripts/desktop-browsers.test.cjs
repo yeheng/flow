@@ -110,21 +110,32 @@ test('Chromium repeats headless and headed launches without mutating the verifie
   }
   const before = treeDigest(dir);
   const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
+  const fixture = path.join(cache, 'launch.cjs');
+  fs.writeFileSync(fixture, `
+    const [helper, dir, mode, expected] = process.argv.slice(2);
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const assert = require('node:assert/strict');
+    const tmp = require(helper).privateBrowser(dir, 'chromium', mode === 'headless');
+    assert.deepEqual(fs.readdirSync(tmp).sort(), [expected, 'ffmpeg-1013', 'winldd-1007']);
+    for (const name of fs.readdirSync(tmp)) {
+      const file = path.join(tmp, name, 'bin.exe');
+      assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+      fs.writeFileSync(file, 'modified');
+      fs.writeFileSync(path.join(tmp, name, 'debug.log'), 'runtime output');
+    }
+    process.stdout.write(tmp);
+  `);
   for (const mode of ['headless', 'headless', 'headed']) {
-    const tmp = require('node:child_process').execFileSync(process.execPath, ['-e', `
-      const tmp = require(process.argv[1]).privateBrowser(process.argv[2], 'chromium', process.argv[3] === 'headless');
-      const expected = process.argv[3] === 'headless' ? process.argv[4] : process.argv[5];
-      const fs = require('node:fs');
-      const assert = require('node:assert/strict');
-      assert.deepEqual(fs.readdirSync(tmp).sort(), [expected, 'ffmpeg-1013', 'winldd-1007']);
-      for (const name of fs.readdirSync(tmp)) {
-        assert.equal(fs.readFileSync(tmp + '/' + name + '/bin.exe', 'utf8'), 'original');
-        fs.writeFileSync(tmp + '/' + name + '/bin.exe', 'modified');
-        fs.writeFileSync(tmp + '/' + name + '/debug.log', 'runtime output');
-      }
-      process.stdout.write(tmp);
-    `, helper, dir, mode, shell, full], { encoding: 'utf8' });
-    assert.equal(fs.existsSync(tmp), false);
+    const expected = mode === 'headless' ? shell : full;
+    const child = require('node:child_process').spawnSync(process.execPath,
+      [fixture, helper, dir, mode, expected], { encoding: 'utf8' });
+    if (child.error) throw child.error;
+    assert.equal(child.status, 0, JSON.stringify({ mode, status: child.status,
+      signal: child.signal, stderr: child.stderr, stdout: child.stdout }));
+    assert.equal(path.dirname(child.stdout), cache);
+    assert.equal(fs.existsSync(child.stdout), false);
+    assert.deepEqual(fs.readdirSync(cache).sort(), ['launch.cjs', 'verified']);
     assert.equal(treeDigest(dir), before);
   }
 });

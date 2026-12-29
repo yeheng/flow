@@ -122,7 +122,9 @@ function privateBrowser(dir, browser, headless = true) {
     const helpers = entries.filter(name => name.startsWith('ffmpeg-') || name.startsWith('winldd-'));
     for (const name of [...engines, ...helpers]) {
       fs.cpSync(path.join(dir, name), path.join(tmp, name), {
-        recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
+        recursive: true, verbatimSymlinks: true,
+        // Request copy-on-write only on Linux. Windows sessions use normal copies.
+        mode: process.platform === 'linux' ? fs.constants.COPYFILE_FICLONE : 0,
       });
     }
     process.once('exit', cleanup);

@@ -178,7 +178,7 @@ jobs:
         run: cargo test -p flow-custom-node-sdk -p flow-harness-protocol -p flow-harness-node -p flow-llm-node -p flow-playwright-node --all-targets --locked
 
   # macOS ARM64 运行器容量不足时，任务尚未启动就会被取消。
-  # 插件测试、发行包和桌面端统一使用 Intel 运行器，ARM64 产物交叉编译。
+  # 插件测试与服务端构建使用 Intel 运行器。桌面浏览器必须在目标架构上实测。
   plugin-test-macos:
     name: plugin crates (macos-26-intel)
     runs-on: macos-26-intel
@@ -433,7 +433,7 @@ jobs:
       matrix:
         include:
           - name: macos-aarch64
-            runner: macos-26
+            runner: macos-15
             target: aarch64-apple-darwin
             bundles: app
           - name: macos-x86_64
