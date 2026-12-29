@@ -102,6 +102,23 @@ function resolveBrowsers(runtime, browser, cache) {
   }
 }
 
+// Avoid the native recursive cpSync path on Windows. Walk the verified tree
+// without following links and never share writable files with the cache.
+function copySessionEntry(src, dst) {
+  const stat = fs.lstatSync(src);
+  if (stat.isDirectory()) {
+    fs.mkdirSync(dst);
+    for (const name of fs.readdirSync(src)) {
+      copySessionEntry(path.join(src, name), path.join(dst, name));
+    }
+  } else if (stat.isFile()) {
+    const flags = process.platform === 'linux' ? fs.constants.COPYFILE_FICLONE : 0;
+    fs.copyFileSync(src, dst, flags);
+  } else if (stat.isSymbolicLink()) {
+    fs.symlinkSync(fs.readlinkSync(src), dst);
+  } else throw new Error('Invalid browser entry: ' + src);
+}
+
 // Windows Chromium and Linux Firefox can write next to their executables.
 // Copy only the selected engine, keeping the verified tree immutable.
 function privateBrowser(dir, browser, headless = true) {
@@ -121,11 +138,7 @@ function privateBrowser(dir, browser, headless = true) {
   try {
     const helpers = entries.filter(name => name.startsWith('ffmpeg-') || name.startsWith('winldd-'));
     for (const name of [...engines, ...helpers]) {
-      fs.cpSync(path.join(dir, name), path.join(tmp, name), {
-        recursive: true, verbatimSymlinks: true,
-        // Request copy-on-write only on Linux. Windows sessions use normal copies.
-        mode: process.platform === 'linux' ? fs.constants.COPYFILE_FICLONE : 0,
-      });
+      copySessionEntry(path.join(dir, name), path.join(tmp, name));
     }
     process.once('exit', cleanup);
     return tmp;

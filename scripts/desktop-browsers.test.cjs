@@ -68,6 +68,7 @@ test('Linux browser writes stay in a disposable session, including concurrent la
       fs.mkdirSync(path.join(dir, name), { recursive: true });
       fs.writeFileSync(path.join(dir, name, 'bin'), 'data', { mode: 0o755 });
     }
+    fs.symlinkSync('bin', path.join(dir, 'firefox-1', 'link'));
     const before = treeDigest(dir);
     const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
     require('node:child_process').execFileSync(process.execPath, ['-e', `
@@ -75,6 +76,7 @@ test('Linux browser writes stay in a disposable session, including concurrent la
       const a = privateBrowser(process.argv[2], 'firefox');
       const b = privateBrowser(process.argv[2], 'firefox');
       const fs = require('node:fs');
+      require('node:assert/strict').equal(fs.readlinkSync(a + '/firefox-1/link'), 'bin');
       fs.writeFileSync(a + '/firefox-1/bin', 'changed');
       fs.accessSync(b + '/ffmpeg-3/bin', fs.constants.X_OK);
       require('node:assert/strict').equal(fs.readFileSync(b + '/firefox-1/bin', 'utf8'), 'data');
@@ -107,6 +109,8 @@ test('Chromium repeats headless and headed launches without mutating the verifie
   for (const name of [shell, full, 'ffmpeg-1013', 'winldd-1007']) {
     fs.mkdirSync(path.join(dir, name), { recursive: true });
     fs.writeFileSync(path.join(dir, name, 'bin.exe'), 'original');
+    fs.mkdirSync(path.join(dir, name, '资源 files'));
+    fs.writeFileSync(path.join(dir, name, '资源 files', 'data.bin'), 'payload');
   }
   const before = treeDigest(dir);
   const helper = require.resolve('../custom-nodes/playwright/runtime/desktop.cjs');
@@ -116,10 +120,15 @@ test('Chromium repeats headless and headed launches without mutating the verifie
     const fs = require('node:fs');
     const path = require('node:path');
     const assert = require('node:assert/strict');
+    fs.writeSync(2, 'creating private browser');
     const tmp = require(helper).privateBrowser(dir, 'chromium', mode === 'headless');
+    fs.writeSync(2, ' checking private browser');
     assert.deepEqual(fs.readdirSync(tmp).sort(), [expected, 'ffmpeg-1013', 'winldd-1007']);
     for (const name of fs.readdirSync(tmp)) {
       const file = path.join(tmp, name, 'bin.exe');
+      const data = path.join(tmp, name, '资源 files', 'data.bin');
+      assert.equal(fs.readFileSync(data, 'utf8'), 'payload');
+      fs.unlinkSync(data);
       assert.equal(fs.readFileSync(file, 'utf8'), 'original');
       fs.writeFileSync(file, 'modified');
       fs.writeFileSync(path.join(tmp, name, 'debug.log'), 'runtime output');

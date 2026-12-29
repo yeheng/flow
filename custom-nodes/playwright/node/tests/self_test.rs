@@ -29,15 +29,22 @@ fn plugin_bin() -> PathBuf {
 }
 
 fn fixture() -> tempfile::TempDir {
+    let binary = plugin_bin();
+    // On Linux a parallel fork can briefly inherit the writable copy's fd,
+    // causing exec to fail with ETXTBSY. Link the completed Cargo binary on
+    // the same filesystem, preserving each fixture's own current_exe() path.
+    #[cfg(target_os = "linux")]
+    let dir = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
+    #[cfg(not(target_os = "linux"))]
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("bin")).unwrap();
     std::fs::create_dir(root.join("runtime")).unwrap();
-    std::fs::copy(
-        plugin_bin(),
-        root.join("bin").join(plugin_bin().file_name().unwrap()),
-    )
-    .unwrap();
+    let entry = root.join("bin").join(binary.file_name().unwrap());
+    #[cfg(target_os = "linux")]
+    std::fs::hard_link(binary, entry).unwrap();
+    #[cfg(not(target_os = "linux"))]
+    std::fs::copy(binary, entry).unwrap();
     std::fs::write(
         root.join("custom-node.toml"),
         include_str!("../custom-node.toml"),
@@ -200,6 +207,27 @@ fn error_code_and_message(message: &Message) -> (i64, String) {
         }
         other => panic!("expected response: {other:?}"),
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn parallel_fixtures_share_only_the_finished_executable() {
+    use std::os::unix::fs::MetadataExt;
+
+    let first = fixture();
+    let second = fixture();
+    assert_ne!(first.path(), second.path());
+    let binary = plugin_bin();
+    let original = binary.metadata().unwrap();
+    for dir in [&first, &second] {
+        let entry = dir.path().join("bin").join(binary.file_name().unwrap());
+        let linked = entry.metadata().unwrap();
+        assert_eq!(linked.dev(), original.dev());
+        assert_eq!(linked.ino(), original.ino());
+    }
+    let (a, b) = tokio::join!(open_plugin(first.path()), open_plugin(second.path()));
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
 }
 
 #[tokio::test]
