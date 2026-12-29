@@ -28,7 +28,8 @@ try {
   delete env.PATH;
   delete env.Path;
   env.PATH = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin';
-  for (const browser of meta.browsers) {
+  // Re-check the cache after all engines have written their host markers.
+  for (const browser of [...meta.browsers, 'chromium']) {
     execFileSync(exe('flow-playwright-node'), ['--check', browser], {
       cwd: home, env, stdio: 'inherit', timeout: 120000,
     });

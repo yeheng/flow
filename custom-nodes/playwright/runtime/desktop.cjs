@@ -20,7 +20,7 @@ function digest(file, buf = Buffer.allocUnsafe(512 * 1024)) {
   }
 }
 
-// Include every entry (including extra libraries), relative link and executable
+// Include every file (including extra libraries), relative link and executable
 // bit. Never descend through symlinks. Ignore mtimes and platform umasks.
 function treeDigest(root) {
   const hash = createHash('sha256');
@@ -29,7 +29,7 @@ function treeDigest(root) {
     const file = path.join(root, rel);
     const stat = fs.lstatSync(file);
     if (stat.isDirectory()) {
-      hash.update(JSON.stringify([rel, 'dir']));
+      // Chromium may create empty locales directories. File paths already bind parents.
       for (const name of fs.readdirSync(file).sort()) visit(path.join(rel, name));
     } else if (stat.isFile()) {
       // Playwright refreshes this empty host-specific marker on launch.

@@ -34,7 +34,12 @@ test('offline archive round trip, version isolation and tamper checks', t => {
   assert.throws(() => resolveBrowsers(runtime, 'webkit', cache), /Full/);
   const first = resolve();
   fs.writeFileSync(path.join(first, 'DEPENDENCIES_VALIDATED'), '');
+  fs.mkdirSync(path.join(first, 'locales'));
   assert.equal(resolve(), first);
+  const extra = path.join(first, 'locales', 'extra');
+  fs.writeFileSync(extra, 'unexpected');
+  assert.throws(resolve, /校验失败/);
+  fs.unlinkSync(extra);
   assert.equal(treeDigest(first), treeDigest(source));
   fs.writeFileSync(path.join(first, 'browser'), 'xx');
   assert.throws(resolve, /校验失败/);

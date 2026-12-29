@@ -11,9 +11,7 @@ case "$target" in
     codesign --verify --deep --strict "$bundle/macos/Flow.app"
     check_bundle "$contents/MacOS" "$contents/Resources" ;;
   *-windows-msvc)
-    # This runs after the portable zip is produced.
-    pwsh -NoProfile -Command 'Expand-Archive -Path "staging/*-portable.zip" -DestinationPath unpacked-portable'
-    check_bundle unpacked-portable unpacked-portable ;;
+    pwsh -NoProfile -File scripts/check-windows-bundles.ps1 -Target "$target" ;;
   *-linux-gnu)
     img=$(find "$bundle/appimage" -name '*.AppImage' -print -quit)
     deb=$(find "$bundle/deb" -name '*.deb' -print -quit)
@@ -23,7 +21,7 @@ case "$target" in
     dpkg-deb -x "$deb" unpacked-deb
     for dir in squashfs-root unpacked-deb; do
       sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" \
-        env FLOW_BROWSER_PROFILE="$FLOW_BROWSER_PROFILE" xvfb-run -a "$(command -v node)" \
+        env HOME="$HOME" FLOW_BROWSER_PROFILE="$FLOW_BROWSER_PROFILE" xvfb-run -a "$(command -v node)" \
         scripts/verify-desktop-runtime.cjs "$dir/usr/bin" "$dir/usr/lib/Flow" "$target"
       rm -rf "$dir"
     done ;;

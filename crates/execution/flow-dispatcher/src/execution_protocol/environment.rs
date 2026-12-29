@@ -32,6 +32,11 @@ pub const EXECUTOR_ENV_WHITELIST: &[&str] = &[
     "XDG_DATA_HOME",
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
+    // 有头浏览器使用当前用户的 X11 / XWayland 显示和认证文件路径。
+    #[cfg(target_os = "linux")]
+    "DISPLAY",
+    #[cfg(target_os = "linux")]
+    "XAUTHORITY",
     // 自带节点进程的入口覆盖，允许旧变量继续透传。
     "FLOW_HARNESS_NODE_BIN",
     "FLOW_LLM_NODE_BIN",
