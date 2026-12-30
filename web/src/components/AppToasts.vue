@@ -22,7 +22,8 @@ import { dismissToast, toasts } from "../state/toast";
 <style scoped>
 .toasts {
   position: fixed;
-  top: 72px;
+  bottom: 20px;
+  pointer-events: none;
   right: 20px;
   z-index: 100;
   display: flex;
@@ -71,6 +72,7 @@ import { dismissToast, toasts } from "../state/toast";
 }
 
 .toast-close {
+  pointer-events: auto;
   border: none;
   background: none;
   color: var(--text3);

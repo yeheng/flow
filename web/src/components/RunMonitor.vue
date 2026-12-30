@@ -236,7 +236,12 @@ async function copyOutput(): Promise<void> {
 }
 
 async function onCancelRun(): Promise<void> {
-  if (!(await confirmDialog("确定取消该运行？", { danger: true }))) return;
+  const id = monitor.runId;
+  const owner = monitor.workflowId;
+  const canvas = editor.workflowId;
+  const name = editor.workflows?.find((w) => w.workflow_id === owner)?.name ?? owner ?? "";
+  if (!id || !(await confirmDialog(`确定取消「${name}」的运行 ${shortRunId(id)}？`, { danger: true }))) return;
+  if (canvas !== editor.workflowId || id !== monitor.runId || owner !== monitor.workflowId) return;
   await cancelRun();
 }
 

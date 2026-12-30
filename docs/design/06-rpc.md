@@ -164,10 +164,9 @@ audit 按 `lsn` + `audit_seq` 推进（含执行器审计事实与迟到的 `Lat
 本次判定（不是时钟抖动容错）；去重键 = **该触发时隙**的 RFC3339 时刻字符串
 （不是「下一次」触发时间——那只用于 schedule.list 的展示字段）。
 
-**错过的时隙只补最近一次**：每次 tick 只判定「now 之前最近的一个时隙」，
-服务停机跨越多个时隙时，中间的时隙**静默跳过**，不追补、不告警。这是有意的
-策略（停机重启后一次性追补会造成触发雪崩），`active_since` 之前的历史时隙同理
-不算触发。需要逐次补跑语义的场景应使用 webhook/invoke 外部驱动，而不是 cron。
+启用定时任务前必须先发布工作流。`schedule.create` 和 `schedule.update` 的可选参数 `catch_up` 控制错过时隙的处理。缺省 `latest` 只补最近一次，`skip` 仅接受未满一分钟的时隙，`last3` 按时间从早到晚提交最近三个时隙中尚未触发的任务。提交顺序不保证完成顺序。修改表达式、调整策略或重新启用都会重置 `active_since`。每个时隙仍受持久化触发水位约束。`schedule.list` 返回上次成功提交的时隙 `last_fire_at` 和最近一次扫描的启动错误 `last_error`，运行完成情况请查看运行记录。
+
+**手动试运行**　管理员调用 `run.start` 时可显式传 `preview: true` 和已保存的根工作流 `version`。子流程仍须发布。试运行具备真实副作用，沿用执行授权和输入校验。查询回执使用 `run.start:manual:preview` 和原始 `request_id`，普通手动运行仍使用 `run.start:manual:`。
 
 **webhook**（`POST /hooks/{id}`）：Bearer 这个 webhook 自己的调用密钥（服务端只存
 摘要）+ `Idempotency-Key`（≤128 字节）、body ≤ 8 MiB。管理令牌暂时还能用，每次记

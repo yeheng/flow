@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
-import { confirmDiscardIfDirty, dirty, editor, refreshWorkflows } from "../state/editor";
+import { clearCanvas, confirmDiscardIfDirty, dirty, editor, refreshWorkflows } from "../state/editor";
 import { capabilityActionLabel, nodeTypeLabel } from "../state/labels";
 import { staleGuard } from "../state/stale";
 import type { EffectiveCapability, PermissionsEffective } from "../types";
@@ -74,10 +74,13 @@ function hasEditorDraft(): boolean {
   return editor.workflowId === props.workflowId && dirty.value;
 }
 
-onBeforeRouteLeave((to) => to.path === editRoute.value.path ||
-  !hasEditorDraft() || confirmDiscardIfDirty());
-onBeforeRouteUpdate((to) => to.params.id === props.workflowId ||
-  !hasEditorDraft() || confirmDiscardIfDirty());
+async function leaveWorkflow() {
+  if (hasEditorDraft() && !(await confirmDiscardIfDirty())) return false;
+  if (editor.workflowId === props.workflowId) clearCanvas();
+  return true;
+}
+onBeforeRouteLeave((to) => to.path === editRoute.value.path || leaveWorkflow());
+onBeforeRouteUpdate((to) => to.params.id === props.workflowId || leaveWorkflow());
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
   if (!hasEditorDraft()) return;

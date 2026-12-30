@@ -191,6 +191,8 @@ pub struct Schedule {
     pub workflow_id: String,
     /// 5 字段 cron 表达式，按本地时间解释。
     pub cron_expr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<String>,
     /// 触发时注入的输入载荷。
     pub input: Option<Value>,
     /// 是否启用；停用的调度不会产生 run。

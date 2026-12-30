@@ -96,3 +96,21 @@ it("leaves a directory installation alone", async () => {
   expect(panel.find("section").exists()).toBe(false);
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it("生成读取步骤保留选择器引号，不能借此自动授权或执行", async () => {
+  const panel = mount(PlaywrightSetup, { props: { pkg, browser: "chromium", empty: true } });
+  const [url, selector] = panel.findAll("input");
+  const insert = panel.findAll("button").find((b) => b.text() === "填入脚本")!;
+  await url!.setValue("file:///example");
+  await insert.trigger("click");
+  expect(panel.emitted("example")).toBeUndefined();
+  await url!.setValue("https://example.org/");
+  await selector!.setValue('a[title="新闻"]');
+  await insert.trigger("click");
+  const script = panel.emitted("example")?.[0]?.[0];
+  expect(script).toContain('page.goto("https://example.org/")');
+  expect(script).toContain(JSON.stringify('a[title="新闻"]'));
+  expect(editor.definitionOptions.permissions).toBeUndefined();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(grantCustomNode).not.toHaveBeenCalled();
+});

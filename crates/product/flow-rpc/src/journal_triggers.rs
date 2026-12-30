@@ -30,6 +30,8 @@ use std::sync::Arc;
 /// 产生一次 run；反过来说，时隙字符串也必须是**稳定**的，扫描器重启、
 /// 时钟回拨都不能让它变。
 pub async fn fire_due(backend: &JournalBackend, now: DateTime<Local>) {
+    let watermarks = backend.schedule_watermarks().await;
+    let mut errors = std::collections::BTreeMap::new();
     for config in backend.trigger_configs("schedule").await {
         // disabled 的 schedule 显式跳过：配置里的 enabled 是权威开关，
         // 不能因为「上次触发过」而误判。
@@ -45,36 +47,54 @@ pub async fn fire_due(backend: &JournalBackend, now: DateTime<Local>) {
             .parse::<cron_parser::Schedule>()
         else {
             // 坏 cron 的静默跳过曾让 schedule 永不触发且无迹可查——至少留一条日志。
+            errors.insert(id.to_owned(), "定时表达式无效，请编辑后重试".to_owned());
             tracing::warn!(schedule_id = %id, "schedule cron invalid; fire skipped");
             continue;
         };
-        // 向前挪 1 纳秒：取「now 之前最近的一个时隙」时必须包含 now 本身，
-        // 否则恰好落在时隙边界的那次触发会被推迟到下一个周期。
-        let Some(fire) = cron.previous_before(&(now + chrono::Duration::nanoseconds(1))) else {
-            continue;
-        };
-        // Older configurations have no activation timestamp; their creation time
-        // is the lower bound. Never interpret a historical cron slot as a new fire.
-        let active_since = config["active_since"]
+        let Some(since) = config["active_since"]
             .as_str()
             .or_else(|| config["created_at"].as_str())
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
-        // 生效时刻之前的时隙一律不算触发：刚创建的 schedule 若 cron 表达式
-        // 指向过去（例如每小时第 0 分而创建于第 30 分），补跑会造成「一上来
-        // 就触发一次」的历史时隙。
-        if active_since.is_none_or(|since| fire < since) {
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        else {
+            errors.insert(id.to_owned(), "缺少生效时间，请重新启用".to_owned());
             continue;
+        };
+        let policy = config["catch_up"].as_str().unwrap_or("latest");
+        // Include exact boundaries. Replay a bounded suffix oldest first, so advancing
+        // the durable watermark cannot hide an earlier failed start in this batch.
+        let mut cursor = now + chrono::Duration::nanoseconds(1);
+        let mut slots = Vec::new();
+        for _ in 0..if policy == "last3" { 3 } else { 1 } {
+            let Some(fire) = cron.previous_before(&cursor) else {
+                break;
+            };
+            if fire < since
+                || watermarks.get(id).is_some_and(|last| fire <= *last)
+                || (policy == "skip" && now - fire >= chrono::Duration::minutes(1))
+            {
+                break;
+            }
+            slots.push(fire.with_timezone(&Utc));
+            cursor = fire;
         }
-        // 去重身份用 UTC 化的时隙时刻字符串：同一时隙无论在哪个时区扫描，
-        // 得到的键都相同。
-        let key = fire.with_timezone(&Utc).to_rfc3339();
-        if let Err(error) = backend
-            .trigger_start("schedule", id, &key, Value::Null)
-            .await
-        {
-            tracing::warn!(schedule_id=%id,%error,"JSONL scheduled command did not become visible");
+        for fire in slots.into_iter().rev() {
+            if let Err(error) = backend
+                .trigger_start("schedule", id, &fire.to_rfc3339(), Value::Null)
+                .await
+            {
+                tracing::warn!(schedule_id=%id,%error,"JSONL scheduled command did not become visible");
+                errors.insert(
+                    id.to_owned(),
+                    format!(
+                        "{} 未能启动，请检查发布版本、环境和服务日志",
+                        fire.to_rfc3339()
+                    ),
+                );
+                break;
+            }
         }
     }
+    backend.set_schedule_diagnostics(errors).await;
 }
 /// journal 侧触发器扫描循环；tick 由 `[server].journal_trigger_tick_secs` 配置。
 ///

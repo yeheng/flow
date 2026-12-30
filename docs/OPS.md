@@ -435,8 +435,7 @@ flow-journal-dev --data-dir <data_dir> check-projection
 | agent 连不上 | 证书 CN 与 `agent_id` 不符 / 网络 | 看握手日志；`STARTUP_TIMEOUT_MS = 10s` 内没 Welcome 即失败 |
 | 远端派发全部 `LinkClosed` | 上联断 | agent 会自动重连 + Resume 对账；查对账裁决结果 |
 
-HTTP 节点的 `proxy` 属于工作流版本参数。修改后须发布再启动新运行；编辑器会拦截
-未保存或未发布的画布，避免静默运行旧配置。已启动运行保留启动时的版本。
+HTTP 节点的 `proxy` 属于工作流版本参数。修改后可保存并试运行草稿，发布后正式运行才采用新配置。已启动运行保留启动时的版本。
 
 `proxy = "http://127.0.0.1:7890"` 也可代理 HTTPS 目标（通过 CONNECT 隧道）。
 `https://` 表示连接**代理服务器本身**时使用 TLS，不是按目标 URL 的协议填写。
@@ -484,7 +483,7 @@ flow-cli journal call run.adjudicate --params /tmp/decision.json
 3. 去掉 `FLOW_FROZEN` 并重启。本地 Run 恢复执行。委托给 Runner 的 Run 继续等待核对，普通重启不会解除等待。
 4. 管理员用 `flow-cli journal agents list` 查看 `restore_holds`。确认可以安全继续后，用 `flow-cli journal agents confirm-restore RUN_ID REVIEW_ID` 逐条放行。每次冻结启动都会换发核对编号。待核对期间保留配套的 `workflow-dispatch.sqlite`，不要降级到不识别核对状态的程序。
 
-冻结期间错过的定时触发，放行后最多补最近一次。备份之后、冻结之前的不补，因为分不清是否已经触发过。
+冻结期间错过的定时触发，放行后按各自的补跑策略处理，默认只补最近一次。备份之后、冻结之前的不补，因为分不清是否已经触发过。
 
 ---
 

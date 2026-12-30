@@ -53,6 +53,13 @@ async fn embedded_flow_runs_streams_and_persists_without_a_rpc_listener() {
     ensure_executor_bin();
     let root = tempfile::tempdir().unwrap();
     let host = Host::start(root.path().to_path_buf()).unwrap();
+    let url = host.services.http_url.clone();
+    let exit_warning = || {
+        let services = host.services.clone();
+        host.runtime
+            .spawn(async move { services.exit_warning().await })
+    };
+    assert!(exit_warning().await.unwrap().is_none());
     let error = call(&host, Service::Flow, "missing.method", json!({})).await;
     assert_eq!(error["error"]["code"], -32601);
     let created = call(
@@ -124,9 +131,23 @@ async fn embedded_flow_runs_streams_and_persists_without_a_rpc_listener() {
     drop(events);
     let record = call(&host, Service::Flow, "run.get.view", json!({"run_id":run})).await;
     assert_eq!(record["result"]["run"]["status"], "succeeded");
+    let schedule = call(
+        &host,
+        Service::Flow,
+        "schedule.create",
+        json!({"workflow_id":id,"cron":"0 9 * * *"}),
+    )
+    .await;
+    assert_eq!(schedule["result"]["result"]["enabled"], true, "{schedule}");
+    assert!(exit_warning()
+        .await
+        .unwrap()
+        .unwrap()
+        .contains("1 个已启用的触发器"));
     host.shutdown().unwrap();
     drop(host);
     let reopened = Host::start(root.path().to_path_buf()).unwrap();
+    assert_eq!(url, reopened.services.http_url);
     let list = call(&reopened, Service::Flow, "workflow.list.view", json!({})).await;
     assert_eq!(list["result"]["workflows"][0]["workflow_id"], id);
     reopened.shutdown().unwrap();
@@ -300,4 +321,22 @@ async fn bundled_playwright_requires_review_and_runs_offline() {
         "{}",
         call(&host, Service::Flow, "run.timeline", json!({"run_id":run})).await
     );
+}
+
+#[tokio::test]
+async fn loopback_port_survives_a_restart_and_temporary_conflict() {
+    use crate::service::bind_loopback;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("desktop-http.port");
+    let (first, warning) = bind_loopback(&path).await.unwrap();
+    assert!(warning.is_none());
+    let original = first.local_addr().unwrap();
+    assert!(original.ip().is_loopback());
+    let (fallback, warning) = bind_loopback(&path).await.unwrap();
+    assert_ne!(fallback.local_addr().unwrap(), original);
+    assert!(warning.is_some());
+    drop(first);
+    let (restored, warning) = bind_loopback(&path).await.unwrap();
+    assert!(warning.is_none());
+    assert_eq!(restored.local_addr().unwrap(), original);
 }

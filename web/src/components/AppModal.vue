@@ -126,6 +126,7 @@ onUnmounted(() => window.removeEventListener("keydown", onWindowKeydown));
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <div class="modal-actions">
         <AppButton @click="cancel">取消</AppButton>
+        <AppButton v-if="current.payload.saveOption" variant="danger" @click="current.close('discard')">放弃修改</AppButton>
         <AppButton ref="okEl" :variant="current.payload.danger ? 'danger' : 'primary'" @click="ok">
           {{ current.payload.confirmText ?? "确定" }}
         </AppButton>

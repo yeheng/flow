@@ -385,6 +385,22 @@ function seedCanvas(): boolean {
   return true;
 }
 
+export function clearCanvas() {
+  session.invalidate();
+  closeParamsOverlays();
+  editor.workflowId = null;
+  editor.workflowName = "";
+  editor.version = 0;
+  editor.publishedVersion = null;
+  editor.selectedNodeId = null;
+  editor.nodes = [];
+  editor.edges = [];
+  editor.definitionOptions = {};
+  validationUi.open = false;
+  markSaved();
+  resetHistory();
+}
+
 export async function selectWorkflow(id: string, version?: number): Promise<boolean> {
   // nodeTypes 未就绪时 toFlow/seedCanvas 的类型断言都会落空：先挡住并提示
   if (editor.nodeTypes.length === 0) {
@@ -406,7 +422,8 @@ export async function selectWorkflow(id: string, version?: number): Promise<bool
     if (session.stale(token)) return false;
     // workflow.get 对无版本的工作流报「不存在」（-32011）：仅当未指定版本时按空画布 seed；
     // 指定版本时的 -32011 是「该版本不存在」，如实报错
-    if (!(e instanceof RpcError && e.code === -32011) || version !== undefined) {
+    const summary = editor.workflows.find((w) => w.workflow_id === id);
+    if (!(e instanceof RpcError && e.code === -32011) || version !== undefined || !summary || summary.latest_version > 0) {
       toast.error(errText(e));
       return false;
     }
@@ -717,7 +734,7 @@ export async function confirmDiscardIfDirty(): Promise<boolean> {
 }
 
 /** 双击 sub_workflow 节点钻取目标工作流 */
-export async function drillIntoSubWorkflow(nodeId: string): Promise<void> {
+export async function drillIntoSubWorkflow(nodeId: string, navigate: (id: string) => Promise<unknown>): Promise<void> {
   const node = editor.nodes.find((n) => n.id === nodeId);
   if (!node || node.data.nodeType.type !== "sub_workflow") return;
   const target = node.data.params.workflow_id;
@@ -733,25 +750,13 @@ export async function drillIntoSubWorkflow(nodeId: string): Promise<void> {
     toast.error("子流程不能指向当前工作流自身");
     return;
   }
-  if (!(await confirmDiscardIfDirty())) return;
   const from = { workflowId: editor.workflowId!, name: editor.workflowName };
-  editor.breadcrumb.push(from);
-  await selectWorkflow(target);
-  // selectWorkflow 失败（如目标恰好被删）时回退栈，避免面包屑悬空
-  if (editor.workflowId !== target) editor.breadcrumb.pop();
+  if (!(await navigate(target))) editor.breadcrumb.push(from);
 }
 
-/** 面包屑点击：回到第 index 层祖先工作流 */
-export async function jumpToBreadcrumb(index: number): Promise<void> {
+export async function jumpToBreadcrumb(index: number, navigate: (id: string) => Promise<unknown>) {
   const target = editor.breadcrumb[index];
-  if (!target) return;
-  if (!(await confirmDiscardIfDirty())) return;
-  const stack = editor.breadcrumb.slice(0, index);
-  editor.breadcrumb = stack;
-  await selectWorkflow(target.workflowId);
-  if (editor.workflowId !== target.workflowId) {
-    editor.breadcrumb = [];
-  }
+  if (target && !(await navigate(target.workflowId))) editor.breadcrumb = editor.breadcrumb.slice(0, index);
 }
 
 // ---- 复制 / 粘贴 / 模板插入（共享同一套片段落地逻辑） ----

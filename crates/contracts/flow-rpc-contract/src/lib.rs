@@ -33,6 +33,7 @@ pub fn command_scope(method: &str, params: &Value) -> String {
             "permissions.grant:{}",
             params["plugin_id"].as_str().unwrap_or("")
         ),
+        "run.start" if params["preview"] == true => "run.start:manual:preview".into(),
         "run.start" => "run.start:manual:".into(),
         "run.regress" => format!(
             "run.start:manual:regression:{}",
