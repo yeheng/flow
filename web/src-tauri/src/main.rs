@@ -25,6 +25,27 @@ use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 static CONFIRMING: AtomicBool = AtomicBool::new(false);
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn flow_set_unsaved(window: tauri::WebviewWindow, unsaved: bool) {
+    if window.label() == "main" {
+        UNSAVED.store(unsaved, Ordering::SeqCst);
+    }
+}
+
+fn exit_message(warning: Option<String>, unsaved: bool) -> Option<String> {
+    let mut message = String::new();
+    if unsaved {
+        message.push_str("有未保存的修改，退出后可能丢失。");
+    }
+    if let Some(warning) = warning {
+        message.push_str(&warning);
+        message.push_str("退出会停止本机调度和 Webhook，未完成的外部操作可能需要人工核对。");
+    }
+    (!message.is_empty()).then_some(message)
+}
+
 fn request_exit(app: &tauri::AppHandle) {
     if CONFIRMING.swap(true, Ordering::SeqCst) {
         return;
@@ -33,26 +54,36 @@ fn request_exit(app: &tauri::AppHandle) {
     let services = host.services.clone();
     let app = app.clone();
     host.runtime.spawn(async move {
-        let Some(warning) = services.exit_warning().await else {
+        let warning = services.exit_warning().await;
+        let unsaved = UNSAVED.load(Ordering::SeqCst);
+        let Some(message) = exit_message(warning, unsaved) else {
             app.exit(0);
             return;
         };
         let handle = app.clone();
+        let (confirm, cancel) = if unsaved {
+            ("不保存并退出", "返回编辑")
+        } else {
+            ("退出 Flow", "最小化并继续运行")
+        };
         app.dialog()
-            .message(format!(
-                "{warning}退出会停止本机调度和 Webhook，未完成的外部操作可能需要人工核对。"
-            ))
+            .message(message)
             .title("退出 Flow？")
             .buttons(MessageDialogButtons::OkCancelCustom(
-                "退出 Flow".into(),
-                "最小化并继续运行".into(),
+                confirm.into(),
+                cancel.into(),
             ))
             .show(move |exit| {
                 if exit {
                     handle.exit(0);
                 } else {
                     if let Some(window) = handle.get_webview_window("main") {
-                        let _ = window.minimize();
+                        if unsaved {
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        } else {
+                            let _ = window.minimize();
+                        }
                     }
                     CONFIRMING.store(false, Ordering::SeqCst);
                 }
@@ -100,6 +131,9 @@ fn main() {
         .on_page_load(|webview, payload| {
             // 页面开始加载 = 前端重启，会话全部作废。
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if webview.label() == "main" {
+                    UNSAVED.store(false, Ordering::SeqCst);
+                }
                 if let Some(host) = webview.try_state::<Arc<Host>>() {
                     host.sessions.close_window(webview.label());
                 }
@@ -120,6 +154,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            flow_set_unsaved,
             commands::flow_info,
             playwright::flow_prepare_playwright,
             commands::flow_pick_node_directory,

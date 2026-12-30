@@ -10,6 +10,17 @@ use crate::service::{Host, Service};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+#[test]
+fn exit_warns_about_unsaved_edits_even_when_idle() {
+    use crate::exit_message;
+    assert_eq!(exit_message(None, false), None);
+    assert!(exit_message(None, true).unwrap().contains("未保存"));
+    let active = || Some("有运行。".to_owned());
+    assert!(!exit_message(active(), false).unwrap().contains("未保存"));
+    let both = exit_message(active(), true).unwrap();
+    assert!(both.contains("未保存") && both.contains("有运行") && both.contains("Webhook"));
+}
+
 /// 测试前置：默认执行模式已切 ipc（unix），测试二进制位于 deps/ 目录，
 /// locate() 找不到同目录兄弟 flow-executor——注入主工作区构建产物。
 /// 编译期拼接路径（env!("CARGO_MANIFEST_DIR") 向上两级 = 主工作区根）。

@@ -13,9 +13,7 @@ test("设置：认证失败后可配置 token，并保存 V2 配置", async ({ p
   await page.getByLabel("API token").fill(E2E_TOKEN);
   await page.getByRole("button", { name: "保存并连接", exact: true }).click();
   await expect(page.locator(".empty").filter({ hasText: "加载配置失败" })).toHaveCount(0);
-  const storage = page
-    .locator("section.card")
-    .filter({ has: page.getByRole("heading", { name: "存储", exact: true }) });
+  const storage = page.getByRole("group", { name: "存储", exact: true });
   await expect(storage.locator("select")).toHaveValue("journal");
   await expect(storage.locator("select option")).toHaveCount(1);
   const tick = page

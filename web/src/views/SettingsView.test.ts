@@ -109,6 +109,25 @@ afterEach(() => {
 });
 
 describe("settings execution fields", () => {
+  it("保存期间锁定配置，失败后保留原输入并恢复编辑", async () => {
+    const w = create();
+    await w.get("#settings-tab-execution").trigger("click");
+    await flushPromises();
+    const input = w.get<HTMLInputElement>("#cfg-execution-x_max");
+    await input.setValue("6");
+    let fail!: () => void;
+    vi.mocked(api.updateConfig).mockReturnValueOnce(
+      new Promise((_, reject) => { fail = () => reject(new Error("写入失败")); }),
+    );
+    await buttonByText(w, "保存（重启后生效）").trigger("click");
+    expect(input.element.matches(":disabled")).toBe(true);
+    fail();
+    await flushPromises();
+    expect(input.element.matches(":disabled")).toBe(false);
+    expect(input.element.value).toBe("6");
+    expect(buttonByText(w, "保存（重启后生效）").attributes("disabled")).toBeUndefined();
+  });
+
   it("prewarm 开关 round-trip：整包 config.update 带回开关值且不丢未编辑字段", async () => {
     const w = create();
     await w.get('#settings-tab-execution').trigger("click");

@@ -22,7 +22,7 @@ import {
   validationUi,
 } from "../state/editor";
 import { history, redo, undo } from "../state/history";
-import { confirmDialog, leaveEditorDialog, promptDialog } from "../state/modal";
+import { confirmDialog, promptDialog } from "../state/modal";
 import { cancelRunStart, monitor, startRun, reconnectRun, pendingReceipt, acknowledgeReceipt } from "../state/monitor";
 import { openOverlay, topOverlay } from "../state/overlays";
 import { saveWorkflowAsNodeTemplate } from "../state/templates";
@@ -50,7 +50,8 @@ import { usePanelResize } from "../state/panel-resize";
 
 const chatOpen = ref(false);
 const rawMode = ref(false);
-const rawPending = ref(false);
+const { rawDraft, status: draftStatus, recovery, forget, take, leaveWorkflow } = useDrafts();
+const rawPending = computed(() => rawDraft.value !== null);
 const rawEditor = ref<InstanceType<typeof RawWorkflowEditor> | null>(null);
 const applyingDraft = ref(false);
 let disposed = false;
@@ -60,22 +61,13 @@ onUnmounted(() => {
 watch(
   () => editor.workflowId,
   () => {
-    rawPending.value = false;
+    rawDraft.value = null;
     chatOpen.value = false;
   },
 );
 function assistantSource() {
-  return rawEditor.value?.source() ?? canvasSource();
+  return rawDraft.value ?? canvasSource();
 }
-const {
-  status: draftStatus,
-  recovery,
-  forget,
-  take,
-  discard,
-} = useDrafts(assistantSource, () =>
-  rawPending.value ? (rawEditor.value?.source() ?? null) : null,
-);
 async function recover() {
   const draft = recovery.value[0];
   if (!draft || dirty.value || rawPending.value) return;
@@ -139,17 +131,6 @@ async function setRawMode(next: boolean): Promise<void> {
   if (next === rawMode.value || !(await applyRawDraft())) return;
   rawMode.value = next;
 }
-async function confirmEditorDiscard(): Promise<boolean> {
-  if (rawPending.value || dirty.value) {
-    const choice = await leaveEditorDialog();
-    if (choice === "cancel") return false;
-    if (choice === "save" && (!(await applyRawDraft()) || !(await save()) || dirty.value)) return false;
-  }
-  discard();
-  clearCanvas();
-  return true;
-}
-
 const route = useRoute();
 const router = useRouter();
 const diagnoseRun = computed(() =>
@@ -318,23 +299,14 @@ watch([() => route.params.id, () => route.query.edit], ([id, edit], [previousId]
 
 onBeforeRouteUpdate(async (to) => {
   if (to.params.id === route.params.id) return true;
-  return confirmEditorDiscard();
+  return leaveWorkflow(applyRawDraft);
 });
 
 onBeforeRouteLeave((to) =>
   to.path === `/workflows/${editor.workflowId}/permissions`
     ? applyRawDraft()
-    : confirmEditorDiscard(),
+    : leaveWorkflow(applyRawDraft),
 );
-
-// 刷新/关页没有路由守卫可拦：仅 dirty 时触发浏览器原生确认（与编辑器同一份 dirty 判定）
-function onBeforeUnload(e: BeforeUnloadEvent): void {
-  if (!dirty.value && !rawPending.value) return;
-  e.preventDefault();
-  e.returnValue = "";
-}
-onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
-onUnmounted(() => window.removeEventListener("beforeunload", onBeforeUnload));
 
 function isEditableTarget(t: EventTarget | null): boolean {
   return (
@@ -473,7 +445,7 @@ const legacyPermissions = computed(
         <span v-if="editor.version > 0 && editor.version < latestVersion" class="muted">
           （基于旧版本，最新 v{{ latestVersion }}）
         </span>
-        <span v-if="dirty" class="wf-dirty">（未保存）</span>
+        <span v-if="dirty || rawPending" class="wf-dirty">（未保存）</span>
       </span>
       <small v-if="draftStatus" title="工作流草稿仅保存在当前浏览器">{{ draftStatus }}</small>
       <WorkflowSubnav v-if="editor.workflowId" :workflow-id="editor.workflowId" />
@@ -610,7 +582,7 @@ const legacyPermissions = computed(
           ref="rawEditor"
           :key="editor.workflowId ?? 'empty'"
           class="raw-body"
-          @pending="rawPending = $event"
+          @draft="rawDraft = $event"
         />
         <div v-else class="editor-body">
           <aside

@@ -10,6 +10,58 @@ async function editScript(page: Page) {
   await expect(page.locator(".wf-dirty")).toBeVisible();
 }
 
+test("往返权限详情保留同一份画布草稿，保存并离开后不再提示恢复", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("permissions-draft"), "return 1;");
+  await page.goto("/workflows/" + id);
+  await editScript(page);
+  await expect(page.getByText("本地已暂存")).toBeVisible();
+  const permissions = page.getByRole("link", { name: "权限", exact: true });
+  await permissions.click();
+  await expect(page.getByText(/此页显示已保存版本的权限/)).toBeVisible();
+  await page.getByRole("link", { name: "返回画布" }).click();
+  await expect(page.locator(".wf-dirty")).toBeVisible();
+  await expect(page.getByText("本地已暂存")).toBeVisible();
+  await expect(page.getByText("恢复到 JSON")).toHaveCount(0);
+  await permissions.click();
+  await page.getByRole("link", { name: "版本", exact: true }).click();
+  await page.getByRole("button", { name: "保存并离开" }).click();
+  await expect(page).toHaveURL("/workflows/" + id + "/versions");
+  await page.goto("/workflows/" + id);
+  await expect(page.locator(".editor-title")).toContainText("v2");
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await expect(page.getByText("恢复到 JSON")).toHaveCount(0);
+  const wf = await rpc<{ version: number; published_version: number }>("workflow.get.view", {
+    workflow_id: id,
+  });
+  expect([wf.version, wf.published_version]).toEqual([2, 1]);
+});
+
+test("权限页保存失败时保留未完成的画布和关页提醒，明确放弃后清除", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("permissions-discard"), "return 1;");
+  const path = "/workflows/" + id;
+  const canClose = () => page.evaluate(() =>
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+  );
+  await page.goto(path);
+  await page.locator(".vue-flow__node").nth(1).click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByText("本地已暂存")).toBeVisible();
+  await page.getByRole("link", { name: "权限", exact: true }).click();
+  const versions = page.getByRole("link", { name: "版本", exact: true });
+  await versions.click();
+  await page.getByRole("button", { name: "保存并离开" }).click();
+  await expect(page.locator(".toast-error")).toBeVisible();
+  await expect(page).toHaveURL(path + "/permissions");
+  expect(await canClose()).toBe(false);
+  await versions.click();
+  await page.getByRole("button", { name: "放弃修改" }).click();
+  await expect(page).toHaveURL(path + "/versions");
+  expect(await canClose()).toBe(true);
+  await page.getByRole("link", { name: "画布", exact: true }).click();
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await expect(page.getByText("恢复到 JSON")).toHaveCount(0);
+});
+
 test("试运行保存不可变草稿，不改变自动化发布版本", async ({ page }) => {
   const { id } = await seedWorkflow(uniq("preview"), "return 1;");
   await page.goto("/workflows/" + id);

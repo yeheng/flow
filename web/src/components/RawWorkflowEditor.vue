@@ -8,7 +8,7 @@ import { parseRawDefinition } from "../state/raw-definition";
 import CodeEditor from "./CodeEditor.vue";
 import AppButton from "./AppButton.vue";
 
-const emit = defineEmits<{ pending: [value: boolean] }>();
+const emit = defineEmits<{ draft: [source: string | null] }>();
 const baseline = ref(canvasSource());
 const raw = ref(baseline.value);
 const pending = computed(() => raw.value !== baseline.value);
@@ -18,7 +18,11 @@ let disposed = false;
 onUnmounted(() => {
   disposed = true;
 });
-watch(pending, (value) => emit("pending", value), { immediate: true, flush: "sync" });
+watch(
+  () => (pending.value ? raw.value : null),
+  (source) => emit("draft", source),
+  { immediate: true, flush: "sync" },
+);
 watch(canvasSource, (value) => {
   if (!pending.value) reset(value);
 });
@@ -69,7 +73,6 @@ async function discard() {
 }
 defineExpose({
   apply,
-  source: () => raw.value,
   replaceDraft: (value: string) => {
     raw.value = value;
   },

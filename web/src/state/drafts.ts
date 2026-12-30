@@ -1,8 +1,12 @@
-import { computed, onUnmounted, ref, watch } from "vue";
+import { createGlobalState, useEventListener } from "@vueuse/core";
+import { computed, ref, watch } from "vue";
 import { client } from "../rpc/client";
 import { selectedEnvironment } from "./environments";
-import { dirty, editor, watchDefinition } from "./editor";
+import { canvasSource } from "./apply-definition";
+import { clearCanvas, dirty, editor, save, watchDefinition } from "./editor";
+import { leaveEditorDialog } from "./modal";
 import { toast } from "./toast";
+import { useUnsavedChanges } from "./unsaved";
 
 interface Draft {
   id: string;
@@ -21,9 +25,11 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
-// Separate records keep concurrent tabs from overwriting one another.
-export function useDrafts(source: () => string, rawDraft: () => string | null) {
-  const pending = () => dirty.value || rawDraft() !== null;
+// Keep the same draft while navigating between the canvas and its permissions page.
+export const useDrafts = createGlobalState(() => {
+  const rawDraft = ref<string | null>(null);
+  const pending = () => dirty.value || rawDraft.value !== null;
+  useUnsavedChanges(pending);
   const recovery = ref<Draft[]>([]);
   const status = ref("");
   const scope = computed(() =>
@@ -33,9 +39,9 @@ export function useDrafts(source: () => string, rawDraft: () => string | null) {
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let db: IDBDatabase | undefined;
+  let opening = false;
   const newOwner = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
   let owner = newOwner();
-  let disposed = false;
   function failed() {
     status.value = "本地草稿不可用";
     toast.error("无法访问本地草稿，请手动保存工作流");
@@ -70,12 +76,26 @@ export function useDrafts(source: () => string, rawDraft: () => string | null) {
       scope: scope.value,
       version: editor.version,
       time: Date.now(),
-      source: source(),
+      source: rawDraft.value ?? canvasSource(),
     };
   }
   function discard() {
     clearTimeout(timer);
     if (db && status.value) void write();
+  }
+  async function leaveWorkflow(applyRaw?: () => Promise<boolean>): Promise<boolean> {
+    if (pending()) {
+      const choice = await leaveEditorDialog();
+      if (choice === "cancel") return false;
+      if (choice === "save") {
+        if (rawDraft.value !== null && !(await applyRaw?.())) return false;
+        if (!(await save()) || pending()) return false;
+      }
+    }
+    discard();
+    rawDraft.value = null;
+    clearCanvas();
+    return true;
   }
   function flush() {
     clearTimeout(timer);
@@ -97,7 +117,7 @@ export function useDrafts(source: () => string, rawDraft: () => string | null) {
     const key = scope.value;
     const request = db.transaction("drafts").objectStore("drafts").index("scope").getAll(key);
     request.onsuccess = () => {
-      if (key !== scope.value || disposed) return;
+      if (key !== scope.value) return;
       recovery.value = (request.result as Draft[])
         .filter((d) => d.id !== owner)
         .sort((a, b) => b.time - a.time);
@@ -105,42 +125,40 @@ export function useDrafts(source: () => string, rawDraft: () => string | null) {
     };
     request.onerror = failed;
   }
-  if (typeof indexedDB !== "undefined") {
-    void open()
-      .then((conn) => {
-        if (disposed) {
-          conn.close();
+  watch(
+    scope,
+    async (key) => {
+      clearTimeout(timer);
+      status.value = "";
+      recovery.value = [];
+      owner = newOwner();
+      if (!key || opening) return;
+      if (!db) {
+        opening = true;
+        try {
+          db = await open();
+        } catch {
+          failed();
           return;
+        } finally {
+          opening = false;
         }
-        db = conn;
-        read();
-      })
-      .catch(failed);
-  } else failed();
-  watch(scope, () => {
-    clearTimeout(timer);
-    status.value = "";
-    recovery.value = [];
-    owner = newOwner();
-    read();
-  });
+      }
+      read();
+    },
+    { immediate: true },
+  );
   watchDefinition(schedule);
   watch([dirty, () => editor.version, rawDraft], schedule);
-  function hide() {
+  useEventListener(document, "visibilitychange", () => {
     if (document.hidden && pending()) flush();
-  }
-  document.addEventListener("visibilitychange", hide);
-  onUnmounted(() => {
-    disposed = true;
-    clearTimeout(timer);
-    document.removeEventListener("visibilitychange", hide);
-    db?.close();
   });
   return {
+    rawDraft,
     status,
     recovery,
-    discard,
+    leaveWorkflow,
     forget: (draft: Draft) => write(undefined, draft),
     take: (draft: Draft) => write(pending() ? snapshot() : undefined, draft),
   };
-}
+});

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
-import { clearCanvas, confirmDiscardIfDirty, dirty, editor, refreshWorkflows } from "../state/editor";
+import { useDrafts } from "../state/drafts";
+import { dirty, editor, refreshWorkflows } from "../state/editor";
 import { capabilityActionLabel, nodeTypeLabel } from "../state/labels";
 import { staleGuard } from "../state/stale";
 import type { EffectiveCapability, PermissionsEffective } from "../types";
@@ -74,25 +75,13 @@ function hasEditorDraft(): boolean {
   return editor.workflowId === props.workflowId && dirty.value;
 }
 
-async function leaveWorkflow() {
-  if (hasEditorDraft() && !(await confirmDiscardIfDirty())) return false;
-  if (editor.workflowId === props.workflowId) clearCanvas();
-  return true;
+function leaveWorkflow() {
+  return editor.workflowId !== props.workflowId || useDrafts().leaveWorkflow();
 }
 onBeforeRouteLeave((to) => to.path === editRoute.value.path || leaveWorkflow());
 onBeforeRouteUpdate((to) => to.params.id === props.workflowId || leaveWorkflow());
 
-function onBeforeUnload(event: BeforeUnloadEvent): void {
-  if (!hasEditorDraft()) return;
-  event.preventDefault();
-  event.returnValue = "";
-}
-
-onMounted(() => {
-  window.addEventListener("beforeunload", onBeforeUnload);
-  void load();
-});
-onUnmounted(() => window.removeEventListener("beforeunload", onBeforeUnload));
+onMounted(load);
 
 // RouterView 复用实例，切换工作流时清除上一个版本的诊断。
 watch(
@@ -127,6 +116,10 @@ watch(
       <WorkflowSubnav :workflow-id="workflowId" />
     </template>
 
+    <p v-if="hasEditorDraft()" role="status">
+      画布有未保存的修改。此页显示已保存版本的权限。
+      <RouterLink class="link" :to="editRoute.path">返回画布</RouterLink>
+    </p>
     <p v-if="loading && !effective" class="wf-empty">加载中…</p>
     <p v-if="error" class="load-error" role="alert">{{ error }}</p>
     <section v-if="effective" class="section">

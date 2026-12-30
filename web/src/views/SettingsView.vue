@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter, useRoute, onBeforeRouteLeave } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
@@ -8,6 +8,7 @@ import { apiToken, setApiToken, rpcUrl, httpUrl, setServerUrls } from "../config
 import { deepCloneJson } from "../state/clone";
 import { confirmDialog } from "../state/modal";
 import { toast } from "../state/toast";
+import { useUnsavedChanges } from "../state/unsaved";
 import type {
   AgentCredential,
   ConfigView,
@@ -283,11 +284,7 @@ onBeforeRouteLeave(async () => {
   return confirmDialog("当前设置有未保存的修改，离开后会丢失，确定继续？");
 });
 
-function onBeforeUnload(e: BeforeUnloadEvent): void {
-  if (!dirty.value) return;
-  e.preventDefault();
-  e.returnValue = "";
-}
+useUnsavedChanges(() => dirty.value);
 
 watch(
   activeTab,
@@ -299,14 +296,7 @@ watch(
   { immediate: true },
 );
 
-onMounted(() => {
-  void refresh();
-  window.addEventListener("beforeunload", onBeforeUnload);
-});
-
-onUnmounted(() => {
-  window.removeEventListener("beforeunload", onBeforeUnload);
-});
+onMounted(refresh);
 
 function isOverridden(sect: string): boolean {
   // 环境变量名单是 FLOW_XXX 形式，逐字段精确对应太脆弱；这里只在分区级别提示
@@ -466,7 +456,7 @@ async function onReset(): Promise<void> {
           <AppButton @click="onRetryLoad">重试</AppButton>
         </div>
         <template v-else>
-          <section v-for="s in visibleSections" :key="s.sect" class="card">
+          <fieldset v-for="s in visibleSections" :key="s.sect" class="card" :aria-label="s.label" :disabled="saving">
             <div class="card-head">
               <h3>{{ s.label }}</h3><span class="env-tag">重启后生效</span>
               <span v-if="isOverridden(s.sect)" class="env-tag">有环境变量覆盖</span>
@@ -606,7 +596,7 @@ async function onReset(): Promise<void> {
                 />
               </div>
             </template>
-          </section>
+          </fieldset>
         </template>
       </template>
       <CustomNodesPanel :active="activeTab === 'custom-nodes'" />
