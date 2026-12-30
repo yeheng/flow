@@ -10,6 +10,8 @@ import { isDesktop } from "./platform";
 export interface RuntimeConfig {
   rpcUrl?: string;
   httpUrl?: string;
+  httpWarning?: string | null;
+  schedulerEnabled?: boolean;
   /** v2 API 认证 token（journal-server 部署必配；桌面内嵌服务不需要） */
   token?: string;
 }
@@ -52,6 +54,8 @@ export function setApiToken(token: string): void {
   if (token) localStorage.setItem("flow.token", token);
   else localStorage.removeItem("flow.token");
 }
+
+export const desktopStatus = () => isDesktop() ? runtime : null;
 
 export function httpUrl(): string {
   return (

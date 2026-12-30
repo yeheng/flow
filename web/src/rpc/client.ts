@@ -32,6 +32,15 @@ function toWire<T>(value: T): T {
  */
 export { WRITE_METHODS } from "./methods";
 
+export class StartUnknown extends Error {
+  constructor(
+    readonly scope: string,
+    readonly requestId: string,
+  ) {
+    super("尚未确认运行是否已提交，请先查询回执，避免重复执行。");
+  }
+}
+
 /** One transport per client: desktop never falls back to a network endpoint. */
 export class RpcClient {
   private readonly transport;
@@ -78,6 +87,19 @@ export class RpcClient {
     try {
       reply = await this.transport.call(method, wire);
     } catch (error) {
+      if (
+        method === "run.start" &&
+        requestId &&
+        (!(error instanceof RpcError) || [-32000, -32001, -32603].includes(error.code))
+      ) {
+        const scope = wire.preview === true ? "run.start:manual:preview" : "run.start:manual:";
+        const receipt = await this.call<{ result: T } | null>("command.status", {
+          scope,
+          request_id: requestId,
+        }).catch(() => null);
+        if (receipt?.result) return receipt.result;
+        throw new StartUnknown(scope, requestId);
+      }
       // 浏览器端的写方法清单是手抄的（桌面端由 Tauri 按后端清单兜底注入）：
       // 漏项时服务端在准入阶段就拒绝，命令未被接受，补 request_id 重试一次安全。
       // 已有幂等键仍报缺键说明不是清单问题，直接上抛。

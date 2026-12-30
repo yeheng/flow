@@ -157,6 +157,9 @@ export interface Schedule {
   id: string;
   workflow_id: string;
   cron_expr: string;
+  catch_up?: "latest" | "skip" | "last3";
+  last_fire_at?: string | null;
+  last_error?: string | null;
   /** Option<Value>：未设置输入时为 null */
   input: unknown;
   enabled: boolean;

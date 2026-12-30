@@ -236,7 +236,7 @@ async fn triggers_commit_run_and_dedup_together_and_survive_config_deletion() {
     let backend = JournalBackend::open(&root, Default::default())
         .await
         .unwrap();
-    let created = backend.workflow_create("triggers", None).await.unwrap();
+    let created = backend.workflow_import("triggers", json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]}), true, None).await.unwrap();
     let workflow = created.result["workflow_id"].as_str().unwrap();
     backend.workflow_update(workflow,json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]}),None).await.unwrap();
     backend.workflow_publish(workflow, 1, None).await.unwrap();
@@ -650,7 +650,7 @@ async fn product_crud_replays_receipts_and_rejects_changed_arguments() {
     let token = "product-crud-token-at-least-32-bytes";
     let module = flow_rpc::journal_v2::module(backend.clone(), token.into()).unwrap();
     let workflow = backend
-        .workflow_create("triggers", None)
+        .workflow_import("triggers", json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]}), true, None)
         .await
         .unwrap()
         .result["workflow_id"]
@@ -735,7 +735,7 @@ async fn product_creation_is_visible_in_the_commit_receipt() {
     let token = "product-delay-token-at-least-32-bytes";
     let module = flow_rpc::journal_v2::module(backend.clone(), token.into()).unwrap();
     let workflow = backend
-        .workflow_create("delayed", None)
+        .workflow_import("delayed", json!({"nodes":[{"id":"s","type":"start"},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"e"}]}), true, None)
         .await
         .unwrap()
         .result["workflow_id"]

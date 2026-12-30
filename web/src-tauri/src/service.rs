@@ -62,6 +62,8 @@ pub struct Services {
     pub downloads: axum::Router,
     /// webhook HTTP 入口地址。
     pub http_url: String,
+    pub http_warning: Option<String>,
+    pub scheduler_enabled: bool,
     /// 后台任务句柄；停机时统一 abort。
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     stop_runners: tokio::sync::watch::Sender<bool>,
@@ -71,7 +73,75 @@ pub struct Services {
     pub gate: RwLock<()>,
 }
 
+// Called only while holding the journal directory lock. Never take a busy
+// port from another process or replace a saved preference on a transient conflict.
+pub(crate) async fn bind_loopback(
+    path: &std::path::Path,
+) -> Result<(tokio::net::TcpListener, Option<String>)> {
+    use std::io::Write;
+    use tokio::net::TcpListener;
+    let preferred = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|p| *p >= 1024);
+    if let Some(port) = preferred {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return Ok((listener, None));
+        }
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let warning = if let Some(old) = preferred {
+        Some(format!("原端口 {old} 不可用，本次临时使用 {port}。请核对外部调用地址，释放原端口后重启可恢复。"))
+    } else {
+        let save = || -> std::io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(
+                path.parent().unwrap_or(std::path::Path::new(".")),
+            )?;
+            writeln!(file, "{port}")?;
+            file.as_file().sync_all()?;
+            file.persist(path)?;
+            Ok(())
+        };
+        save()
+            .err()
+            .map(|_| "无法保存本机端口，重启后请重新核对 Webhook 地址。".into())
+    };
+    Ok((listener, warning))
+}
+
 impl Services {
+    pub async fn exit_warning(&self) -> Option<String> {
+        let stats = self
+            .request(Service::Flow, "run.stats".into(), json!({}))
+            .await;
+        let Ok((reply, _)) = stats else {
+            return Some("暂时无法确认运行状态。".into());
+        };
+        let Some(counts) = reply["result"]["by_status"].as_object() else {
+            return Some("暂时无法确认运行状态。".into());
+        };
+        let active: u64 = counts
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "succeeded" | "cancelled" | "failed"))
+            .filter_map(|(_, v)| v.as_u64())
+            .sum();
+        let mut triggers = 0;
+        for source in ["schedule", "webhook"] {
+            triggers += self
+                .journal
+                .trigger_configs(source)
+                .await
+                .iter()
+                .filter(|v| v["enabled"] == true)
+                .count();
+        }
+        (active + triggers as u64 > 0)
+            .then(|| format!("有 {active} 个未结束的运行和 {triggers} 个已启用的触发器。"))
+    }
+
     /// 打开（或创建）桌面端的 journal 后端并装配全部服务。
     async fn open(root: PathBuf) -> Result<Arc<Self>> {
         // 统一配置：`<root>/flow.toml` 可选（root 即 flow 主目录 ~/.flow）。
@@ -119,6 +189,7 @@ impl Services {
         let token = uuid::Uuid::new_v4().to_string();
         // config.update 的默认落点（path 为 None 即启动时无配置文件时生效）：
         // 与服务端同一来源——FLOW_CONFIG 声明 → flow 主目录 flow.toml。
+        let port_path = config_path.with_file_name("desktop-http.port");
         let default_path = flow_config::Config::default_write_path();
         let config_state =
             flow_rpc::ConfigState::new(config.clone(), Some(config_path), default_path, Vec::new());
@@ -137,21 +208,17 @@ impl Services {
         )
         .map_err(|e| e.to_string())?
         .into();
-        let downloads = flow_rpc::journal_download::router(
-            journal.clone(),
-            token.clone(),
-            Some(state.clone()),
-        )
-        .map_err(|e| e.to_string())?;
+        let downloads =
+            flow_rpc::journal_download::router(journal.clone(), token.clone(), Some(state.clone()))
+                .map_err(|e| e.to_string())?;
         // Webhooks, service UI, and Runner sessions use the loopback listener.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| e.to_string())?;
+        let (listener, http_warning) = bind_loopback(&port_path).await?;
         let http_url = format!(
             "http://{}",
             listener.local_addr().map_err(|e| e.to_string())?
         );
-        let harness_agent = flow_backend::custom_node_config::harness_agent_package(&config.harness.agent)?;
+        let harness_agent =
+            flow_backend::custom_node_config::harness_agent_package(&config.harness.agent)?;
         // 09 §7：内置插件幂等自动授予（桌面分发 = 受信二进制）。
         journal.ensure_bundled_grants().await;
         flow_backend::start_execution(&config.execution, harness_agent, &journal)
@@ -171,8 +238,13 @@ impl Services {
             if let Err(error) = axum::serve(
                 listener,
                 flow_rpc::journal_triggers::router(journal_http.clone(), http_token, Some(state))
-                    .merge(flow_rpc::journal_download::service_ui_router(journal_http.clone()))
-                    .merge(flow_rpc::workflow_agents::router(journal_http, stopping_runners)),
+                    .merge(flow_rpc::journal_download::service_ui_router(
+                        journal_http.clone(),
+                    ))
+                    .merge(flow_rpc::workflow_agents::router(
+                        journal_http,
+                        stopping_runners,
+                    )),
             )
             .await
             {
@@ -185,6 +257,8 @@ impl Services {
             token,
             downloads,
             http_url,
+            http_warning,
+            scheduler_enabled: config.server.scheduler_enabled,
             tasks: Mutex::new(vec![journal_scheduler, http]),
             stop_runners,
             closing: AtomicBool::new(false),
@@ -282,6 +356,9 @@ impl Services {
         }
         // Drain accepted calls before closing the SQLite writer and query handles.
         let _gate = self.gate.write().await;
+        self.journal
+            .drain_execution(std::time::Duration::from_secs(10))
+            .await;
         let journal = self.journal.close().await.map_err(|e| e.to_string());
         journal
     }

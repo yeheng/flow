@@ -8,6 +8,7 @@ impl JournalBackend {
         &self,
         workflow: &str,
         version: Option<u64>,
+        preview: bool,
     ) -> Result<
         (
             u64,
@@ -18,7 +19,16 @@ impl JournalBackend {
         JournalError,
     > {
         let _metadata = self.workflow_metadata.read().await;
-        let root = self.published_definition(workflow, version).await?;
+        // A preview pins one saved root revision. Child workflows must still be published.
+        let root = if preview {
+            let version =
+                version.ok_or_else(|| Error::Invalid("preview requires version".into()))?;
+            self.definition_version(workflow, Some(version))
+                .await?
+                .ok_or_else(|| Error::NotFound("preview version not found".into()))?
+        } else {
+            self.published_definition(workflow, version).await?
+        };
         let selected = root.version;
         let root_key = format!("{workflow}@{selected}");
         let mut definitions = BTreeMap::from([(root_key.clone(), root.clone())]);

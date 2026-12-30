@@ -26,7 +26,7 @@ type Backend<'a> = State<'a, Arc<Host>>;
 /// 返回后端的基础信息（webhook HTTP 入口地址）。
 #[tauri::command]
 pub fn flow_info(host: Backend<'_>) -> Value {
-    json!({"httpUrl":host.services.http_url})
+    json!({"httpUrl":host.services.http_url,"httpWarning":host.services.http_warning,"schedulerEnabled":host.services.scheduler_enabled})
 }
 
 /// 为当前窗口开启一个后端会话，返回会话 id。

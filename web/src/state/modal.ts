@@ -12,6 +12,7 @@ export interface ModalPayload {
   message: string;
   defaultValue: string;
   danger?: boolean;
+  saveOption?: boolean;
   confirmText?: string;
   fields?: FormField[];
   values?: Record<string, unknown>;
@@ -28,6 +29,18 @@ export function modalEntries(): ModalEntry[] {
 /** 取消栈上未结的旧弹窗（新弹窗顶替旧弹窗的既有语义） */
 function cancelExisting(): void {
   for (const entry of modalEntries()) entry.close(null);
+}
+
+export function leaveEditorDialog(): Promise<"save" | "discard" | "cancel"> {
+  cancelExisting();
+  return new Promise((resolve) => {
+    openOverlay<ModalPayload>(
+      "modal",
+      { kind: "confirm", message: "当前工作流有未保存的修改，是否保存后离开？",
+        defaultValue: "", saveOption: true, confirmText: "保存并离开" },
+      (result) => resolve(result === true ? "save" : result === "discard" ? "discard" : "cancel"),
+    );
+  });
 }
 
 export function confirmDialog(

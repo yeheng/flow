@@ -19,6 +19,20 @@ const browser = computed(() => props.browser ?? selected.value);
 const busy = ref(false);
 const status = ref("");
 const error = ref("");
+const url = ref("");
+const selector = ref("");
+function insertBrowserAction() {
+  const target = url.value.trim();
+  if (!URL.canParse(target) || !["https:", "http:"].includes(new URL(target).protocol)) {
+    error.value = "请输入完整的 http 或 https 网址";
+    return;
+  }
+  error.value = "";
+  const read = selector.value.trim()
+    ? "return { text: await page.locator(" + JSON.stringify(selector.value.trim()) + ").first().innerText() };"
+    : "return { title: await page.title(), url: page.url() };";
+  emit("example", "await page.goto(" + JSON.stringify(target) + ");\n" + read);
+}
 const example =
   "await page.setContent('<title>Flow OK</title>');\nreturn { title: await page.title() };";
 
@@ -149,7 +163,17 @@ function allow() {
             >允许此工作流自动调用上述脚本入口</AppButton
           >
           <p v-else-if="allowed">已配置工作流执行权限</p>
-          <AppButton v-if="empty" @click="emit('example', example)">填入离线示例</AppButton>
+          <template v-if="empty">
+            <AppButton @click="emit('example', example)">填入离线示例</AppButton>
+            <details>
+              <summary>用网址生成读取步骤</summary>
+              <div class="grid gap-2 pt-2">
+                <label>网址 <input v-model="url" type="url" placeholder="https://example.com" /></label>
+                <label>元素选择器 <input v-model="selector" placeholder="可选，如 h1，留空读取标题" /></label>
+                <AppButton type="button" @click="insertBrowserAction">填入脚本</AppButton>
+              </div>
+            </details>
+          </template>
         </template>
       </template>
     </template>

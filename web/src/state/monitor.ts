@@ -1,7 +1,7 @@
 import { selectedEnvironment } from "./environments";
-import { computed, reactive, watch } from "vue";
+import { computed, reactive, shallowReactive, watch } from "vue";
 import * as api from "../api/flow";
-import { RpcError, client, errText } from "../rpc/client";
+import { RpcError, client, errText, StartUnknown } from "../rpc/client";
 import type {
   AdjudicateDecision,
   ApprovalItem,
@@ -166,18 +166,76 @@ watch(
   { flush: "sync" },
 );
 
-export async function startRun(): Promise<void> {
+// Store only identities here. Never copy execution inputs or secrets into storage.
+const receipts = shallowReactive(new Map<string, string | StartUnknown>());
+export const pendingReceipt = computed(() => receipts.get(editor.workflowId ?? ""));
+export const editorRun = computed(() => {
+  const owner = monitor.breadcrumb[0]?.workflowId ?? monitor.workflowId;
+  return owner && owner === editor.workflowId ? monitor.runId : null;
+});
+
+export async function reconnectRun() {
+  const workflow = editor.workflowId;
+  const receipt = pendingReceipt.value;
+  if (!workflow || !receipt || monitor.starting) return;
+  const controller = new AbortController();
+  startingController = controller;
+  monitor.starting = true;
+  try {
+    const id =
+      typeof receipt === "string"
+        ? receipt
+        : (
+            await client.call<{ result: { run_id: string } } | null>("command.status", {
+              scope: receipt.scope,
+              request_id: receipt.requestId,
+            })
+          )?.result.run_id;
+    if (controller.signal.aborted) return;
+    if (!id) {
+      toast.info("暂未查到回执，请稍后再查或核对运行记录");
+      return;
+    }
+    receipts.set(workflow, id);
+    if (await attach(id, undefined, controller.signal)) {
+      monitor.breadcrumb = [];
+      receipts.delete(workflow);
+    }
+  } catch (e) {
+    if (!controller.signal.aborted) toast.error(errText(e));
+  } finally {
+    if (startingController === controller) cancelRunStart();
+  }
+}
+
+export async function acknowledgeReceipt() {
+  const workflow = editor.workflowId;
+  const receipt = pendingReceipt.value;
+  if (!workflow || !receipt || monitor.starting) return;
+  const { confirmDialog } = await import("./modal");
+  if (
+    (await confirmDialog("确认已核对运行记录？解除提示不会停止原任务，再次运行可能重复执行。", {
+      danger: true,
+    })) &&
+    editor.workflowId === workflow &&
+    receipts.get(workflow) === receipt
+  )
+    receipts.delete(workflow);
+}
+
+export async function startRun(preview = false): Promise<void> {
   if (monitor.starting) return;
   if (!editor.workflowId) {
     toast.error("先选择一个工作流");
     return;
   }
   // 运行固定发布版本；不能让画布上的代理等修改被静默忽略。
-  if (editor.publishedVersion === null) {
+  if (pendingReceipt.value) return reconnectRun();
+  if (!preview && editor.publishedVersion === null) {
     toast.error("当前工作流尚未发布，请先发布再运行");
     return;
   }
-  if (dirty.value || editor.version !== editor.publishedVersion) {
+  if (dirty.value || (!preview && editor.version !== editor.publishedVersion)) {
     const state = dirty.value ? "有未发布修改" : ` v${editor.version} 尚未发布`;
     toast.error(`当前画布${state}，请先发布再运行（已发布 v${editor.publishedVersion}）`);
     return;
@@ -197,11 +255,16 @@ export async function startRun(): Promise<void> {
   const controller = new AbortController();
   startingController = controller;
   const workflowId = editor.workflowId;
-  const version = editor.publishedVersion;
+  const version = preview ? editor.version : editor.publishedVersion!;
   const environment = selectedEnvironment.value;
   try {
     const published = await api.getWorkflow(workflowId, version);
     if (controller.signal.aborted) return;
+    if (!preview && published.published_version !== version) {
+      editor.publishedVersion = published.published_version;
+      toast.error("已发布版本发生变化，请重新打开工作流核对后运行");
+      return;
+    }
     const prepared = await requestRunInput(
       published.definition,
       editor.nodeTypes,
@@ -211,14 +274,27 @@ export async function startRun(): Promise<void> {
     if (!prepared || controller.signal.aborted || editor.workflowId !== workflowId) return;
     input = prepared.input;
     monitor.inputText = input === undefined ? "" : JSON.stringify(input);
-    const { run_id } = await api.startRun(workflowId, input, version, environment);
+    if (dirty.value || editor.version !== version) {
+      toast.error("画布已更改，请重新运行");
+      return;
+    }
+    const { run_id } = preview
+      ? await api.startPreview(workflowId, input, version, environment)
+      : await api.startRun(workflowId, input, version, environment);
+    receipts.set(workflowId, run_id);
     if (controller.signal.aborted) return;
     // breadcrumb/workflowId 只在 attach 成功后切换：失败时 monitor 保持旧 run，栈要跟着留
     if (await attach(run_id, input, controller.signal)) {
       monitor.breadcrumb = [];
       monitor.workflowId = workflowId;
+      receipts.delete(workflowId);
     }
   } catch (e) {
+    if (e instanceof StartUnknown) receipts.set(workflowId, e);
+    if (typeof receipts.get(workflowId) === "string") {
+      if (!controller.signal.aborted) toast.error("运行已提交，连接监控失败，请重新连接");
+      return;
+    }
     // -32020：legacy 工作流（无权限块）不能启动新 run，横幅引导去权限页迁移
     if (e instanceof RpcError && e.code === -32020) monitor.legacyStartBlocked = true;
     if (!controller.signal.aborted) toast.error(errText(e));
@@ -237,10 +313,9 @@ export async function startRun(): Promise<void> {
  */
 async function attach(runId: string, input?: unknown, signal?: AbortSignal): Promise<boolean> {
   const token = attachStale.begin();
-  if (unsubscribe) {
-    await unsubscribe().catch(() => {});
-    unsubscribe = null;
-  }
+  const previous = unsubscribe;
+  unsubscribe = null;
+  if (previous) await previous().catch(() => {});
   let closed = false,
     attached = false,
     dirty = false,
@@ -282,6 +357,10 @@ async function attach(runId: string, input?: unknown, signal?: AbortSignal): Pro
   if (!current()) {
     await dispose().catch(() => {});
     return false;
+  }
+  if (signal && !initial) {
+    await dispose().catch(() => {});
+    throw new Error("尚未取得运行时间线");
   }
   attached = true;
   unsubscribe = dispose;
@@ -340,7 +419,9 @@ async function attach(runId: string, input?: unknown, signal?: AbortSignal): Pro
           // 节点在等审批（或审批仍 pending）：拉一次收件箱供审批卡渲染；终态停止
           if (
             !TERMINAL_RUN_STATUSES.has(snapshot.status) &&
-            snapshot.nodes.some((n) => n.wait?.kind === "approval" || n.approval?.status === "pending")
+            snapshot.nodes.some(
+              (n) => n.wait?.kind === "approval" || n.approval?.status === "pending",
+            )
           ) {
             void refreshApprovals();
           }
@@ -409,10 +490,8 @@ export async function attachRun(runId: string): Promise<boolean> {
 /** 离开运行详情页：退订并清空 monitor，使进行中的 attach 在换入前自动放弃 */
 export async function detachRun(): Promise<void> {
   attachStale.invalidate();
-  if (unsubscribe) {
-    await unsubscribe().catch(() => {});
-    unsubscribe = null;
-  }
+  const previous = unsubscribe;
+  unsubscribe = null;
   monitor.runId = null;
   monitor.runInput = undefined;
   monitor.workflowId = null;
@@ -434,6 +513,7 @@ export async function detachRun(): Promise<void> {
     history_incomplete: false,
   };
   monitor.timelineUnavailable = false;
+  if (previous) await previous().catch(() => {});
 }
 
 /** 钻取 sub_workflow 节点的子 run */

@@ -238,6 +238,12 @@ export async function deleteWorkflow(workflowId: string): Promise<void> {
   await client.call("workflow.delete", { workflow_id: workflowId });
 }
 
+export async function startPreview(workflowId: string, input: unknown, version: number, environmentId: string) {
+  return client.call<{ run_id: string; workflow_version: number }>("run.start", {
+    workflow_id: workflowId, input, version, environment_id: environmentId, preview: true,
+  });
+}
+
 export async function startRun(
   workflowId: string,
   input?: unknown,
@@ -534,10 +540,12 @@ export async function createSchedule(
   workflowId: string,
   cron: string,
   input?: unknown,
+  catchUp?: Schedule["catch_up"],
 ): Promise<Schedule> {
   const params: Record<string, unknown> = {
     workflow_id: workflowId,
     cron,
+    catch_up: catchUp,
     environment_id: selectedEnvironment.value,
   };
   if (input !== undefined) params.input = input;
@@ -555,6 +563,7 @@ export async function listSchedules(workflowId?: string): Promise<Schedule[]> {
 }
 
 export interface UpdateScheduleParams {
+  catch_up?: Schedule["catch_up"];
   cron?: string;
   /** 双 Option 语义：undefined=不改；null=清空；其余值=替换 */
   input?: unknown;
@@ -563,6 +572,7 @@ export interface UpdateScheduleParams {
 
 export async function updateSchedule(id: string, p: UpdateScheduleParams): Promise<void> {
   const params: Record<string, unknown> = { id };
+  if (p.catch_up !== undefined) params.catch_up = p.catch_up;
   if (p.cron !== undefined) params.cron = p.cron;
   if (p.input !== undefined) params.input = p.input;
   if (p.enabled !== undefined) params.enabled = p.enabled;

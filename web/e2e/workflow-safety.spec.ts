@@ -1,0 +1,95 @@
+import { expect, test, type Page } from "@playwright/test";
+import { rpc, seedWorkflow, uniq } from "./helpers";
+
+async function editScript(page: Page) {
+  await page.locator(".vue-flow__node").nth(1).dblclick();
+  await page.locator(".params-modal .code-editor .monaco-editor").first().click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("return 42;");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".wf-dirty")).toBeVisible();
+}
+
+test("试运行保存不可变草稿，不改变自动化发布版本", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("preview"), "return 1;");
+  await page.goto("/workflows/" + id);
+  await editScript(page);
+  await page.getByRole("button", { name: "运行", exact: true }).click();
+  await page.getByText("保存并试运行", { exact: true }).click();
+  await expect(page.locator(".run-monitor .run-phase")).toHaveText("成功");
+  const wf = await rpc<{ version: number; published_version: number }>("workflow.get.view", {
+    workflow_id: id,
+  });
+  expect([wf.version, wf.published_version]).toEqual([2, 1]);
+  const { runs } = await rpc<{ runs: { workflow_version: number }[] }>("run.list.view", {
+    workflow_id: id,
+  });
+  expect(runs.map((run) => run.workflow_version)).toEqual([2]);
+});
+
+test("放弃修改后重开画布，回滚发布后运行新版本", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("discard"), "return 1;");
+  await page.goto("/workflows/" + id);
+  await editScript(page);
+  await page.getByRole("link", { name: "版本", exact: true }).click();
+  await page.getByRole("button", { name: "放弃修改" }).click();
+  await page.locator(".workflow-subnav").getByText("画布").click();
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await expect(page.locator(".wf-dirty")).toHaveCount(0);
+  await editScript(page);
+  await page.getByRole("button", { name: "发布", exact: true }).click();
+  await expect(page.locator('button[aria-label="运行"]')).toContainText("v2");
+  await page.locator(".workflow-subnav").getByText("版本").click();
+  await page.locator("tbody tr").filter({ hasText: "v1" }).getByText("以此版本发布").click();
+  await page.locator(".modal").getByText("确定").click();
+  await expect(page.locator("tbody")).toContainText("v3");
+  await page.locator(".workflow-subnav").getByText("画布").click();
+  const run = page.locator('button[aria-label="运行"]');
+  await expect(run).toContainText("v3");
+  await run.click();
+  await expect(page.locator(".run-monitor .run-phase")).toHaveText("成功");
+  const { runs } = await rpc<{ runs: { workflow_version: number }[] }>("run.list.view", {
+    workflow_id: id,
+  });
+  expect(runs[0].workflow_version).toBe(3);
+});
+
+test("桌面最小尺寸进入画布，展开控制台仍可见首尾节点", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("narrow"), "return 1;");
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.goto("/workflows/" + id);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await expect(page.locator("aside.left")).toHaveClass(/collapsed/);
+  await page.getByTitle("展开运行控制台").click();
+  for (const node of await page.locator(".vue-flow__node").all())
+    await expect(node).toBeInViewport({ ratio: 0.95 });
+});
+
+test("打开不存在的工作流不显示上一份画布和可执行按钮", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("route"), "return 1;");
+  await page.goto("/workflows/" + id);
+  await expect(page.locator(".vue-flow__node")).toHaveCount(3);
+  await page.evaluate(() => {
+    history.pushState({}, "", "/workflows/" + crypto.randomUUID());
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+  await expect(page.locator(".vue-flow__node")).toHaveCount(0);
+  await expect(page.locator('button[aria-label="运行"]')).toHaveCount(0);
+});
+
+test("定时预设持久化补跑策略，编辑后重新读取", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("schedule"), "return 1;");
+  await page.goto("/workflows/" + id + "/triggers");
+  await page.getByRole("button", { name: "每天 9 点" }).click();
+  await page.getByLabel("错过时", { exact: true }).selectOption("last3");
+  await page.locator(".create-form button[type=submit]").click();
+  const row = page.locator("tbody tr").filter({ hasText: "0 9 * * *" });
+  await expect(row).toContainText("按顺序提交最近三次");
+  await row.getByText("编辑").click();
+  await page.getByLabel("编辑错过时的处理方式").selectOption("skip");
+  await page.locator(".edit-row").getByRole("button", { name: "保存", exact: true }).click();
+  await expect(row).toContainText("跳过已错过的分钟");
+  await page.reload();
+  await expect(row).toContainText("跳过已错过的分钟");
+});

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { useRouter } from "vue-router";
 import { MarkerType, VueFlow, useVueFlow } from "@vue-flow/core";
 import type { NodeMouseEvent } from "@vue-flow/core";
 import { Background, BackgroundVariant } from "@vue-flow/background";
@@ -32,6 +33,8 @@ import FlowNode from "./FlowNode.vue";
 import CanvasContextMenu, { type MenuEntry, type MenuPayload } from "./CanvasContextMenu.vue";
 
 const { screenToFlowCoordinate, setViewport, getViewport, fitView } = useVueFlow();
+const router = useRouter();
+const navigate = (id: string) => router.push("/workflows/" + encodeURIComponent(id));
 const props = defineProps<{ assistantOpen?: boolean }>();
 // Wait for Vue Flow's ResizeObserver to measure the new available space.
 let frame = 0;
@@ -45,7 +48,7 @@ watch(
   },
   { flush: "post" },
 );
-onUnmounted(() => cancelAnimationFrame(frame));
+onUnmounted(() => { observer?.disconnect(); cancelAnimationFrame(frame); });
 const defaultEdgeOptions = {
   markerEnd: { type: MarkerType.ArrowClosed, color: "#8671d9" },
 };
@@ -314,7 +317,7 @@ function nodeMenu(node: EditorNode): MenuEntry[] {
     entries.push({
       key: "drill",
       label: "钻取子流程",
-      action: () => void drillIntoSubWorkflow(node.id),
+      action: () => void drillIntoSubWorkflow(node.id, navigate),
     });
   }
   entries.push(
@@ -394,7 +397,21 @@ function paneMenu(x: number, y: number): MenuEntry[] {
   ];
 }
 
+let observer: ResizeObserver | undefined;
 onMounted(() => {
+  if (wrapEl.value && typeof ResizeObserver !== "undefined") {
+    let last: DOMRectReadOnly | undefined;
+    observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const size = entry.contentRect;
+      const shrunk = last && (size.width < last.width || size.height < last.height);
+      last = size;
+      if (!shrunk || !size.width || !size.height) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => void fitView({ padding: 0.15, maxZoom: 1.25 }));
+    });
+    observer.observe(wrapEl.value);
+  }
   window.addEventListener("mousemove", onWindowMouseMove);
   window.addEventListener("mouseup", onWindowMouseUp);
 });
@@ -416,7 +433,7 @@ onUnmounted(() => {
   >
     <div v-if="editor.breadcrumb.length" class="breadcrumb">
       <template v-for="(c, i) in editor.breadcrumb" :key="`${i}:${c.workflowId}`">
-        <button type="button" class="crumb" @click="jumpToBreadcrumb(i)">
+        <button type="button" class="crumb" @click="jumpToBreadcrumb(i, navigate)">
           {{ c.name || c.workflowId }}
         </button>
         <span class="crumb-sep">/</span>

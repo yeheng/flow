@@ -19,8 +19,46 @@ mod service;
 mod tests;
 
 use service::Host;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+static CONFIRMING: AtomicBool = AtomicBool::new(false);
+fn request_exit(app: &tauri::AppHandle) {
+    if CONFIRMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let host = app.state::<Arc<Host>>();
+    let services = host.services.clone();
+    let app = app.clone();
+    host.runtime.spawn(async move {
+        let Some(warning) = services.exit_warning().await else {
+            app.exit(0);
+            return;
+        };
+        let handle = app.clone();
+        app.dialog()
+            .message(format!(
+                "{warning}退出会停止本机调度和 Webhook，未完成的外部操作可能需要人工核对。"
+            ))
+            .title("退出 Flow？")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "退出 Flow".into(),
+                "最小化并继续运行".into(),
+            ))
+            .show(move |exit| {
+                if exit {
+                    handle.exit(0);
+                } else {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.minimize();
+                    }
+                    CONFIRMING.store(false, Ordering::SeqCst);
+                }
+            });
+    });
+}
 
 /// 应用入口：装配 Tauri 应用、内嵌后端并处理退出。
 fn main() {
@@ -68,6 +106,12 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    request_exit(window.app_handle());
+                }
+            }
             // 窗口销毁时关闭该窗口的全部会话，中止未结束的订阅推送。
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(host) = window.try_state::<Arc<Host>>() {
@@ -88,7 +132,17 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Flow and its local backend");
-    let code = app.run_return(|_, _| {});
+    let code = app.run_return(|app, event| {
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            if app.get_webview_window("main").is_some() {
+                api.prevent_exit();
+                request_exit(app);
+            }
+        }
+    });
     // 显式停机：让后端线程收尾、SQLite 写者干净关闭，再退出进程。
     if let Some(host) = host.get() {
         if let Err(error) = host.shutdown() {
