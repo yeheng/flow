@@ -1,11 +1,10 @@
 //! flow-cli：flow 工作流引擎的命令行客户端（lib）。
 //!
 //! 定位与边界（与 docs/DESIGN.md §1 一致）：
-//! - **纯 RPC 客户端**：只连 flow-journal-server 的 JSON-RPC 2.0 over
+//! - **纯 RPC 客户端**：连接桌面版或 flow-journal-server 的 JSON-RPC 2.0 over
 //!   WebSocket，不依赖 flow-backend / flow-store，也不读 FLOW_BACKEND——
 //!   存储语义在服务端吸收，CLI 不感知后端；
-//! - 不直连 SQLite 或读 data_dir：避免了「绕过 published 校验直接操纵
-//!   事件日志」的第二条路径，CRUD 语义唯一来源仍是 RPC 层那一份实现。
+//! - 桌面模式只读取本机连接文件，所有工作流和运行操作都经过 RPC。
 //!
 //! 命令定义与分发在 [`cli`]；bin 入口（src/main.rs）只做参数适配与
 //! 退出码传递（[`run_from_args`] 是库形态的进程入口）。

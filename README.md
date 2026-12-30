@@ -29,6 +29,36 @@
 
 退出应用后，定时任务和 Webhook 也会停止。需要全天运行时，参阅[单机服务部署](docs/OPS.md)。另有[多工作区部署](docs/KUBERNETES.md)和[源码开发说明](web/README.md)。
 
+## 使用 flow-cli
+
+保持桌面版运行，在 **设置 → 执行器 → 本机命令行** 点击 **启用命令行**。开关默认关闭，仅本次启动有效。启用期间，能读取数据目录中 `desktop-cli.json` 的本机程序可修改、发布、删除和运行工作流。请勿分享该文件，用完可随时关闭。
+
+桌面包内的 `flow-cli` 与 Flow 主程序在同一目录。以下示例假设它已在 `PATH` 中，也可直接使用对应路径。
+
+| 平台 | 命令路径 |
+| --- | --- |
+| macOS | `/Applications/Flow.app/Contents/MacOS/flow-cli` |
+| Windows 便携版 | 在解压目录运行 `.\flow-cli.exe` |
+| Linux | 安装 deb 后使用 `/usr/bin/flow-cli`，AppImage 可用 `--appimage-extract` 解出 `squashfs-root/usr/bin/flow-cli` |
+| 源码 | 在仓库根目录执行 `cargo build --locked -p flow-cli`，使用 `target/debug/flow-cli` |
+
+运行过上面的订单示例后，可在可写目录中导出、校验，再换个名字导入并运行。最后一条命令应输出金额 36。
+
+```sh
+flow-cli --desktop list
+flow-cli --desktop export '示例 · 计算订单金额' -o order.workflow.json
+flow-cli --desktop validate order.workflow.json
+flow-cli --desktop import order.workflow.json --name order-copy
+flow-cli --desktop run order-copy --input '{"单价":12,"数量":3}'
+```
+
+- `validate` 不写入数据。`import` 接受导出的 JSON 或裸定义，**默认按名称新建或更新并发布**。只保存草稿用 `--no-publish`，已有发布不会撤销。
+- `export` 默认取最新保存的版本，可能包含草稿。用 `--version 1` 指定版本，省略 `-o` 输出到终端，指定文件将覆盖同名文件。
+- `run` 默认运行最新已发布版本。用 `workflow versions order-copy` 查看版本，`run order-copy --preview --version 2` 试运行已保存的草稿，脚本和外部调用会真实执行。工作流重名时请用 ID，与子命令同名时用 `run start 名称`。
+- 输入可用 `--input @input.json` 或 `--input -` 读取标准输入。长任务用 `run order-copy --detach` 获取运行 ID，再用 `run wait 运行ID` 等待或 `run get 运行ID` 查看。默认等待 120 秒，超时不会取消运行。脚本可加 `--json`。
+
+若使用了 `FLOW_DESKTOP_DATA_DIR` 或 `FLOW_HOME`，请让终端与桌面版指向同一目录。连接独立服务时，省略 `--desktop`，设置 `FLOW_RPC` 和 `FLOW_JOURNAL_TOKEN`。原有 `workflow import`、`workflow export` 和 `run start` 仍可用，`journal` 管理命令仅限独立服务。
+
 ## 使用 Playwright 浏览器节点
 
 桌面版自带 Node.js、Playwright 和 Chromium（含无头模式）。首次使用自动在本地校验并解压，无需联网或配置环境变量。Full 版还包含 Firefox 和 WebKit。

@@ -204,7 +204,7 @@ jobs:
           if (-not (Test-Path $exe)) { throw "找不到便携版可执行文件：$exe" }
           New-Item -ItemType Directory -Force portable | Out-Null
           Copy-Item $exe "portable/Flow.exe"
-          foreach ($bin in @("flow-executor", "flow-harness-node", "flow-llm-node", "flow-playwright-node", "flow-playwright-js")) {
+          foreach ($bin in @("flow-cli", "flow-executor", "flow-harness-node", "flow-llm-node", "flow-playwright-node", "flow-playwright-js")) {
             Copy-Item -ErrorAction Stop "web/src-tauri/bin/$bin-${{ matrix.target }}.exe" "portable/$bin.exe"
           }
           Copy-Item -ErrorAction Stop -Recurse "web/src-tauri/bin/playwright" "portable/playwright"

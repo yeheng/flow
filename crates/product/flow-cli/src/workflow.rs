@@ -21,7 +21,7 @@ use std::path::Path;
 use jsonrpsee::ws_client::WsClient;
 use serde_json::{json, Value};
 
-use crate::cli::WorkflowCommand;
+use crate::cli::{WorkflowCommand, WorkflowIo};
 use crate::client::{call, object};
 use crate::error::CliError;
 use crate::output::{local_time, note, parse_json, print_json, read_text, table, truncate_chars};
@@ -63,16 +63,38 @@ pub async fn dispatch(
             let id = resolve_workflow_id(client, &workflow_id).await?;
             delete(client, json, &id, yes).await
         }
-        WorkflowCommand::Import {
+        WorkflowCommand::Io(WorkflowIo::Validate { file }) => {
+            let definition = load_definition(&file)?;
+            let result = call(
+                client,
+                "workflow.validate",
+                object(vec![("definition", definition)]),
+            )
+            .await?;
+            if json {
+                print_json(&result);
+            }
+            if result["valid"] != true {
+                return Err(CliError::local(format!(
+                    "校验未通过，缺少密钥：{}",
+                    result["missing_secrets"]
+                )));
+            }
+            if !json {
+                note("校验通过，未写入工作流");
+            }
+            Ok(())
+        }
+        WorkflowCommand::Io(WorkflowIo::Import {
             file,
             name,
             no_publish,
-        } => import(client, json, &file, name.as_deref(), no_publish).await,
-        WorkflowCommand::Export {
+        }) => import(client, json, &file, name.as_deref(), no_publish).await,
+        WorkflowCommand::Io(WorkflowIo::Export {
             workflow_id,
             version,
             output,
-        } => {
+        }) => {
             let id = resolve_workflow_id(client, &workflow_id).await?;
             export(client, json, &id, version, output.as_deref()).await
         }
@@ -88,20 +110,27 @@ pub async fn resolve_workflow_id(client: &WsClient, name_or_id: &str) -> Result<
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    Ok(workflow_id_from_rows(rows, name_or_id).to_owned())
+    workflow_id_from_rows(rows, name_or_id).map(str::to_owned)
 }
 
-fn workflow_id_from_rows<'a>(rows: &'a [Value], key: &'a str) -> &'a str {
+fn workflow_id_from_rows<'a>(rows: &'a [Value], key: &'a str) -> Result<&'a str, CliError> {
     if rows
         .iter()
         .any(|row| row["workflow_id"].as_str() == Some(key))
     {
-        return key;
+        return Ok(key);
     }
-    rows.iter()
-        .find(|row| row["name"].as_str() == Some(key))
-        .and_then(|row| row["workflow_id"].as_str())
-        .unwrap_or(key)
+    let mut ids = rows
+        .iter()
+        .filter(|row| row["name"].as_str() == Some(key))
+        .filter_map(|row| row["workflow_id"].as_str());
+    let id = ids.next().unwrap_or(key);
+    if ids.next().is_some() {
+        return Err(CliError::local(format!(
+            "多个工作流名为「{key}」，请用 list 查看并指定 ID"
+        )));
+    }
+    Ok(id)
 }
 
 /// 列出全部工作流（人类模式打表格，`--json` 打原始结果）。
@@ -348,11 +377,11 @@ async fn import(
     }
     note(format!(
         "导入 {name} → workflow {workflow_id} v{version}（{}{}）",
-        if created { "新建" } else { "追加版本" },
-        if no_publish {
-            "，未发布（draft）".to_string()
+        if created { "新建" } else { "同名工作流" },
+        if result["status"] == "published" {
+            "，已发布"
         } else {
-            "，已发布".to_string()
+            "，未发布（draft）"
         }
     ));
     Ok(())
@@ -403,6 +432,7 @@ async fn export(
         "{}\n",
         serde_json::to_string_pretty(&document).unwrap_or_default()
     );
+    let output = output.filter(|path| *path != "-");
     crate::output::write_document(output, &text)?;
     if output.is_none() {
         // 写到 stdout 时提示走 stderr，管道里不混进文档
@@ -421,7 +451,8 @@ async fn export(
 /// 「把字符串当定义传上去」这类明显用法错误挡在本地。
 fn load_definition(file: &str) -> Result<Value, CliError> {
     let text = read_text(file)?;
-    let definition = parse_json(&text, &format!("定义文件 {file}"))?;
+    let document = parse_json(&text, &format!("定义文件 {file}"))?;
+    let definition = document.get("definition").unwrap_or(&document).clone();
     check_definition_shape(&definition)?;
     Ok(definition)
 }
@@ -507,10 +538,12 @@ mod tests {
             json!({"workflow_id":"b","name":"other"}),
         ];
         for _ in 0..2 {
-            assert_eq!(workflow_id_from_rows(&rows, "b"), "b");
-            assert_eq!(workflow_id_from_rows(&rows, "other"), "b");
+            assert_eq!(workflow_id_from_rows(&rows, "b").unwrap(), "b");
+            assert_eq!(workflow_id_from_rows(&rows, "other").unwrap(), "b");
             rows.reverse();
         }
+        rows[0]["name"] = json!("other");
+        assert!(workflow_id_from_rows(&rows, "other").is_err());
     }
 
     fn definition() -> Value {

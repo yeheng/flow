@@ -1,8 +1,7 @@
 //! Tauri 桌面端入口：内嵌 flow 后端，把 JSON-RPC 暴露给渲染层。
 //!
-//! 桌面端与服务端共享同一个 `flow_rpc` 方法模块，差别只在入口形态：
-//! 桌面端是**进程内调用**，服务端是 WebSocket。这保证「产品面只有一份
-//! 实现」，不会出现桌面能做的服务端做不了的情况。
+//! 桌面 UI 通过进程内调用共享的 `flow_rpc` 方法模块。
+//! 本机命令行按需启用，通过 WebSocket 调用其中的工作流与运行方法。
 //!
 //! 生命周期要点：
 //!
@@ -110,9 +109,7 @@ fn main() {
             // 统一数据根：FLOW_DESKTOP_DATA_DIR（测试/多实例）→ flow 主目录
             // （FLOW_HOME → ~/.flow，与 journal-server/harness 沙箱同一布局）；
             // 无 home 的退化环境才回退 Tauri app_data_dir。
-            let root = std::env::var_os("FLOW_DESKTOP_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .or_else(flow_config::flow_home);
+            let root = flow_config::desktop_root();
             let root = match root {
                 Some(path) => {
                     // ~/.flow 可能首次使用尚不存在；目录锁/数据库要求 root 在位
@@ -156,6 +153,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             flow_set_unsaved,
             commands::flow_info,
+            commands::flow_cli_access,
             playwright::flow_prepare_playwright,
             commands::flow_pick_node_directory,
             commands::flow_open_client,

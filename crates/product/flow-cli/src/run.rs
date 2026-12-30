@@ -1,7 +1,7 @@
 //! `flow-cli run`：手动触发 run + 运行记录查询/取消。
 //!
 //! 触发（`run start`）与服务端 `run.start` 一对一：CLI 只负责收集参数与
-//! 轮询终态，「published 才能执行」「创建前校验定义」仍由服务端单点裁决
+//! 轮询终态，「草稿试运行准入」「创建前校验定义」仍由服务端单点裁决
 //! （DESIGN.md §11 的 `resolve_runnable_definition`）。
 //!
 //! 等待策略是有意的简单：`run.get` 300ms 轮询到终态或超时。订阅流
@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use jsonrpsee::ws_client::WsClient;
 use serde_json::{json, Value};
 
-use crate::cli::RunCommand;
+use crate::cli::{RunCommand, StartArgs};
 use crate::client::{call, object};
 use crate::error::CliError;
 use crate::output::{
@@ -24,13 +24,8 @@ use crate::output::{
 /// 分派 run 子命令到各自的实现。
 pub async fn dispatch(client: &WsClient, json: bool, command: RunCommand) -> Result<(), CliError> {
     match command {
-        RunCommand::Start {
-            workflow,
-            input,
-            version,
-            detach,
-            timeout,
-        } => start(client, json, workflow, input, version, detach, timeout).await,
+        RunCommand::Start(args) => start(client, json, args).await,
+        RunCommand::Wait { run_id, timeout } => wait(client, json, run_id, timeout).await,
         RunCommand::List {
             workflow_id,
             status,
@@ -279,15 +274,15 @@ async fn approvals_revoke(
 }
 
 /// 手动触发：接受 workflow_id 或 name（name 在本地解析成 id），默认等终态。
-async fn start(
-    client: &WsClient,
-    json: bool,
-    workflow: String,
-    input: Option<String>,
-    version: Option<i64>,
-    detach: bool,
-    timeout: u64,
-) -> Result<(), CliError> {
+async fn start(client: &WsClient, json: bool, args: StartArgs) -> Result<(), CliError> {
+    let StartArgs {
+        workflow,
+        input,
+        version,
+        preview,
+        detach,
+        timeout,
+    } = args;
     let workflow_id = crate::workflow::resolve_workflow_id(client, &workflow).await?;
     let input = match input {
         Some(raw) => load_json_arg(&raw, "run 输入")?,
@@ -297,6 +292,9 @@ async fn start(
     let mut params = vec![("workflow_id", json!(workflow_id))];
     if let Some(version) = version {
         params.push(("version", json!(version)));
+    }
+    if preview {
+        params.push(("preview", json!(true)));
     }
     params.push(("input", input));
     let timer = flow_telemetry::Timer::start();
@@ -318,6 +316,10 @@ async fn start(
         return Ok(());
     }
 
+    wait(client, json, run_id, timeout).await
+}
+
+async fn wait(client: &WsClient, json: bool, run_id: String, timeout: u64) -> Result<(), CliError> {
     let run = wait_terminal(client, &run_id, Duration::from_secs(timeout)).await?;
     let status = run["status"].as_str().unwrap_or_default().to_string();
     note(format!(
@@ -353,16 +355,16 @@ async fn wait_terminal(
     run_id: &str,
     timeout: Duration,
 ) -> Result<Value, CliError> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     loop {
         let run = run_record(client, run_id).await?;
         let status = run["status"].as_str().unwrap_or_default();
         if flow_dto::RunStatus::is_terminal_str(status) {
             return Ok(run);
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= timeout {
             return Err(CliError::local(format!(
-                "run {run_id} 在 {} 秒内未终结（当前 {status}）：加大 --timeout，或 --detach 只拿 run_id 再 run get 查询",
+                "run {run_id} 在 {} 秒内未终结（当前 {status}），运行未取消。继续等待请用 run wait {run_id} --timeout 秒数",
                 timeout.as_secs()
             )));
         }

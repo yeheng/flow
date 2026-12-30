@@ -1808,6 +1808,48 @@ pub async fn serve(
     serve_module(module, addr).await
 }
 
+/// 桌面版临时 CLI 入口。只接受本次启用生成的令牌，不加载服务端 API keys。
+///
+/// # Errors
+/// 令牌无效或无法绑定本机端口时返回错误。
+pub async fn serve_desktop_cli(
+    backend: Arc<JournalBackend>,
+    token: String,
+) -> Result<(jsonrpsee::server::ServerHandle, SocketAddr), Box<dyn std::error::Error>> {
+    use Method::*;
+    let mut rpc = module(backend, token)?;
+    for name in rpc.method_names().collect::<Vec<_>>() {
+        if !matches!(
+            Method::parse(name),
+            Some(
+                WorkflowListView
+                    | WorkflowGetView
+                    | WorkflowVersions
+                    | WorkflowValidate
+                    | WorkflowCreate
+                    | WorkflowUpdate
+                    | WorkflowImport
+                    | WorkflowPublish
+                    | WorkflowDelete
+                    | RunStart
+                    | RunListView
+                    | RunGetView
+                    | RunCancel
+                    | RunEventsPage
+                    | RunObservationsPage
+                    | RunTimeline
+                    | ApprovalsList
+                    | RunApprove
+                    | RunDeny
+                    | RunApprovalsRevoke
+            )
+        ) {
+            rpc.remove_method(name);
+        }
+    }
+    serve_module(rpc, SocketAddr::from(([127, 0, 0, 1], 0))).await
+}
+
 /// 产品形态服务：非 loopback 绑定由调用方决定（token 认证仍在）。
 ///
 /// 注意「绑定放开」不等于「鉴权放开」：token 校验仍在每个方法的前置层

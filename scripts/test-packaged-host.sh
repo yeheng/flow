@@ -20,7 +20,12 @@ install -m 755 "$runner" "$bin/desktop-host-tests"
 "$bin/desktop-host-tests" --list > "$tmp/tests"
 grep -F 'tests::bundled_playwright_requires_review_and_runs_offline: test' "$tmp/tests"
 mkdir -p "$tmp/home/.flow"
+# The CLI roundtrip needs loopback, which is down inside an empty network namespace.
+cli_test=tests::bundled_cli_shares_the_desktop_workspace_only_while_enabled
+grep -F "$cli_test: test" "$tmp/tests"
+HOME="$tmp/home" FLOW_HOME="$tmp/home/.flow" FLOW_EXECUTOR_BIN="$bin/flow-executor" \
+  "$bin/desktop-host-tests" --ignored --exact "$cli_test"
 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" \
   env HOME="$tmp/home" FLOW_HOME="$tmp/home/.flow" FLOW_EXECUTOR_BIN="$bin/flow-executor" \
     PLAYWRIGHT_BROWSERS_PATH="$tmp/no-external-browser" PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:1 \
-    xvfb-run -a "$bin/desktop-host-tests" --include-ignored --test-threads=1
+    xvfb-run -a "$bin/desktop-host-tests" --include-ignored --skip "$cli_test" --test-threads=1

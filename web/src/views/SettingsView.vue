@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { useRouter, useRoute, onBeforeRouteLeave } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
@@ -35,6 +36,23 @@ const connectionError = ref("");
 const connectionToken = ref("");
 const clearToken = ref(false);
 const hasBrowserToken = localStorage.getItem("flow.token") !== null;
+const cliEnabled = ref<boolean | null>(null);
+const cliBusy = ref(false);
+async function cliAccess(enabled: boolean | null) {
+  cliBusy.value = true;
+  try {
+    cliEnabled.value = await invoke<boolean>("flow_cli_access", { enabled });
+  } catch (error) {
+    cliEnabled.value = null;
+    toast.error(errText(error));
+  } finally {
+    cliBusy.value = false;
+  }
+}
+onMounted(() => {
+  if (isDesktop()) void cliAccess(null);
+});
+
 function saveConnection(): void {
   const rpc = connectionRpc.value.trim();
   const http = connectionHttp.value.trim();
@@ -400,6 +418,16 @@ async function onReset(): Promise<void> {
         @manage-environments="selectTab('environments')"
       />
       <template v-if="configTab">
+        <section v-if="isDesktop() && activeTab === 'execution'" class="card">
+          <div class="card-head">
+            <h3>本机命令行</h3>
+            <AppButton :disabled="cliBusy" @click="cliAccess(cliEnabled === null ? null : !cliEnabled)">
+              {{ cliBusy ? "处理中…" : cliEnabled === null ? "重试" : cliEnabled ? "关闭命令行" : "启用命令行" }}
+            </AppButton>
+          </div>
+          <p class="help">仅本次启动有效。能读取本机连接文件的程序可修改、发布和运行工作流。请只在可信电脑上启用。</p>
+          <p v-if="cliEnabled" role="status">已启用。在 Flow 可执行文件所在目录运行 <code>./flow-cli --desktop list</code> 查看工作流。</p>
+        </section>
         <section v-if="activeTab === 'service'" class="card">
           <div class="card-head">
             <h3>服务连接</h3><span class="env-tag">仅当前浏览器</span>

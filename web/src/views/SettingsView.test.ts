@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import { isDesktop } from "../platform";
 import * as api from "../api/flow";
 import type { ConfigView, FlowConfig } from "../types";
 import SettingsView from "./SettingsView.vue";
@@ -14,7 +16,8 @@ vi.mock("../api/flow", () => ({
 vi.mock("../rpc/client", () => ({
   errText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
-vi.mock("../platform", () => ({ isDesktop: () => false }));
+vi.mock("../platform", () => ({ isDesktop: vi.fn(() => false) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../config", () => ({
   apiToken: () => "",
   setApiToken: vi.fn(),
@@ -109,6 +112,27 @@ afterEach(() => {
 });
 
 describe("settings execution fields", () => {
+  it("仅桌面版显式启用命令行，切换开关不改配置文件", async () => {
+    vi.mocked(isDesktop).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    try {
+      const w = create();
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith("flow_cli_access", { enabled: null });
+      await buttonByText(w, "启用命令行").trigger("click");
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith("flow_cli_access", { enabled: true });
+      expect(w.text()).toContain("flow-cli --desktop list");
+      await buttonByText(w, "关闭命令行").trigger("click");
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith("flow_cli_access", { enabled: false });
+      expect(w.text()).not.toContain("flow-cli --desktop list");
+      expect(api.updateConfig).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(isDesktop).mockReturnValue(false);
+    }
+  });
+
   it("保存期间锁定配置，失败后保留原输入并恢复编辑", async () => {
     const w = create();
     await w.get("#settings-tab-execution").trigger("click");

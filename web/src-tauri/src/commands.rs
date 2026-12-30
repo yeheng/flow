@@ -29,6 +29,22 @@ pub fn flow_info(host: Backend<'_>) -> Value {
     json!({"httpUrl":host.services.http_url,"httpWarning":host.services.http_warning,"schedulerEnabled":host.services.scheduler_enabled})
 }
 
+#[tauri::command]
+pub async fn flow_cli_access(
+    host: Backend<'_>,
+    window: WebviewWindow,
+    enabled: Option<bool>,
+) -> Result<bool> {
+    if window.label() != "main" {
+        return Err("仅主窗口可管理本机命令行".into());
+    }
+    let services = host.services.clone();
+    host.runtime
+        .spawn(async move { services.cli_access(enabled).await })
+        .await
+        .map_err(|err| err.to_string())?
+}
+
 /// 为当前窗口开启一个后端会话，返回会话 id。
 #[tauri::command]
 pub fn flow_open_client(host: Backend<'_>, window: WebviewWindow) -> Result<String> {

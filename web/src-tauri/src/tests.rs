@@ -236,6 +236,81 @@ async fn sessions_cancel_on_close_reload_and_reject_late_subscriptions() {
 }
 
 #[tokio::test]
+#[ignore = "needs packaged flow-cli and flow-executor with loopback access"]
+async fn bundled_cli_shares_the_desktop_workspace_only_while_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::start(root.path().to_path_buf()).unwrap();
+    let session = root.path().join("desktop-cli.json");
+    let access = |enabled| {
+        let services = host.services.clone();
+        host.runtime
+            .spawn(async move { services.cli_access(enabled).await.unwrap() })
+    };
+    let bin = std::path::PathBuf::from(std::env::var_os("FLOW_EXECUTOR_BIN").unwrap())
+        .with_file_name(format!("flow-cli{}", std::env::consts::EXE_SUFFIX));
+    let cli = |args: &[&str]| {
+        std::process::Command::new(&bin)
+            .env("FLOW_DESKTOP_DATA_DIR", root.path())
+            .env("FLOW_RPC", "ws://127.0.0.1:1")
+            .env("FLOW_JOURNAL_TOKEN", "unrelated-server-token")
+            .current_dir(root.path())
+            .args(["--desktop", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let success = |args: &[&str]| -> Value {
+        let output = cli(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert!(!access(None).await.unwrap());
+    assert!(!cli(&["list"]).status.success());
+    assert!(access(Some(true)).await.unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(session.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let info: Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
+    // 即使持有有效令牌，绕过 CLI 的 --desktop 限制也不能访问配置。
+    std::fs::write(root.path().join("params.json"), "{}").unwrap();
+    let blocked = std::process::Command::new(&bin)
+        .current_dir(root.path())
+        .env("FLOW_JOURNAL_TOKEN", info["token"].as_str().unwrap())
+        .arg("--url")
+        .arg(format!("127.0.0.1:{}", info["port"]))
+        .args(["journal", "call", "config.get", "--params", "params.json"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("-32601"));
+    let mut invalid = info.clone();
+    invalid["token"] = json!("incorrect");
+    std::fs::write(&session, invalid.to_string()).unwrap();
+    assert_eq!(cli(&["list"]).status.code(), Some(2));
+    std::fs::write(&session, info.to_string()).unwrap();
+    std::fs::write(root.path().join("demo.json"), definition().to_string()).unwrap();
+    assert_eq!(success(&["validate", "demo.json"])["valid"], true);
+    let id = success(&["import", "demo.json"])["workflow_id"].clone();
+    let list = call(&host, Service::Flow, "workflow.list.view", json!({})).await;
+    assert_eq!(list["result"]["workflows"][0]["workflow_id"], id);
+    assert_eq!(success(&["run", "demo"])["status"], "succeeded");
+    assert_eq!(success(&["export", "demo"])["name"], "demo");
+    assert!(!access(Some(false)).await.unwrap());
+    assert!(!session.exists());
+    assert!(access(Some(true)).await.unwrap());
+    let next: Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
+    assert!(info["token"] != next["token"]);
+    host.shutdown().unwrap();
+    assert!(!session.exists());
+}
+
+#[tokio::test]
 #[ignore = "run beside the packaged sidecars with an isolated FLOW_HOME and Chromium cache"]
 async fn bundled_playwright_requires_review_and_runs_offline() {
     let root = tempfile::tempdir().unwrap();

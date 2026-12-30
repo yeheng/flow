@@ -69,6 +69,13 @@ pub fn flow_home() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".flow"))
 }
 
+/// 桌面宿主与 flow-cli 共用的数据根，允许测试实例单独指定。
+pub fn desktop_root() -> Option<PathBuf> {
+    std::env::var_os("FLOW_DESKTOP_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(flow_home)
+}
+
 /// 数据目录解析：绝对路径原样返回；相对路径相对 flow 主目录
 /// （`data` → `~/.flow/data`），不再按进程 CWD 解释——换目录启动的
 /// 进程必须看到同一份数据。无 home 的退化环境回退到 CWD 相对（旧行为）。

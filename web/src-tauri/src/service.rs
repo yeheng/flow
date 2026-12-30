@@ -2,7 +2,8 @@
 //! 专用 runtime 拥有执行器、订阅、调度与停机。
 //!
 //! 桌面端与服务端的差别只有「入口」：服务端把方法模块挂到 WebSocket 上，
-//! 桌面端在进程内直接调用它。两边共用同一个 `flow_rpc::journal_v2`
+//! 桌面 UI 在进程内直接调用它，按需为 CLI 开放受限的本机 WebSocket。
+//! 两边共用同一个 `flow_rpc::journal_v2`
 //! 模块，意味着**产品面只有一份实现**，不会出现「桌面能做的服务端做不了」。
 //!
 //! 守护的不变量：
@@ -64,6 +65,8 @@ pub struct Services {
     pub http_url: String,
     pub http_warning: Option<String>,
     pub scheduler_enabled: bool,
+    cli_path: PathBuf,
+    cli_server: tokio::sync::Mutex<Option<jsonrpsee::server::ServerHandle>>,
     /// 后台任务句柄；停机时统一 abort。
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     stop_runners: tokio::sync::watch::Sender<bool>,
@@ -113,6 +116,45 @@ pub(crate) async fn bind_loopback(
 }
 
 impl Services {
+    /// None 只查询状态。每次开启轮换令牌，渲染层只收到开关状态。
+    pub async fn cli_access(&self, enabled: Option<bool>) -> Result<bool> {
+        let mut server = self.cli_server.lock().await;
+        if enabled == Some(false) {
+            if let Some(handle) = server.take() {
+                let _ = handle.stop();
+                let removed = std::fs::remove_file(&self.cli_path);
+                handle.stopped().await;
+                if let Err(err) = removed {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        return Err(format!("命令行已关闭，未能删除失效的连接文件：{err}"));
+                    }
+                }
+            }
+        } else if enabled == Some(true) && server.is_none() {
+            if self.closing.load(Ordering::SeqCst) {
+                return Err("Flow 正在退出".into());
+            }
+            let token = uuid::Uuid::new_v4().to_string();
+            let (handle, addr) =
+                flow_rpc::journal_v2::serve_desktop_cli(self.journal.clone(), token.clone())
+                    .await
+                    .map_err(|err| err.to_string())?;
+            let save = || -> std::io::Result<()> {
+                let mut file = tempfile::NamedTempFile::new_in(self.cli_path.parent().unwrap())?;
+                serde_json::to_writer(&mut file, &json!({"port":addr.port(),"token":token}))?;
+                file.persist(&self.cli_path)?;
+                Ok(())
+            };
+            if let Err(err) = save() {
+                let _ = handle.stop();
+                handle.stopped().await;
+                return Err(format!("无法创建本机命令行连接文件：{err}"));
+            }
+            *server = Some(handle);
+        }
+        Ok(server.is_some())
+    }
+
     pub async fn exit_warning(&self) -> Option<String> {
         let stats = self
             .request(Service::Flow, "run.stats".into(), json!({}))
@@ -190,6 +232,7 @@ impl Services {
         // config.update 的默认落点（path 为 None 即启动时无配置文件时生效）：
         // 与服务端同一来源——FLOW_CONFIG 声明 → flow 主目录 flow.toml。
         let port_path = config_path.with_file_name("desktop-http.port");
+        let cli_path = config_path.with_file_name("desktop-cli.json");
         let default_path = flow_config::Config::default_write_path();
         let config_state =
             flow_rpc::ConfigState::new(config.clone(), Some(config_path), default_path, Vec::new());
@@ -259,6 +302,8 @@ impl Services {
             http_url,
             http_warning,
             scheduler_enabled: config.server.scheduler_enabled,
+            cli_path,
+            cli_server: tokio::sync::Mutex::new(None),
             tasks: Mutex::new(vec![journal_scheduler, http]),
             stop_runners,
             closing: AtomicBool::new(false),
@@ -346,6 +391,9 @@ impl Services {
     /// 正在写的调用会撞上已关闭的写者。
     async fn shutdown(&self) -> Result<()> {
         self.closing.store(true, Ordering::SeqCst);
+        if let Err(err) = self.cli_access(Some(false)).await {
+            eprintln!("{err}");
+        }
         self.stop_runners.send_replace(true);
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
         for task in &tasks {

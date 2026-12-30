@@ -13,6 +13,36 @@ use serde_json::{Map, Value};
 
 use crate::error::CliError;
 
+tokio::task_local! {
+    pub(crate) static DESKTOP_TOKEN: String;
+}
+
+pub(crate) async fn connect_desktop() -> Result<(WsClient, String), CliError> {
+    #[derive(serde::Deserialize)]
+    struct Session {
+        port: u16,
+        token: String,
+    }
+    let root = flow_config::desktop_root()
+        .ok_or_else(|| CliError::local("无法定位桌面数据目录，请设置 FLOW_DESKTOP_DATA_DIR"))?;
+    let path = root.join("desktop-cli.json");
+    let bytes = std::fs::read(&path).map_err(|err| {
+        CliError::local(format!(
+            "请打开 Flow，在设置 → 执行器中启用本机命令行（{}：{err}）",
+            path.display()
+        ))
+    })?;
+    let session: Session = serde_json::from_slice(&bytes)
+        .map_err(|_| CliError::local("桌面连接信息无效，请重新启用本机命令行"))?;
+    let client = jsonrpsee::ws_client::WsClientBuilder::default()
+        // jsonrpsee 0.26 counts the initial connection as the first attempt.
+        .max_redirections(1)
+        .build(format!("ws://127.0.0.1:{}", session.port))
+        .await
+        .map_err(|err| CliError::local(format!("无法连接桌面版，请重新启用本机命令行：{err}")))?;
+    Ok((client, session.token))
+}
+
 /// 连接服务。URL 归一化：`127.0.0.1:9802` 之类缺 scheme 的按 `ws://` 补全；
 /// `http(s)://` 原样透传（jsonrpsee 的 ws-client 接受该 scheme 指代 ws）。
 ///
@@ -51,8 +81,9 @@ pub async fn call(
     method: &str,
     params: Map<String, Value>,
 ) -> Result<Value, CliError> {
-    // 令牌只从环境变量取：它是凭据，不进命令行参数（命令行会被 ps 看见）。
-    let token = std::env::var("FLOW_JOURNAL_TOKEN")
+    let token = DESKTOP_TOKEN
+        .try_with(Clone::clone)
+        .or_else(|_| std::env::var("FLOW_JOURNAL_TOKEN"))
         .map_err(|_| CliError::local("FLOW_JOURNAL_TOKEN required"))?;
     let reply = crate::journal::call(client, &token, method, Value::Object(params)).await?;
     // 写方法在已提交时返回内层 result，让调用方直接拿到业务结果；
@@ -64,7 +95,7 @@ pub async fn call(
     }
 }
 
-/// 复用 `flow_dto` 的方法目录判断读写，避免 CLI 自己维护一份方法名清单。
+/// 复用 `flow_rpc_contract` 的方法目录判断读写，避免 CLI 自己维护一份方法名清单。
 pub(crate) use flow_rpc_contract::is_write_method;
 
 #[cfg(test)]

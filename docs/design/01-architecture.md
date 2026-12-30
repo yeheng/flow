@@ -116,8 +116,8 @@ flow-custom-node-catalog ──> flow-config / flow-domain / flow-custom-node-sd
 flow-node-runtime ──> flow-domain / flow-dispatcher / flow-dto / flow-engine / flow-facts / flow-builtin-nodes / flow-telemetry
                     └─> flow-custom-node-catalog / flow-custom-node-sdk / flow-config / flow-harness-protocol（custom-nodes feature）
 flow-agent ──> flow-dispatcher / flow-config / flow-telemetry（workflow feature 启用 flow-backend）
-flow-cli ──> flow-dto / flow-rpc-contract / flow-telemetry（自带 jsonrpsee WS 客户端，运行期连 flow-journal-server，
-            但不依赖任何服务 crate）
+flow-cli ──> flow-config / flow-dto / flow-rpc-contract / flow-telemetry（自带 jsonrpsee WS 客户端，
+            运行期连 flow-journal-server 或桌面按需开启的本机工作流和运行接口）
 flow-cli ──✗> flow-journal  ✗（CLI 不碰存储与事件日志，没有第二条写入路径）
 flow-remote-e2e ──> flow-agent 等各集成测试目标
 ```

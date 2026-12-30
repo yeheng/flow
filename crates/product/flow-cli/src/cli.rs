@@ -8,10 +8,10 @@
 //! 就会随版本漂移，用户会遇到「CLI 说可以、服务端说不行」这种最难排查
 //! 的不一致。
 //!
-//! 全局参数（`--url` / `--json` / `--request_id`）是 `global = true`，
+//! 全局参数（`--desktop` / `--url` / `--json` / `--request-id`）是 `global = true`，
 //! 因此可以出现在任意子命令之后——脚本里通常把通用参数写在末尾。
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::error::CliError;
 
@@ -23,18 +23,16 @@ use crate::error::CliError;
     about = "flow 工作流引擎命令行客户端",
     long_about = "flow 工作流引擎命令行客户端。\n\n\
                   覆盖：workflow 增删改查与导入导出、run 触发/查询/取消/审批/回归/观测日志，以及 journal 低层管理命令。\n\
-                  服务端需另行运行（flow-journal-server），地址用 --url 或 FLOW_RPC 指定。",
+                  桌面版请在设置 → 执行器中启用本机命令行并使用 --desktop。独立服务用 --url 或 FLOW_RPC 指定。",
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// flow-journal-server 地址；缺 scheme（如 127.0.0.1:9802）按 ws:// 补全
-    #[arg(
-        long,
-        global = true,
-        env = "FLOW_RPC",
-        default_value = "ws://127.0.0.1:9802"
-    )]
-    url: String,
+    /// 连接已启用本机命令行的桌面版，仅支持工作流和运行命令
+    #[arg(long, global = true, conflicts_with = "url")]
+    desktop: bool,
+    /// 服务地址，默认读取 FLOW_RPC，未设置时连接 ws://127.0.0.1:9802
+    #[arg(long, global = true)]
+    url: Option<String>,
     /// 打印服务端返回的原始 JSON（2 空格缩进），供 jq 等工具消费
     #[arg(long, global = true)]
     json: bool,
@@ -49,6 +47,10 @@ pub struct Cli {
 /// CLI 的顶层命令组。
 #[derive(Subcommand)]
 pub enum Command {
+    /// 列出工作流
+    List,
+    #[command(flatten)]
+    Io(WorkflowIo),
     /// Journal v2 commands, bounded history pages and streaming downloads.
     Journal {
         /// journal 子命令。
@@ -61,11 +63,13 @@ pub enum Command {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
-    /// 运行：手动触发 run + 运行记录查询/取消
+    /// 运行工作流（run 名称或 ID），也可查询、等待、取消或审批
+    #[command(subcommand_negates_reqs = true, arg_required_else_help = true)]
     Run {
-        /// run 子命令。
         #[command(subcommand)]
-        command: RunCommand,
+        command: Option<RunCommand>,
+        #[command(flatten)]
+        start: Option<StartArgs>,
     },
 }
 
@@ -95,7 +99,7 @@ pub enum WorkflowCommand {
         #[arg(long)]
         file: String,
     },
-    /// 发布版本（只有 published 可执行）
+    /// 发布版本供常规运行和触发器使用
     Publish {
         workflow_id: String,
         #[arg(long)]
@@ -108,6 +112,15 @@ pub enum WorkflowCommand {
         #[arg(short, long)]
         yes: bool,
     },
+    #[command(flatten)]
+    Io(WorkflowIo),
+}
+
+/// 文件操作也可直接作为顶层命令使用。
+#[derive(Subcommand)]
+pub enum WorkflowIo {
+    /// 预检定义和密钥引用，不创建、更新或发布工作流
+    Validate { file: String },
     /// 导入工作流：按 name upsert 并默认发布（文件含 {name, definition} 信封或裸 definition）
     Import {
         /// 定义文件；'-' 读标准输入
@@ -115,7 +128,7 @@ pub enum WorkflowCommand {
         /// 覆盖文件里的 name（缺省用信封 name，再缺省用文件名去扩展名）
         #[arg(long)]
         name: Option<String>,
-        /// 导入后不发布（保持 draft）
+        /// 导入后不主动发布，不撤销已有发布
         #[arg(long)]
         no_publish: bool,
     },
@@ -131,23 +144,36 @@ pub enum WorkflowCommand {
     },
 }
 
+/// 直接运行和 run start 共享参数与执行逻辑。
+#[derive(Args)]
+pub struct StartArgs {
+    /// 工作流 ID 或名称，与子命令同名时用 run start 名称
+    pub workflow: String,
+    /// 内联 JSON、@文件或 '-'（标准输入），缺省为 null
+    #[arg(long)]
+    pub input: Option<String>,
+    /// 指定版本（缺省取最新已发布版本）
+    #[arg(long)]
+    pub version: Option<u64>,
+    /// 试运行指定版本的草稿，副作用真实执行，需要管理员权限
+    #[arg(long, requires = "version")]
+    pub preview: bool,
+    /// 不等待终态，打印 run_id 即返回
+    #[arg(long)]
+    pub detach: bool,
+    /// 等待超时秒数，超时不会取消运行
+    #[arg(long, default_value = "120")]
+    pub timeout: u64,
+}
+
 /// 运行相关子命令。
 #[derive(Subcommand)]
 pub enum RunCommand {
-    /// 手动触发一次 run（默认等待终态并打印输出）
-    Start {
-        /// workflow_id 或 workflow name
-        workflow: String,
-        /// run 输入：内联 JSON、@文件 或 '-'（标准输入）；省缺为 null
-        #[arg(long)]
-        input: Option<String>,
-        /// 指定版本（缺省取最新已发布版本）
-        #[arg(long)]
-        version: Option<i64>,
-        /// 不等待终态，打印 run_id 即返回
-        #[arg(long)]
-        detach: bool,
-        /// 等待终态的超时时间（秒）
+    /// 手动触发一次运行，默认等待终态并打印输出
+    Start(StartArgs),
+    /// 等待已有运行结束，不会再次触发
+    Wait {
+        run_id: String,
         #[arg(long, default_value = "120")]
         timeout: u64,
     },
@@ -225,7 +251,7 @@ pub enum RunCommand {
 
 /// 进程入口：解析命令行 → 连服务（连不上是本地错误，exit 1）→ 分发到命令组。
 ///
-/// 退出码契约：0 成功、1 本地/连接错误、2 参数错误、4 服务端业务错误。
+/// 退出码契约：0 成功、1 本地/连接错误、2 参数或 RPC 错误、4 运行失败或取消。
 /// 这套码是脚本的接口——CI 里靠它区分「命令写错了」与「业务失败了」。
 pub async fn run_from_args(argv: &[String]) -> i32 {
     // parse_from 的首元素是程序名占位：`flow-cli` 是展示名，实际参数从 argv 起。
@@ -250,17 +276,39 @@ pub async fn run_from_args(argv: &[String]) -> i32 {
 /// 连接失败在这一层变成 `CliError`（本地错误，exit 1），与「服务端返回的
 /// 业务错误」区分开：前者通常是服务没起，后者是请求本身有问题。
 async fn dispatch(cli: Cli) -> Result<(), CliError> {
-    let client = crate::client::connect(&cli.url).await?;
-    match cli.command {
-        Command::Journal { command } => crate::journal::dispatch(&client, command).await,
-        Command::Workflow { command } => {
-            crate::workflow::dispatch(&client, cli.json, command).await
+    if cli.desktop {
+        if matches!(cli.command, Command::Journal { .. }) {
+            return Err(CliError::local("桌面连接仅支持工作流和运行命令"));
         }
-        Command::Run { command } => crate::run::dispatch(&client, cli.json, command).await,
+        let (client, token) = crate::client::connect_desktop().await?;
+        return crate::client::DESKTOP_TOKEN
+            .scope(token, execute(cli, client))
+            .await;
     }
+    let url = cli.url.clone().or_else(|| std::env::var("FLOW_RPC").ok());
+    let client = crate::client::connect(url.as_deref().unwrap_or("ws://127.0.0.1:9802")).await?;
+    execute(cli, client).await
 }
 
-/// 校验 `--request_id`：非空且不超过 128 字节。
+async fn execute(cli: Cli, client: jsonrpsee::ws_client::WsClient) -> Result<(), CliError> {
+    let workflow = match cli.command {
+        Command::Journal { command } => return crate::journal::dispatch(&client, command).await,
+        Command::Workflow { command } => command,
+        Command::List => WorkflowCommand::List,
+        Command::Io(command) => WorkflowCommand::Io(command),
+        Command::Run { command, start } => {
+            let command = match (command, start) {
+                (Some(command), None) => command,
+                (None, Some(args)) => RunCommand::Start(args),
+                _ => return Err(CliError::local("请指定工作流名称或 run 子命令，不能混用")),
+            };
+            return crate::run::dispatch(&client, cli.json, command).await;
+        }
+    };
+    crate::workflow::dispatch(&client, cli.json, workflow).await
+}
+
+/// 校验 `--request-id`：非空且不超过 128 字节。
 ///
 /// 长度上限是服务端存储的硬边界——超长 id 会在服务端被拒绝，
 /// 与其让请求往返一趟才失败，不如在本地就挡住。

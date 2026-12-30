@@ -132,6 +132,56 @@ fn write_json(dir: &Path, name: &str, value: &Value) -> PathBuf {
 }
 
 #[tokio::test]
+async fn shortcuts_validate_preview_and_wait_without_publishing_or_starting_twice() {
+    let server = TestServer::spawn().await;
+    let scratch = TempDir::new("cli-preview");
+    let path = write_json(scratch.path(), "demo.json", &sample_workflow_json());
+    let file = path.to_str().unwrap();
+    let (code, stdout, stderr) = cli(&server, &["validate", file, "--json"]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout_json(&stdout)["valid"], true);
+    let (_, stdout, _) = cli(&server, &["list", "--json"]).await;
+    assert_eq!(stdout_json(&stdout)["workflows"], json!([]));
+
+    let (code, stdout, stderr) = cli(&server, &["import", file, "--no-publish", "--json"]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout_json(&stdout)["status"], "draft");
+    let (code, stdout, stderr) = cli(&server, &["export", "cli-demo", "-o", "-"]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout_json(&stdout)["definition"]["nodes"][1]["id"],
+        "shape"
+    );
+
+    let (code, _, stderr) = cli(&server, &["run", "cli-demo", "--preview"]).await;
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--version"), "{stderr}");
+    let (code, stdout, stderr) = cli(
+        &server,
+        &[
+            "run",
+            "cli-demo",
+            "--preview",
+            "--version",
+            "1",
+            "--detach",
+            "--input",
+            r#"{"who":"preview"}"#,
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{stderr}");
+    let id = stdout.trim();
+    let (code, stdout, stderr) = cli(&server, &["run", "wait", id, "--json"]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout_json(&stdout)["output"]["greeting"], "hi preview");
+    let (_, stdout, _) = cli(&server, &["run", "--json", "list"]).await;
+    assert_eq!(stdout_json(&stdout)["runs"].as_array().unwrap().len(), 1);
+    let (_, stdout, _) = cli(&server, &["list", "--json"]).await;
+    assert!(stdout_json(&stdout)["workflows"][0]["published_version"].is_null());
+}
+
+#[tokio::test]
 async fn import_then_run_then_export_roundtrip() {
     let server = TestServer::spawn().await;
     let scratch = TempDir::new("import-run");

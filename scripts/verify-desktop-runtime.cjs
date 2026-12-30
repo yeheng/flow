@@ -11,8 +11,9 @@ const bin = path.resolve(process.argv[2]);
 const root = path.resolve(process.argv[3], 'playwright');
 const suffix = process.platform === 'win32' ? '.exe' : '';
 const exe = name => path.join(bin, name + suffix);
-for (const name of ['flow-executor', 'flow-harness-node', 'flow-llm-node', 'flow-playwright-node', 'flow-playwright-js'])
+for (const name of ['flow-cli', 'flow-executor', 'flow-harness-node', 'flow-llm-node', 'flow-playwright-node', 'flow-playwright-js'])
   fs.accessSync(exe(name), fs.constants.X_OK);
+assert.match(execFileSync(exe('flow-cli'), ['--help'], { encoding: 'utf8' }), /--desktop/);
 const meta = require(path.join(root, 'runtime/runtime-manifest.json'));
 const profile = process.env.FLOW_BROWSER_PROFILE || 'standard';
 assert.deepEqual(meta.browsers, plan(process.platform + '-' + process.arch, profile));

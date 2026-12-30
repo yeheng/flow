@@ -105,7 +105,7 @@ Linux 安装 WebKitGTK 4.1 等 [Tauri 系统依赖](https://v2.tauri.app/start/p
 默认桌面产物位于 `src-tauri/target/release/bundle/`（设置 `CARGO_TARGET_DIR` 时随之改变）。
 安装包必须在对应平台构建；对外分发的签名、公证需由发布环境配置。
 
-桌面通过 Tauri `externalBin` 携带 `flow-executor` 与内置自定义节点 `flow-harness-node`、`flow-llm-node`、`flow-playwright-node`、`flow-playwright-js`，并在资源目录携带 `playwright/runtime`；`dev:desktop` / `build:desktop`
+桌面通过 Tauri `externalBin` 携带 `flow-cli`、`flow-executor` 与内置自定义节点 `flow-harness-node`、`flow-llm-node`、`flow-playwright-node`、`flow-playwright-js`，并在资源目录携带 `playwright/runtime`；`dev:desktop` / `build:desktop`
 会在启动前自动执行 `npm run build:executor`，因此执行器与内置节点源码改动无需手动重建。
 构建脚本还会用 curl、tar 和 npm 准备 Playwright sidecar，按目标平台下载并校验锁定的 Node.js 发行包，缓存到 `target/node-dist/`。浏览器由用户在设置或 Playwright 节点参数中按需准备，使用当前账号的 Playwright 缓存。运行时无需系统安装 Node.js；独立包安装方式见 [custom-nodes/playwright/README.md](../custom-nodes/playwright/README.md)。
 执行器与主进程必须使用匹配的执行协议；缺失或不兼容的 sidecar 会明确拒绝启动。
@@ -124,6 +124,9 @@ Linux 安装 WebKitGTK 4.1 等 [Tauri 系统依赖](https://v2.tauri.app/start/p
 退出时停止订阅、HTTP 和调度任务，关闭 Journal 并回收后端运行时。未完成的运行按
 现有后端恢复规则在下次启动处理，退出不会将它们标为取消。
 同一数据目录的第二个实例会拒绝启动，避免多个进程同时写入。
+
+在设置中启用[本机命令行](../README.md#使用-flow-cli)后，桌面在 `127.0.0.1` 随机端口提供工作流和运行相关的 WebSocket RPC。
+每次开启生成新的临时令牌，关闭或正常退出时删除数据目录中的 `desktop-cli.json`。
 
 webhook 仍需接收 HTTP 请求，桌面仅在 `127.0.0.1` 随机端口开放此入口，触发器页面展示
 实际地址（每次启动可能变化）。事件审计页在桌面直接打开本地数据，无需地址和令牌；
