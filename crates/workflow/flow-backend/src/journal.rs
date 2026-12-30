@@ -174,6 +174,7 @@ pub struct JournalBackend {
     /// Serialize managed plugin publication with the snapshot and commit of new runs.
     pub(crate) custom_node_catalog_lock: RwLock<()>,
     pub(crate) environment_metadata: RwLock<()>,
+    pub(crate) schedule_errors: RwLock<std::collections::BTreeMap<String, String>>,
     pub environments: std::sync::OnceLock<Arc<crate::environments::EnvironmentStore>>,
     pub store: Arc<Store>,
     pub observations: Option<crate::observation::ObservationStore>,
@@ -461,6 +462,7 @@ impl JournalBackend {
             service_ui: tokio::sync::Mutex::new(Default::default()),
             environments: std::sync::OnceLock::new(),
             environment_metadata: RwLock::new(()),
+            schedule_errors: Default::default(),
             approval_ttl_ms: AtomicU64::new(APPROVAL_TTL_DEFAULT_MS),
         });
         backend.start_delivery_recovery().await?;

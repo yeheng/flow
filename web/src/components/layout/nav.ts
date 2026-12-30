@@ -29,12 +29,12 @@ export const navGroups: NavGroupData[] = [
       { title: "仪表盘", url: "/", icon: LayoutDashboard },
       { title: "运行记录", url: "/runs", icon: ListTree },
       { title: "工作流", url: "/workflows", icon: Workflow },
-      { title: "Agent 节点", url: "/agents", icon: Server },
     ],
   },
   {
-    title: "审计与系统",
+    title: "高级与设置",
     items: [
+      { title: "Agent 节点", url: "/agents", icon: Server },
       { title: "事件审计", url: "/journal", icon: ScrollText },
       { title: "设置", url: "/settings", icon: Settings },
     ],

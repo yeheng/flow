@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { monitor } from "../state/monitor";
+import { monitor, editorRun, pendingReceipt } from "../state/monitor";
 import { editor, flowToDefinition } from "../state/editor";
 import { discoverInputKeys } from "../state/run-input";
 import RunMonitor from "./RunMonitor.vue";
@@ -12,8 +12,8 @@ defineEmits<{ collapse: []; "toggle-layout": [] }>();
 
 /**
  * 运行输入表单字段：扫当前画布定义的 input 引用。
- * 实际运行的是最新已发布版本，与画布有未发布差异时字段可能不完全对齐，
- * 此时可切 JSON 模式手动补齐。
+ * 运行前按目标版本再验证输入。如果有未被识别的字段，
+ * 可切 JSON 模式手动补齐。
  */
 const inputKeys = computed(() => discoverInputKeys(flowToDefinition(), editor.nodeTypes));
 </script>
@@ -37,8 +37,8 @@ const inputKeys = computed(() => discoverInputKeys(flowToDefinition(), editor.no
       <AppButton title="收起运行面板" @click="$emit('collapse')">收起 ▾</AppButton>
     </div>
     <div class="run-panel-body">
-      <RunMonitor v-if="monitor.runId" :layout="layout" :run-input="monitor.runInput" />
-      <p v-else class="run-hint">在顶部工具栏点击「运行」启动最新已发布版本，面板随运行自动展开</p>
+      <RunMonitor v-if="editorRun && !pendingReceipt" :key="editorRun" :layout="layout" :run-input="monitor.runInput" />
+      <p v-else class="run-hint">用顶部「运行」执行发布版，或用「试运行」执行草稿。试运行不会发布。</p>
     </div>
   </div>
 </template>

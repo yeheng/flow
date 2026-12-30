@@ -23,6 +23,8 @@ import {
   backToParentRun,
   cancelRunStart,
   canCancelRun,
+  editorRun,
+  pendingReceipt,
   detachRun,
   monitor,
   needReattach,
@@ -190,11 +192,13 @@ describe("startRun 前置校验", () => {
     editor.workflowId = "wf-proxy-unsaved";
     editor.publishedVersion = 1;
     editor.nodes = definitionToFlow({
-      nodes: [{
-        id: "http",
-        type: "http_call",
-        params: { url: "https://proxy-target.invalid", proxy: "http://127.0.0.1:7890" },
-      }],
+      nodes: [
+        {
+          id: "http",
+          type: "http_call",
+          params: { url: "https://proxy-target.invalid", proxy: "http://127.0.0.1:7890" },
+        },
+      ],
       edges: [],
     }).nodes;
     const error = vi.spyOn(toast, "error");
@@ -450,4 +454,34 @@ describe("monitor 生命周期（终态收尾/降级）", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("切换工作流隔离控制台，订阅失败后仅重新连接已受理的运行", async () => {
+  editor.workflowId = "wf1";
+  editor.publishedVersion = 1;
+  monitor.inputText = "";
+  vi.mocked(api.getWorkflow).mockResolvedValueOnce({
+    workflow_id: "wf1",
+    version: 1,
+    status: "published",
+    published_version: 1,
+    definition: { nodes: [], edges: [] },
+  });
+  vi.mocked(api.startRun).mockResolvedValueOnce({ run_id: "accepted", workflow_version: 1 });
+  vi.mocked(api.subscribeRun).mockRejectedValueOnce(new Error("disconnect"));
+  vi.mocked(api.runTimeline).mockResolvedValue(timeline("accepted"));
+  await startRun();
+  expect(pendingReceipt.value).toBe("accepted");
+  editor.workflowId = "wf2";
+  expect(pendingReceipt.value).toBeUndefined();
+  editor.workflowId = "wf1";
+  await startRun();
+  expect(api.startRun).toHaveBeenCalledTimes(1);
+  expect(editorRun.value).toBe("accepted");
+  expect(pendingReceipt.value).toBeUndefined();
+  editor.workflowId = "wf2";
+  expect(editorRun.value).toBeNull();
+  expect(monitor.runId).toBe("accepted");
+  expect(api.runCancel).not.toHaveBeenCalled();
+  await detachRun();
 });

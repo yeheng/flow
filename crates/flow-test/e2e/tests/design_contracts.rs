@@ -99,7 +99,12 @@ async fn invalid_enabled_is_rejected_without_creating_or_mutating_triggers() {
     let b = JournalBackend::open(dir.path(), Default::default())
         .await
         .unwrap();
-    let wf = b.workflow_create("flags", None).await.unwrap().result["workflow_id"].clone();
+    let wf = b
+        .workflow_import("flags", definition(), true, None)
+        .await
+        .unwrap()
+        .result["workflow_id"]
+        .clone();
     for enabled in [
         json!("false"),
         json!(123),

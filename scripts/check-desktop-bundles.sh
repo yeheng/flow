@@ -23,6 +23,9 @@ case "$target" in
       sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" \
         env HOME="$HOME" FLOW_BROWSER_PROFILE="$FLOW_BROWSER_PROFILE" xvfb-run -a "$(command -v node)" \
         scripts/verify-desktop-runtime.cjs "$dir/usr/bin" "$dir/usr/lib/Flow" "$target"
+      if [[ "$dir" == unpacked-deb ]]; then
+        bash scripts/test-packaged-host.sh "$target" "$dir/usr/bin"
+      fi
       rm -rf "$dir"
     done ;;
   *) exit 1 ;;

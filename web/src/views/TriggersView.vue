@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as api from "../api/flow";
+import { desktopStatus } from "../config";
 import { webhookBase } from "../api/flow";
 import { client, errText } from "../rpc/client";
 import { editor, ensureNodeTypes, refreshWorkflows } from "../state/editor";
@@ -66,6 +67,11 @@ let refreshing: number | null = null;
 const scope = staleGuard();
 
 // 新建调度表单
+const desktop = desktopStatus();
+const policies = { latest: "仅补最近一次", skip: "跳过已错过的分钟", last3: "按顺序提交最近三次" };
+const presets = { "每小时": "0 * * * *", "每天 9 点": "0 9 * * *", "工作日 9 点": "0 9 * * 1-5" };
+const catchUp = ref<keyof typeof policies>("latest");
+const editPolicy = ref<keyof typeof policies>("latest");
 const newCron = ref("");
 const scheduleError = ref("");
 const newInput = ref("");
@@ -184,9 +190,10 @@ async function onCreateSchedule(): Promise<void> {
   }
   creating.value = true;
   try {
-    await api.createSchedule(workflowId, cron, input);
+    await api.createSchedule(workflowId, cron, input, catchUp.value);
     if (scope.stale(token)) return;
     newCron.value = "";
+    catchUp.value = "latest";
     newInput.value = "";
     toast.success("调度已创建");
     await refresh();
@@ -227,6 +234,7 @@ async function onDeleteSchedule(s: Schedule): Promise<void> {
 function startEditSchedule(s: Schedule): void {
   editingScheduleId.value = s.id;
   editCron.value = s.cron_expr;
+  editPolicy.value = s.catch_up ?? "latest";
   editInput.value = s.input == null ? "" : JSON.stringify(s.input);
 }
 
@@ -244,6 +252,7 @@ async function onSaveSchedule(s: Schedule): Promise<void> {
   }
   // 双 Option 语义：与原文一致 → 不传（不改）；清空 → null（清空）；改动 → 解析值
   const params: api.UpdateScheduleParams = {};
+  if (editPolicy.value !== (s.catch_up ?? "latest")) params.catch_up = editPolicy.value;
   if (cron !== s.cron_expr) params.cron = cron;
   const raw = editInput.value.trim();
   const original = s.input == null ? "" : JSON.stringify(s.input);
@@ -471,6 +480,7 @@ watch(
     creatingWebhook.value = false;
     editingScheduleId.value = null;
     newCron.value = "";
+    catchUp.value = "latest";
     newInput.value = "";
     for (const k of Object.keys(invokeForms)) delete invokeForms[k];
     definition.value = null;
@@ -505,9 +515,24 @@ onUnmounted(() => {
       <AppButton @click="refresh()">重试</AppButton>
     </div>
 
+    <div v-if="desktop" class="desktop-status">
+      <p>本机服务 {{ webhookBase() }} · 最小化后保持运行，退出后定时任务和 Webhook 将暂停。</p>
+      <p v-if="desktop.httpWarning" role="alert">{{ desktop.httpWarning }}</p>
+      <p v-if="desktop.schedulerEnabled === false" role="alert">本机调度器已关闭，启用的任务也不会自动执行。</p>
+    </div>
     <section class="section">
       <div class="section-header">
         <h3>定时调度</h3>
+      </div>
+      <p class="muted">定时任务使用最新发布版本，按运行主机的本地时间执行。请先发布再启用。</p>
+      <div class="presets">
+        <AppButton v-for="(expr, name) in presets" :key="expr" type="button" @click="newCron = expr; scheduleError = ''">{{ name }}</AppButton>
+        <label>错过时
+          <select v-model="catchUp" aria-label="错过时">
+            <option v-for="(label, key) in policies" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <span v-if="catchUp === 'last3'" role="status">最多启动三次，可能并行写入或重复发送。</span>
       </div>
       <form class="create-form" @input="scheduleError=''" @submit.prevent="onCreateSchedule">
         <label class="cron-label">cron 表达式 · 分 时 日 月 周
@@ -552,8 +577,12 @@ onUnmounted(() => {
         </template>
           <template v-for="s in scheduleRows" :key="s.id">
             <tr>
-              <td class="mono">{{ s.cron_expr }} · {{ s.environment_id ?? "default" }}</td>
-              <td :title="s.next_fire_at ?? undefined">{{ fmtTime(s.next_fire_at) }}</td>
+              <td class="mono">{{ s.cron_expr }} · {{ s.environment_id ?? "default" }}
+                <div>{{ policies[s.catch_up ?? "latest"] }}</div>
+                <div v-if="s.last_fire_at">上次触发 {{ fmtTime(s.last_fire_at) }}</div>
+                <div v-if="s.last_error" role="alert">{{ s.last_error }}</div>
+              </td>
+              <td :title="s.next_fire_at ?? undefined">{{ s.enabled && desktop?.schedulerEnabled !== false ? fmtTime(s.next_fire_at) : "已暂停" }}</td>
               <td class="mono muted" :title="JSON.stringify(s.input)">{{ fmtInput(s.input) }}</td>
               <td>
                 <span class="badge" :class="s.enabled ? 'run-succeeded' : 'run-cancelled'">
@@ -582,6 +611,9 @@ onUnmounted(() => {
             <tr v-if="editingScheduleId === s.id" class="edit-row">
               <td colspan="6">
                 <div class="edit-form">
+                  <select v-model="editPolicy" aria-label="编辑错过时的处理方式">
+                    <option v-for="(label, key) in policies" :key="key" :value="key">{{ label }}</option>
+                  </select>
                   <input
                     v-model="editCron" aria-label="编辑 cron 表达式"
                     class="code cron-input edit-cron"
@@ -804,6 +836,8 @@ onUnmounted(() => {
   margin-bottom: 12px;
 }
 
+.presets, .desktop-status { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0; font-size:13px; }
+[role="alert"] { color:var(--danger); }
 .cron-label { display:grid; gap:4px; color:var(--text2); font-size:13px; }
 .cron-input {
   width: 280px;

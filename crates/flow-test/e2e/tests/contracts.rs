@@ -453,6 +453,10 @@ async fn workflow_versions_lists_desc_and_unknown_workflow_is_not_found() {
 #[tokio::test]
 async fn schedule_crud_and_next_fire_at() {
     let f = Fixture::new().await;
+    f.backend
+        .workflow_publish(&f.workflow, 1, None)
+        .await
+        .unwrap();
 
     // 非法 cron → -32602，不落库
     let bad = f

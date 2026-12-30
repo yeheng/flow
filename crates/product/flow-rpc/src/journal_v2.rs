@@ -645,19 +645,38 @@ async fn dispatch_admitted(
             let req = RunStartReq::parse(&p)?;
             // 来源写死为 "manual"：RPC 触发的 run 都是人工发起，回归跑
             // 另有 run.regress 通道并在后端标注来源。
-            b.run_start_in_environment(
-                req.workflow_id,
-                req.version,
-                req.input,
-                request,
-                p.get("environment_id")
-                    .map(|v| {
-                        v.as_str()
-                            .ok_or_else(|| invalid("environment_id must be a string"))
-                    })
-                    .transpose()?,
-            )
-            .await
+            let environment = p
+                .get("environment_id")
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| invalid("environment_id must be a string"))
+                })
+                .transpose()?;
+            match p.get("preview").and_then(Value::as_bool) {
+                Some(true) => {
+                    if !caller.permission_admin {
+                        return Err(invalid("draft previews require admin"));
+                    }
+                    let version = req
+                        .version
+                        .ok_or_else(|| invalid("preview requires version"))?;
+                    b.preview_version(req.workflow_id, version, req.input, request, environment)
+                        .await
+                }
+                None if p.get("preview").is_some() => {
+                    return Err(invalid("preview must be boolean"))
+                }
+                _ => {
+                    b.run_start_in_environment(
+                        req.workflow_id,
+                        req.version,
+                        req.input,
+                        request,
+                        environment,
+                    )
+                    .await
+                }
+            }
         }
         Method::RunRegress => {
             b.run_regression_with_fixtures(
@@ -1465,7 +1484,19 @@ async fn schedule_list(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObje
     let schedules = flow_backend::journal_views::list_schedules(b, p["workflow_id"].as_str())
         .await
         .map_err(view_failure)?;
-    let list: Vec<Value> = schedules.iter().map(crate::schedule_value).collect();
+    let watermarks = b.schedule_watermarks().await;
+    let errors = b.schedule_diagnostics().await;
+    let list: Vec<Value> = schedules
+        .iter()
+        .map(|s| {
+            let mut row = crate::schedule_value(s);
+            row["last_fire_at"] = json!(watermarks.get(&s.id));
+            if s.enabled {
+                row["last_error"] = json!(errors.get(&s.id));
+            }
+            row
+        })
+        .collect();
     Ok(json!({"schedules": list}))
 }
 

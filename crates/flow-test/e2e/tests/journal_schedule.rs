@@ -215,3 +215,38 @@ async fn cancelled_caller_does_not_lose_the_committed_schedule_slot() {
     assert_eq!(backend.state().await.unwrap().schedule_fires.len(), 1);
     backend.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn missed_slots_are_bounded_and_restarting_does_not_duplicate_them() {
+    for (policy, expected) in [("latest", 1), ("last3", 3), ("skip", 0)] {
+        let root = tempfile::tempdir().unwrap();
+        let backend = fixture(root.path()).await;
+        let set = |policy: &str| {
+            backend.config_change(
+                "schedule.change",
+                EventKind::ScheduleChanged,
+                "cron",
+                json!({"cron_expr":"*/5 * * * *","catch_up":policy}),
+                None,
+            )
+        };
+        assert!(set("all").await.is_err());
+        set(policy).await.unwrap();
+        let time = chrono::Local::now() + chrono::Duration::minutes(40);
+        let cron = "*/5 * * * *".parse::<cron_parser::Schedule>().unwrap();
+        let slot = cron.next_after(&time).unwrap();
+        let now = slot + chrono::Duration::minutes(2);
+        flow_rpc::journal_triggers::fire_due(&backend, now).await;
+        assert_eq!(backend.state().await.unwrap().runs.len(), expected);
+        backend.close().await.unwrap();
+        drop(backend);
+        let backend = JournalBackend::open(root.path(), Default::default())
+            .await
+            .unwrap();
+        flow_rpc::journal_triggers::fire_due(&backend, now).await;
+        assert_eq!(backend.state().await.unwrap().runs.len(), expected);
+        flow_rpc::journal_triggers::fire_due(&backend, slot + chrono::Duration::minutes(5)).await;
+        assert_eq!(backend.state().await.unwrap().runs.len(), expected + 1);
+        backend.close().await.unwrap();
+    }
+}

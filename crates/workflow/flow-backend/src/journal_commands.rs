@@ -241,6 +241,7 @@ async fn deduped(
 #[derive(Debug, Clone)]
 pub enum ProductCommand {
     ScheduleCreate {
+        catch_up: Option<String>,
         environment_id: Option<String>,
         key: String,
         workflow_id: String,
@@ -249,6 +250,7 @@ pub enum ProductCommand {
         input: Value,
     },
     ScheduleUpdate {
+        catch_up: Option<String>,
         id: String,
         cron: Option<String>,
         input: Option<Value>,
@@ -311,6 +313,7 @@ impl ProductCommand {
         };
         Ok(match method {
             "schedule.create" => Self::ScheduleCreate {
+                catch_up: optional_field(p, "catch_up", "catch_up must be string")?,
                 environment_id: optional_field(
                     p,
                     "environment_id",
@@ -323,6 +326,7 @@ impl ProductCommand {
                 input: p["input"].clone(),
             },
             "schedule.update" => Self::ScheduleUpdate {
+                catch_up: optional_field(p, "catch_up", "catch_up must be string")?,
                 id: field("id")?.to_owned(),
                 cron: optional_field(p, "cron", "cron_expr required")?,
                 input: p.get("input").cloned(),
@@ -522,6 +526,30 @@ impl JournalBackend {
             }
         })
         .await
+    }
+
+    /// Durable watermark plus a transient diagnostic. Never include the run input.
+    pub async fn schedule_watermarks(
+        &self,
+    ) -> std::collections::BTreeMap<String, chrono::DateTime<chrono::Utc>> {
+        self.inspect(|s| {
+            s.schedule_fires
+                .iter()
+                .map(|(id, f)| (id.clone(), f.at))
+                .collect()
+        })
+        .await
+    }
+
+    pub async fn schedule_diagnostics(&self) -> std::collections::BTreeMap<String, String> {
+        self.schedule_errors.read().await.clone()
+    }
+
+    pub async fn set_schedule_diagnostics(
+        &self,
+        errors: std::collections::BTreeMap<String, String>,
+    ) {
+        *self.schedule_errors.write().await = errors;
     }
 
     /// 启用中的定时触发器都从现在重新算起，更早的时刻不再补跑。
@@ -1002,6 +1030,9 @@ impl JournalBackend {
         source_detail: Option<&str>,
         request_id: Option<&str>,
     ) -> Result<CommandReceipt> {
+        if source == "manual" && source_detail == Some("preview") {
+            return Err(invalid("use explicit preview").into());
+        }
         self.start_with_regression(
             workflow_id,
             version,
@@ -1031,6 +1062,30 @@ impl JournalBackend {
             input,
             "manual",
             None,
+            request_id,
+            None,
+            None,
+            None,
+            environment,
+        )
+        .await
+    }
+
+    /// Explicit manual preview. Only the root revision may be unpublished.
+    pub async fn preview_version(
+        &self,
+        workflow: &str,
+        version: u64,
+        input: Value,
+        request_id: Option<&str>,
+        environment: Option<&str>,
+    ) -> Result<CommandReceipt> {
+        self.start_with_regression(
+            workflow,
+            Some(version),
+            input,
+            "manual",
+            Some("preview"),
             request_id,
             None,
             None,
@@ -1089,8 +1144,13 @@ impl JournalBackend {
             return Ok(receipt);
         }
         let _plugin_catalog = self.custom_node_catalog_lock.read().await;
-        let (selected, frozen_definition, mut execution, plugin_types) =
-            self.freeze_execution(workflow_id, version).await?;
+        let (selected, frozen_definition, mut execution, plugin_types) = self
+            .freeze_execution(
+                workflow_id,
+                version,
+                source == "manual" && source_detail == Some("preview") && regression.is_none(),
+            )
+            .await?;
         if regression.is_some()
             && execution
                 .as_ref()
@@ -1266,7 +1326,7 @@ impl JournalBackend {
                 .get(workflow_id)
                 .filter(|w| !w.deleted)
                 .ok_or_else(|| flow_journal::Error::NotFound("workflow not found".into()))?;
-            // freeze_execution validated this immutable version as published.
+            // freeze_execution validated publication or an explicit manual preview.
             // Publication is monotonic; a later publish can evict the selected
             // version from the hot cache before this command acquires the lock.
             // Only deletion/existence must be rechecked here, not cache residency.
@@ -1516,6 +1576,7 @@ impl JournalBackend {
                     | "enabled"
                     | "input"
                     | "cron_expr"
+                    | "catch_up"
                     | "deleted"
                     | "invoke_version"
                     | "invoke_key_hash"
@@ -1594,6 +1655,17 @@ fn product_decision(
                 .cloned()
                 .unwrap_or_else(|| json!({"created_at":now()}));
             require_object(&value)?;
+            if let ProductCommand::ScheduleCreate {
+                catch_up: Some(policy),
+                ..
+            }
+            | ProductCommand::ScheduleUpdate {
+                catch_up: Some(policy),
+                ..
+            } = command
+            {
+                value["catch_up"] = json!(policy);
+            }
             match command {
                 ProductCommand::ScheduleCreate {
                     environment_id,
@@ -1817,13 +1889,32 @@ fn trigger_event(
             return Err(invalid("enabled flag required"));
         }
         if kind == EventKind::ScheduleChanged {
+            if value["enabled"] == true
+                && !previous_enabled
+                && !state.workflows[&workflow]
+                    .versions
+                    .values()
+                    .any(|v| v.published)
+            {
+                return Err(invalid("请先发布工作流，再启用定时任务"));
+            }
+            if value.get("catch_up").is_some()
+                && !matches!(
+                    value["catch_up"].as_str(),
+                    Some("latest" | "skip" | "last3")
+                )
+            {
+                return Err(invalid("catch_up must be latest, skip or last3"));
+            }
             let expr = value["cron_expr"]
                 .as_str()
                 .ok_or_else(|| invalid("cron_expr required"))?;
             expr.parse::<cron_parser::Schedule>()
                 .map_err(|e| invalid(e.to_string()))?;
             if value["enabled"] == true
-                && (!previous_enabled || previous_cron != value["cron_expr"])
+                && (!previous_enabled
+                    || previous_cron != value["cron_expr"]
+                    || previous.is_some_and(|v| v["catch_up"] != value["catch_up"]))
             {
                 // 新启用或改了 cron 表达式：重置 active_since，
                 // 早于此刻的时隙不再补跑。
@@ -2096,6 +2187,55 @@ mod atomic_command_tests {
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+    #[tokio::test]
+    async fn manual_preview_never_promotes_a_draft_or_arms_a_timer() {
+        let root = tempfile::tempdir().unwrap();
+        let b = JournalBackend::open(root.path(), Default::default())
+            .await
+            .unwrap();
+        let make = |id: &str| json!({"semantics":2, "nodes":[{"id":id,"type":"start"},{"id":"e","type":"end"}],"edges":[{"from":id,"to":"e"}]});
+        let wf = b
+            .workflow_import("preview", make("s"), false, None)
+            .await
+            .unwrap();
+        let id = wf.result["workflow_id"].as_str().unwrap();
+        let args = json!({"workflow_id":id,"cron":"* * * * *"});
+        let schedule = || ProductCommand::parse("schedule.create", &args).unwrap();
+        assert!(b
+            .product_command(schedule(), &args, "premature")
+            .await
+            .is_err());
+        assert!(b
+            .run_start_in_environment(id, Some(1), Value::Null, None, None)
+            .await
+            .is_err());
+        b.workflow_publish(id, 1, None).await.unwrap();
+        b.workflow_update(id, make("changed"), None).await.unwrap();
+        let trial = b
+            .preview_version(id, 2, Value::Null, Some("try"), None)
+            .await
+            .unwrap();
+        assert_eq!(trial.result["workflow_version"], 2);
+        assert_eq!(
+            trial.result,
+            b.preview_version(id, 2, Value::Null, Some("try"), None)
+                .await
+                .unwrap()
+                .result
+        );
+        assert!(b
+            .run_start_in_environment(id, Some(2), Value::Null, None, None)
+            .await
+            .is_err());
+        let live = b
+            .run_start_in_environment(id, None, Value::Null, None, None)
+            .await
+            .unwrap();
+        assert_eq!(live.result["workflow_version"], 1);
+        b.product_command(schedule(), &args, "timer").await.unwrap();
+        b.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn toggle_webhook_after_publishing_new_version() {
         let root = tempfile::tempdir().unwrap();

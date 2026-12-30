@@ -3,7 +3,7 @@ import { nextTick, computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import {
   autoLayout,
-  confirmDiscardIfDirty,
+  clearCanvas,
   copySelection,
   deleteSelection,
   dirty,
@@ -22,8 +22,8 @@ import {
   validationUi,
 } from "../state/editor";
 import { history, redo, undo } from "../state/history";
-import { confirmDialog, promptDialog } from "../state/modal";
-import { cancelRunStart, monitor, startRun } from "../state/monitor";
+import { confirmDialog, leaveEditorDialog, promptDialog } from "../state/modal";
+import { cancelRunStart, monitor, startRun, reconnectRun, pendingReceipt, acknowledgeReceipt } from "../state/monitor";
 import { openOverlay, topOverlay } from "../state/overlays";
 import { saveWorkflowAsNodeTemplate } from "../state/templates";
 import { useDrafts } from "../state/drafts";
@@ -124,16 +124,30 @@ async function saveEditor(action: () => Promise<unknown> = save): Promise<void> 
   if (await applyRawDraft()) await action();
 }
 
+const previewNeeded = computed(() => rawPending.value || dirty.value || !editor.publishedVersion || editor.version !== editor.publishedVersion);
+async function runCanvas() {
+  if (!ready.value || monitor.starting || pendingReceipt.value) return;
+  if (!previewNeeded.value) return startRun();
+  const id = editor.workflowId;
+  if (!(await confirmDialog("保存并试运行当前草稿？不会更改正式发布版本。脚本、文件写入和网络请求会真实执行。", { confirmText: "保存并试运行" }))) return;
+  if (!ready.value || editor.workflowId !== id || !(await applyRawDraft())) return;
+  if ((dirty.value || !editor.version) && !(await save())) return;
+  if (ready.value && editor.workflowId === id && !dirty.value) await startRun(true);
+}
+
 async function setRawMode(next: boolean): Promise<void> {
   if (next === rawMode.value || !(await applyRawDraft())) return;
   rawMode.value = next;
 }
 async function confirmEditorDiscard(): Promise<boolean> {
-  const ok = rawPending.value
-    ? await confirmDialog("离开此工作流并放弃未保存的修改？")
-    : await confirmDiscardIfDirty();
-  if (ok) discard();
-  return ok;
+  if (rawPending.value || dirty.value) {
+    const choice = await leaveEditorDialog();
+    if (choice === "cancel") return false;
+    if (choice === "save" && (!(await applyRawDraft()) || !(await save()) || dirty.value)) return false;
+  }
+  discard();
+  clearCanvas();
+  return true;
 }
 
 const route = useRoute();
@@ -153,10 +167,25 @@ watch(
 
 const PALETTE_KEY = "flow.palette-collapsed";
 const toolsExpanded = ref(false);
-const paletteCollapsed = ref(window.innerWidth <= 760 || localStorage.getItem(PALETTE_KEY) === "1");
+const editorEl = ref<HTMLElement>();
+const compact = ref(window.innerWidth <= 760);
+const paletteCollapsed = ref(compact.value || localStorage.getItem(PALETTE_KEY) === "1");
+let layoutObserver: ResizeObserver | undefined;
+onMounted(() => {
+  if (!editorEl.value || typeof ResizeObserver === "undefined") return;
+  layoutObserver = new ResizeObserver(([entry]) => {
+    if (!entry) return;
+    const narrow = entry.contentRect.width <= 760;
+    if (narrow === compact.value) return;
+    compact.value = narrow;
+    paletteCollapsed.value = narrow || localStorage.getItem(PALETTE_KEY) === "1";
+  });
+  layoutObserver.observe(editorEl.value);
+});
+onUnmounted(() => layoutObserver?.disconnect());
 function togglePalette(): void {
   paletteCollapsed.value = !paletteCollapsed.value;
-  if (window.innerWidth > 760) localStorage.setItem(PALETTE_KEY, paletteCollapsed.value ? "1" : "0");
+  if (!compact.value) localStorage.setItem(PALETTE_KEY, paletteCollapsed.value ? "1" : "0");
 }
 
 // 抽屉开合不持久化（与节点面板不同）：手动收起后保持收起，直到下一次 run 启动自动展开
@@ -240,21 +269,28 @@ const paletteResize = usePanelResize({
 /** 显示宽度同样过 clamp：旧偏好值可能大于当前上限 */
 const paletteWidth = computed(() => Math.min(paletteResize.size.value, paletteMax.value));
 
+const loading = ref(false);
+const failed = ref(false);
+const ready = computed(() => !loading.value && !failed.value && editor.workflowId === route.params.id);
+let loadGeneration = 0;
 async function load(id: string): Promise<void> {
+  const generation = ++loadGeneration;
   cancelRunStart();
-  if (!(await ensureNodeTypes())) return;
-  // 密钥名称清单不阻断加载：拉不到时 x-secret 字段仍可手输，重连后自动重试
-  void ensureSecrets();
-  await refreshWorkflows();
-  if (route.params.id !== id) return;
-  // refreshWorkflows 失败（连接断开）时名单为空：跳过存在性校验，交给 selectWorkflow 报错
-  if (editor.workflows.length > 0 && !editor.workflows.some((w) => w.workflow_id === id)) {
-    toast.error("工作流不存在或已删除");
-    void router.replace("/workflows");
-    return;
+  failed.value = false;
+  if (editor.workflowId !== id) clearCanvas();
+  loading.value = editor.workflowId !== id;
+  try {
+    if (!(await ensureNodeTypes())) return;
+    void ensureSecrets();
+    await refreshWorkflows();
+    if (disposed || generation !== loadGeneration || route.params.id !== id) return;
+    if (editor.workflowId !== id) await selectWorkflow(id);
+  } finally {
+    if (!disposed && generation === loadGeneration) {
+      loading.value = false;
+      failed.value = editor.workflowId !== id;
+    }
   }
-  // 已在编辑该工作流（含版本页「加载到编辑器」载入的旧版本）时不重载，保留画布与 undo 栈
-  if (editor.workflowId !== id) await selectWorkflow(id);
 }
 
 async function openRequestedPermissions(): Promise<void> {
@@ -272,7 +308,7 @@ async function openRequestedPermissions(): Promise<void> {
 onMounted(() =>
   route.query.edit === "permissions" ? openRequestedPermissions() : load(route.params.id as string),
 );
-onUnmounted(cancelRunStart);
+onUnmounted(() => { cancelRunStart(); editor.breadcrumb = []; });
 
 // 同组件参数切换（如浏览器前进/后退）：先过脏检查，再加载新工作流
 watch([() => route.params.id, () => route.query.edit], ([id, edit], [previousId]) => {
@@ -308,6 +344,7 @@ function isEditableTarget(t: EventTarget | null): boolean {
 
 // 快捷键只在编辑器页注册（运行详情等只读页不受影响）；输入框聚焦时不劫持
 function onKeydown(e: KeyboardEvent): void {
+  if (!ready.value) return;
   // 有弹层（参数面板/业务节点/右键菜单/confirm…）开着时吞掉全部快捷键：
   // 防删除/撤销/保存穿透到弹层后面的画布；Esc 由全局弹层栈关栈顶
   if (topOverlay.value) return;
@@ -412,7 +449,14 @@ const legacyPermissions = computed(
 </script>
 
 <template>
-  <div class="editor-page">
+  <div ref="editorEl" class="editor-page">
+    <div v-if="!ready" class="p-6" role="status">
+      <RouterLink to="/workflows">← 工作流列表</RouterLink>
+      <p v-if="failed">工作流加载失败，未打开画布。</p>
+      <p v-else>正在加载工作流…</p>
+      <AppButton v-if="failed" @click="load(String(route.params.id))">重试</AppButton>
+    </div>
+    <template v-else>
     <div class="editor-topbar">
       <SidebarTrigger class="-ms-1" />
       <button
@@ -506,7 +550,7 @@ const legacyPermissions = computed(
       </div>
       <div class="editor-group" role="group" aria-label="运行">
         <span v-if="!editor.publishedVersion || dirty || rawPending || editor.version !== editor.publishedVersion" class="text-[var(--warn)] text-xs">
-          {{ editor.publishedVersion ? "修改待发布" : "请先发布" }}
+          {{ editor.publishedVersion ? "修改待发布" : "未发布草稿" }}
         </span>
         <AppButton
           title="保存 (⌘S)"
@@ -521,12 +565,12 @@ const legacyPermissions = computed(
         <AppButton
           variant="primary"
           aria-label="运行"
-          :aria-description="editor.publishedVersion ? `已发布 v${editor.publishedVersion}，有修改时请先发布` : '尚未发布'"
-          title="运行已发布版本；修改参数后请先发布"
-          :disabled="rawPending || monitor.starting"
-          @click="startRun()"
+          :aria-description="previewNeeded ? '仅试运行当前草稿，不发布' : '运行当前发布版本'"
+          :title="previewNeeded ? '保存并试运行草稿，不改变正式版本' : '运行当前发布版本'"
+          :disabled="!!pendingReceipt || monitor.starting || saving || publishing || applyingDraft"
+          @click="runCanvas"
         >
-          <Play />运行<span v-if="editor.publishedVersion">v{{ editor.publishedVersion }}</span>
+          <Play />{{ previewNeeded ? "试运行" : "运行 v" + editor.publishedVersion }}
         </AppButton>
         <AppButton
           :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
@@ -549,6 +593,15 @@ const legacyPermissions = computed(
         >恢复到 JSON</AppButton
       >
       <AppButton variant="ghost" @click="discardRecovery">删除草稿</AppButton>
+    </div>
+    <div v-if="pendingReceipt" role="alert" class="flex flex-wrap items-center gap-2 p-2">
+      <template v-if="typeof pendingReceipt === 'string'">
+        运行已提交，监控尚未连接。
+        <RouterLink class="link" :to="'/runs/' + pendingReceipt">查看本次运行</RouterLink>
+      </template>
+      <template v-else>提交结果未知，请先核对运行记录，避免重复执行。</template>
+      <AppButton :disabled="monitor.starting" @click="reconnectRun">{{ typeof pendingReceipt === 'string' ? "重新连接" : "查询回执" }}</AppButton>
+      <AppButton :disabled="monitor.starting" @click="acknowledgeReceipt">已核对</AppButton>
     </div>
     <div class="studio">
       <main class="editor-main" :class="`console-${effectiveConsoleMode}`">
@@ -616,6 +669,7 @@ const legacyPermissions = computed(
     <ParamsModal />
     <CanvasPermissionsModal />
     <BusinessNodeDialog />
+    </template>
   </div>
 </template>
 
@@ -713,6 +767,7 @@ aside.left.collapsed {
 }
 
 .console-footer .run-drawer {
+  max-height: 55%;
   border-top: 1px solid var(--border);
 }
 

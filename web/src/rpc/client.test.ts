@@ -73,6 +73,30 @@ describe("RpcClient：请求/响应匹配与订阅映射", () => {
     await expect(p).resolves.toEqual({ workflows: [] });
   });
 
+  it.each([false, true])("运行回执丢失后只查原请求，不重复提交 (preview=%s)", async (preview) => {
+    const client = await freshClient();
+    const pending = client.call("run.start", { workflow_id: "wf", version: 1, preview });
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1));
+    const first = ws.lastSent();
+    ws.receive({ jsonrpc: "2.0", id: first.id, error: { code: -32603, message: "lost reply" } });
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(2));
+    const query = ws.lastSent();
+    expect(query.method).toBe("command.status");
+    expect(query.params).toMatchObject({
+      scope: preview ? "run.start:manual:preview" : "run.start:manual:",
+      request_id: (first.params as { request_id: string }).request_id,
+    });
+    ws.receive({
+      jsonrpc: "2.0",
+      id: query.id,
+      result: { committed: true, result: { run_id: "one" } },
+    });
+    await expect(pending).resolves.toEqual({ run_id: "one" });
+    expect(ws.sent).toHaveLength(2);
+  });
+
   it("错误响应 reject 为 RpcError", async () => {
     const client = await freshClient();
     const p = client.call("workflow.get", { workflow_id: "nope" });

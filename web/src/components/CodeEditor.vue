@@ -74,7 +74,7 @@ onBeforeUnmount(() => {
     :value="modelValue"
     @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
   />
-  <div v-else ref="host" class="code-editor" :style="{ height }" />
+  <div v-else ref="host" class="code-editor" :style="{ height }" @keydown.space.stop />
 </template>
 
 <style scoped>

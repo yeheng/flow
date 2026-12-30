@@ -480,6 +480,7 @@ fn schedule_from_config(config: &Value) -> Result<Schedule> {
         Some(config["input"].clone())
     };
     Ok(Schedule {
+        catch_up: config["catch_up"].as_str().map(str::to_owned),
         environment_id: config["environment_id"].as_str().map(str::to_owned),
         id: config["id"]
             .as_str()
