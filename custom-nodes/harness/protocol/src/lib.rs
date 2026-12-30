@@ -70,10 +70,10 @@ pub struct TurnSpec {
     pub tool_timeout_secs: Option<u64>,
 }
 
-/// `agent/runTurn` 的成功响应：摘要（含文本截断契约）。
+/// `agent/runTurn` 的成功响应：摘要（文本不在节点侧截断，超限由宿主判败）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnOutcome {
-    /// assistant 的文本输出（已按上限截断）。
+    /// assistant 的文本输出。
     pub text: String,
     /// 末条 assistant 的停止原因（wire 字面量）。
     pub stop_reason: String,

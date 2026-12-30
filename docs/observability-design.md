@@ -121,7 +121,8 @@ flow-executor 内节点/引擎/console
   不是持久索引；
 - `loss` 是该 run（或指定 dispatch）的作用域丢失统计，`loss_scope` 为
   `run`/`dispatch`；`store_loss` 是存储全局统计；
-- run 不存在返回 `-32011`；观测存储未启用时返回空 records 且 `loss.history_incomplete=true`。
+- run 不存在返回 `-32011`；观测存储未启用时返回空 records 与
+  `loss.history_incomplete=true`，此时 `loss_scope` 为 `store` 且不返回 `store_loss`。
 - `from_seq` 是包含式游标，客户端必须跳过已见的最大 seq（或从 `last_seq + 1` 继续）；
   单页达到服务端字节上限可能提前结束，客户端按返回的最后 seq 继续分页。
 

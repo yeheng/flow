@@ -82,7 +82,7 @@
 | 改调度/汇合规则 | `flow-domain/src/progression.rs` 的 `incoming_gate` + `flow-backend/src/journal_driver.rs` 的 `advance_run` | [03](design/03-single-node-execution.md) |
 | 改写盘行为/组提交 | `flow-journal/src/writer.rs` | [02](design/02-data-model.md) |
 | 改协议消息 | `flow-dispatcher/src/execution_protocol/{contract,message}.rs`（改 `contract.rs` 即需 bump `PROTOCOL_VERSION`） | [08](design/08-invariants-and-limits.md)（§13.6） |
-| 加 RPC 方法 | `flow-rpc/src/journal_v2.rs` 的 `READ_METHODS`/`WRITE_METHODS` + 对应 handler | [06](design/06-rpc.md) |
+| 加 RPC 方法 | `flow-rpc-contract/src/lib.rs` 的 `methods!`（`READ_METHODS`/`WRITE_METHODS`）+ `flow-rpc/src/journal_v2.rs` 对应 handler | [06](design/06-rpc.md) |
 | 改触发器 | `flow-rpc/src/journal_triggers.rs` | [06](design/06-rpc.md) |
 | 改 agent 中继 | `flow-agent/src/{runtime,relay,pool}.rs` | [04](design/04-remote-execution.md) |
 | 离线维护 | `flow-journal/src/bin/flow-journal-tool.rs`（`upgrade`/`verify`/`rebuild-index`/`backup`）；`flow-journal-dev check-projection`（事实重放 diff） | [07](design/07-testing-and-recovery.md) |

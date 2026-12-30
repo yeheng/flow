@@ -46,7 +46,7 @@ custom-nodes/harness/
 - `exit_code` 语义与原 runner 契约一致：`0` 完成 / `1` 回合失败或
   max_turns 耗尽 / `130` 中止。判定规则「只看末条 assistant」（保守方向：
   把失败判成成功会掩盖工具副作用）。
-- `text` 已按 7.5 MiB 上限截断（journal 派生 8 MiB 线内的自我截断）。
+- `text` 不在节点进程侧截断；宿主按 8 MiB 上限校验原始 outcome，超限时该次运行判业务失败并保留原始 outcome。
 
 ### 错误码（应用段，宿主据此分派恢复语义）
 

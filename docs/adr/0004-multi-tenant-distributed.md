@@ -88,7 +88,7 @@
 
 ## 4 关键设计
 
-**地址用子域名，不用路径前缀。** `/invoke` 返回的 `result_url` 是根相对路径（[journal_triggers.rs:306](../../crates/product/flow-rpc/src/journal_triggers.rs)），前端也按域名保存令牌，加路径前缀会让两者失效。Runner 的凭据绑定了 Master 地址，所以域名终身不变，搬家只改反代后端。删除后的域名不再分配给别人。
+**地址用子域名，不用路径前缀。** `/invoke` 返回的 `result_url` 是根相对路径（[journal_triggers.rs](../../crates/product/flow-rpc/src/journal_triggers.rs)），前端也按域名保存令牌，加路径前缀会让两者失效。Runner 的凭据绑定了 Master 地址，所以域名终身不变，搬家只改反代后端。删除后的域名不再分配给别人。
 
 **鉴权留在 flow 进程内。** 令牌放在 JSON-RPC 参数 `_token` 里，不在 HTTP 头里，现成反代无法代为鉴权。成员用 `[[api_keys]]`：改配置文件约 1 秒生效，不用重启；被移除或到期的成员，已打开的订阅会同时断开。已有身份提供方（IdP）时，再接受它签发的短期 JWT，校验受众等于本工作区。按第 8 节的决定，现在不做。
 
@@ -139,7 +139,7 @@
 
 | | 问题与证据 | 实际做法 | 验收 |
 | --- | --- | --- | --- |
-| 1 | Runner 上任意一个 Run 失去租约，[journal_driver.rs:256](../../crates/workflow/flow-backend/src/journal_driver.rs) 就中止该 Runner 的全部任务，而连接一断租约立即作废。断线、Master 重启、Master 宕机、取消同机 Run 四种场景各 3 次，在飞外呼全部转人工裁决。`run.get` 和列表仍显示 `running` | 删掉这段中止。缺租约不再报错：操作保留原操作号压住，租约恢复后重问；Master 明确撤销才立刻停手，且只停那个 Run。等人工批准时重问的间隔逐次拉长（250ms 起，5 秒封顶）。Master 显示 Runner 上报的等待状态 | 隔离副本里只删除时 12/12 成功，零重复。正式实现有集成测试：失联不打断在飞外呼、撤销一个 Run 不影响同机其他 Run |
+| 1 | Runner 上任意一个 Run 失去租约，[journal_driver.rs](../../crates/workflow/flow-backend/src/journal_driver.rs) 就中止该 Runner 的全部任务，而连接一断租约立即作废。断线、Master 重启、Master 宕机、取消同机 Run 四种场景各 3 次，在飞外呼全部转人工裁决。`run.get` 和列表仍显示 `running` | 删掉这段中止。缺租约不再报错：操作保留原操作号压住，租约恢复后重问；Master 明确撤销才立刻停手，且只停那个 Run。等人工批准时重问的间隔逐次拉长（250ms 起，5 秒封顶）。Master 显示 Runner 上报的等待状态 | 隔离副本里只删除时 12/12 成功，零重复。正式实现有集成测试：失联不打断在飞外呼、撤销一个 Run 不影响同机其他 Run |
 | 2 | 优雅停止不等在飞外呼 | 收到停止信号后先停派发，在限定时间内等外呼结束再退出。`FLOW_SHUTDOWN_GRACE_SECS` 默认 0（桌面端行为不变），Kubernetes 清单设 120 秒 | 集成测试覆盖（`crash_recovery.rs`、`workflow_agent_websocket.rs`、`delegation_tests.rs`） |
 | 3 | 只有 `write` 权限的 key 能用 `config.update` 改 `execution.executor_bin`。实测重启后，指定的程序被执行 | `config.update` 要求 `admin` | `write` key 被拒（`-32020`，e2e 钉死） |
 | 4 | 组批等待只增加延迟 | 写者不再为凑批等待 | 提交速度约 2.3 倍（本机约 200 次/秒） |

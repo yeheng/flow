@@ -22,7 +22,7 @@ use crate::log_types::{LogLevel, LogStream};
 /// 单行日志截断上限（字节）。发射端截断，事件日志里不会出现超限行。
 pub const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 
-/// 每 run 日志条数默认预算。`FLOW_RUN_LOG_BUDGET` 可覆盖。
+/// 默认日志条数预算（debug/info 软预算），`NodeLogger::bounded` 按派发使用它。
 pub const DEFAULT_LOG_BUDGET: usize = 10_000;
 
 /// 单 run 日志行数**硬顶**（所有级别合计）。
@@ -34,12 +34,12 @@ pub const DEFAULT_LOG_BUDGET: usize = 10_000;
 /// 「多几条 error」更值得保护，所以给 warn/error 也设一道总量硬顶。
 ///
 /// 两道顶的关系：`hard_max = max(max, 硬顶常量)`。取 max 是为了
-/// `FLOW_RUN_LOG_BUDGET` 调大时硬顶跟着抬高——否则它会变成 info 的第二道
+/// 软预算调大时硬顶跟着抬高——否则它会变成 info 的第二道
 /// 隐性预算（两道取小者生效），预算旋钮就失真了。默认值比任何正常 run 的
 /// 日志量大一个量级，碰不到它。
 pub const HARD_LOG_LINE_LIMIT: usize = 100_000;
 
-/// per-run 日志预算：debug/info 超 `max` 丢弃，warn/error 不消耗 `max`
+/// 日志预算：debug/info 超 `max` 丢弃，warn/error 不消耗 `max`
 ///（错误可观测性不打折），但所有级别合计受 `hard_max` 硬顶约束；
 /// 丢弃量计数、由调用方写摘要行留痕。
 pub struct LogBudget {
@@ -85,7 +85,7 @@ impl LogBudget {
     ///
     /// `max` 是 **debug/info 合计**的上限，不是总量：warn/error 不消耗它
     /// （错误可观测性不打折，DESIGN.md §12.3）。共享一个计数器会让一个刷 warn
-    /// 的节点把整条 run 的 info 日志预算吃光。但 warn/error 也不是无限额
+    /// 的节点把同一预算里的 info 日志吃光。但 warn/error 也不是无限额
     /// 度的——它们计入 `hard_max`，见 [`HARD_LOG_LINE_LIMIT`]。
     pub fn admit(&self, level: LogLevel) -> bool {
         if matches!(level, LogLevel::Debug | LogLevel::Info)
@@ -109,7 +109,7 @@ impl LogBudget {
     }
 
     /// (debug/info 软预算, 总量硬顶)——driver 的预算摘要行要把两个数写清楚，
-    /// 用户才知道该调哪个旋钮（`FLOW_RUN_LOG_BUDGET`）。
+    /// 用户才知道当前生效的限额。
     pub fn limits(&self) -> (usize, usize) {
         (self.max, self.hard_max)
     }
@@ -120,8 +120,9 @@ fn hard_max_for(max: usize) -> usize {
     max.max(HARD_LOG_LINE_LIMIT)
 }
 
-/// 每 run 日志预算（debug/info 条数）。`FLOW_RUN_LOG_BUDGET` 可覆盖。
+/// 从 `FLOW_RUN_LOG_BUDGET` 读取日志条数预算（debug/info 软预算）。
 ///
+/// 当前生产路径未调用它：`NodeLogger::bounded` 固定使用 [`DEFAULT_LOG_BUDGET`]。
 /// 观测丢弃计数与容量口径共用这一个读数，不按后端分叉。
 pub fn budget_from_env() -> usize {
     std::env::var("FLOW_RUN_LOG_BUDGET")
@@ -563,7 +564,7 @@ mod tests {
         assert!(!budget.admit(LogLevel::Info), "第 4 条 info 超软预算");
     }
 
-    /// 硬顶不小于软预算：`FLOW_RUN_LOG_BUDGET` 调大时硬顶跟着抬高，
+    /// 硬顶不小于软预算：软预算调大时硬顶跟着抬高，
     /// 否则它会变成 info 的第二道隐性预算（两道取小者生效，旋钮失真）。
     #[test]
     fn hard_cap_never_below_the_info_budget() {

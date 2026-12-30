@@ -58,7 +58,7 @@ FLOW_EXECUTOR_BIN 显式路径（最高优先）
 ```
 
 - 权威（journal 写者）与计算（执行器）同机，但**不同进程**。
-- 承载：unix 走 socketpair；Windows 及其余平台走 TCP loopback 回连。
+- 承载：unix 走 socketpair；Windows 及其余平台走本地 socket 回连（named pipe / 文件系统 socket，不占网络栈）。
 
 #### B. 计算扩容（`mode = "remote"`）
 

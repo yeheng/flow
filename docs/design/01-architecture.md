@@ -85,7 +85,7 @@ custom-nodes/
 | `flow-workflow` | flow-workflow | 内存 FSM 运行器，经 IPC 派发计算节点 |
 | `flow-executor` | flow-node-runtime | 受管理执行子进程（通道 FD 经 argv `--channel-fd` 传递） |
 | `flow-agent` | flow-agent | 远程 Worker 中继与整工作流 Runner |
-| `flow-journal-tool` | flow-journal | journal 离线维护（verify/rebuild-index/backup） |
+| `flow-journal-tool` | flow-journal | journal 离线维护（upgrade/verify/rebuild-index/backup） |
 | `flow-journal-dev` | flow-backend | 开发运行器（run/resume/status/import-legacy/export-run/inspect-bundle），含 `check-projection` 事实重放校验 |
 | `flow-journal-bench` | flow-journal | journal 写入基准 |
 | `flow-harness-node` | custom-nodes/harness/node | Harness agent 模式的独立节点包进程 |

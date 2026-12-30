@@ -12,11 +12,11 @@
 
 权限模型引入前，系统在执行与授权上存在这些缺口：
 
-- harness 自定义节点包硬编码 `Mode::FullAuto`（`custom-nodes/harness/node/src/main.rs:200`），
+- harness 自定义节点包硬编码 `Mode::FullAuto`（当时位于 `custom-nodes/harness/node/src/main.rs`，现已删除），
   工具级权限引擎（`custom-nodes/harness/agent-host/src/permission.rs`）整条链路存在但被短路；
-- 通用自定义节点 `plugin_node`（`flow-node-runtime/src/task.rs:1694`）spawn 任意可执行文件，
+- 通用自定义节点 `plugin_node`（`flow-node-runtime/src/task/custom_nodes.rs`）spawn 任意可执行文件，
   拿到的是用户全部权限，没有任何授予语义；
-- `handle_request_operation`（`flow-backend/src/execution/dispatch.rs:1360`）对副作用
+- `handle_request_operation`（`flow-backend/src/execution/dispatch.rs`）对副作用
   **自动授权**——它是耐久性闸门（C3/C4），不是权限闸门；
 - API 单 token 全通（`FLOW_JOURNAL_TOKEN`），认证有、授权无；
 - 审计流水有（`audit_seq`、Intent→Authorized→Outcome），但没有 actor、没有决策记录。
@@ -56,13 +56,13 @@
 
 | 现有机制 | 位置 | 在新模型中的角色 |
 | --- | --- | --- |
-| 副作用授权协议（OperationIntent→Authorized→Permit，C3/C4） | `task.rs:1384` / `dispatch.rs:1360` | **授权漏斗**。插入策略评估的唯一位置 |
-| Wait/Signal 暂停恢复（`WaitKind`、`run.signal`、`AwaitingResume`） | `journal_state.rs:108`、`journal_commands.rs:1109` | 审批等待复用这套机制（新增 `WaitKind::Approval`） |
+| 副作用授权协议（OperationIntent→Authorized→Permit，C3/C4） | `flow-node-runtime/src/task.rs` / `execution/dispatch.rs` | **授权漏斗**。插入策略评估的唯一位置 |
+| Wait/Signal 暂停恢复（`WaitKind`、`run.signal`、`AwaitingResume`） | `flow-domain/src/journal_state.rs`、`journal_commands.rs` | 审批等待复用这套机制（新增 `WaitKind::Approval`） |
 | 工具级权限引擎（Mode/RiskLevel/Approver/ApprovalLedger） | `agent-host/src/permission.rs` | 复用工具 hook 与取消机制；移除本地 Allow，接入 master Permit |
 | manifest 三源合一 + 升级重检 | `flow-config/src/custom_node_manifest.rs`、`custom_node_registry.rs` | 自定义节点包**能力声明**与**授予**的挂点 |
-| journal 逐事务 SHA-256 + 离线 verify | `flow-journal/src/sqlite.rs:319`、`maintenance.rs` | 审计底座，补 `prev_digest` 链即得防篡改 |
-| mTLS / WSS token / `FLOW_JOURNAL_TOKEN` / `run_token` | `execution/remote.rs`、`journal_triggers.rs:212` | 认证底座，Principal 的现有来源 |
-| `ExecutionSnapshot` 自定义节点包冻结（U1） | `execution_snapshot.rs:7` | 权限策略快照随 run 冻结，同一套语义 |
+| journal 逐事务 SHA-256 + 离线 verify | `flow-journal/src/sqlite.rs`、`maintenance.rs` | 审计底座，补 `prev_digest` 链即得防篡改 |
+| mTLS / WSS token / `FLOW_JOURNAL_TOKEN` / `run_token` | `execution/remote.rs`、`journal_triggers.rs` | 认证底座，Principal 的现有来源 |
+| `ExecutionSnapshot` 自定义节点包冻结（U1） | `execution_snapshot.rs` | 权限策略快照随 run 冻结，同一套语义 |
 | `Widget::Secret` + secrets store | `custom_node_manifest.rs`、`secrets_store.rs` | secret 访问作为一类 Action 接入裁决 |
 
 ---
@@ -93,7 +93,7 @@ pub enum Principal {
 ```
 
 关键决定：**一次裁决同时记录「发起者」（actor）与「批准者」（approver）**。今天
-`run.start` 硬编码 `source="manual"`（`journal_v2.rs:508`），事件没有 principal 字段——
+`run.start` 硬编码 `source="manual"`（`journal_v2.rs` 的 `Method::RunStart` 分支），事件没有 principal 字段——
 这是审计的第一个洞，先补字段再谈别的。
 
 ### 3.2 Action / OperationSpec / Risk —— 想做什么
@@ -365,10 +365,10 @@ OS 强制约束必须实际生效；不能在同层 OR 规则中合并出更宽�
 
 | # | 闸门 | 位置 | 检查什么 |
 | --- | --- | --- | --- |
-| G1 | API 准入 | `journal_v2.rs:394 admit_call` | Principal 认证 + 方法 scope（read/write，`Method::is_read/is_write` 已有）；P2 加 API key 分档（§9） |
+| G1 | API 准入 | `journal_v2.rs` 的 `admit_call` | Principal 认证 + 方法 scope（read/write，`Method::is_read/is_write` 已有）；P2 加 API key 分档（§9） |
 | G2 | 策略冻结 | `freeze_execution`（`execution_snapshot.rs`） | run 启动时冻结策略快照（执行模式 + workflow/node 能力及期限 + 自定义节点包授予），记 `PolicyFrozen` 事件（I30） |
-| G3 | 副作用授权 | `handle_request_operation`（`dispatch.rs:1360`） | **主闸门**。原「自动授权」改为：`PolicyEngine::check` → Allow 则照旧落 `OperationAuthorized` 发 Permit；Ask 则进入审批等待（§6）；Deny 则节点业务失败 |
-| G4 | 自定义节点包会话 | `custom_node_session.rs:58 open/invoke` | spawn 前校验自定义节点包能力授予（§7）；invoke 校验 method 在授予集内；SpawnConfig 按 modifiers 套沙箱 |
+| G3 | 副作用授权 | `handle_request_operation`（`execution/dispatch.rs`） | **主闸门**。原「自动授权」改为：`PolicyEngine::check` → Allow 则照旧落 `OperationAuthorized` 发 Permit；Ask 则进入审批等待（§6）；Deny 则节点业务失败 |
+| G4 | 自定义节点包会话 | `custom_node_session.rs` 的 `open/invoke` | spawn 前校验自定义节点包能力授予（§7）；invoke 校验 method 在授予集内；SpawnConfig 按 modifiers 套沙箱 |
 | G5 | 工具调用 | harness turn 内 | 工具调用逐条上报 master 裁决（reverse request，§8）；ApprovalLedger 按 `tool_call_id` 去重传输重试 |
 | G6 | 业务面 | `journal_triggers.rs` | 已隔离（run_token、payload 红线、只能 signal human 节点）；**明确：业务 token 永远不能审批**（I33） |
 
@@ -378,7 +378,7 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
 
 ## 6. 审批流（Ask 路径）
 
-复用 Wait 机制，新增 `WaitKind::Approval`（`journal_state.rs:108` 的枚举加一个变体）：
+复用 Wait 机制，新增 `WaitKind::Approval`（`flow-domain/src/journal_state.rs` 的 `WaitKind` 枚举加一个变体）：
 
 ```text
 节点执行 → G3 评估得 Ask
@@ -581,7 +581,7 @@ G3 是唯一新增的 master 状态机；G2/G4/G5 是既有代码的扩展；G1/
    }
    ```
 
-   `custom-nodes/harness/node/src/main.rs:200` 的 `Mode::FullAuto` 硬编码删除，改为所有工具都请求 master 的授权 hook；
+   `custom-nodes/harness/node/src/main.rs` 的 `Mode::FullAuto` 硬编码删除，改为所有工具都请求 master 的授权 hook；
    不再把 Ask/Auto 映射成本地 Mode 放行。headless deny-always approver 由受管通道替换。
 
 2. **所有工具调用走 master 授权**：握手协商 ReverseRequests 与
@@ -670,7 +670,7 @@ crate 变更清单：
 
 | crate | 变更 |
 | --- | --- |
-| `flow-dto` | Principal/Action/OperationSpec/ResourcePattern/WorkflowPermissions/NodePermissions/DecisionRecord DTO；新 EventKind 与 RPC 方法枚举（`run.approve/deny`、`permissions.*`） |
+| `flow-dto` | Principal/Action/OperationSpec/ResourcePattern/WorkflowPermissions/NodePermissions/DecisionRecord DTO；新 EventKind（RPC 方法枚举 `run.approve/deny`、`permissions.*` 归 `flow-rpc-contract`） |
 | `flow-journal` | EventKind 扩展、`prev_digest`/`chain_digest` 列与链校验、工作流权限版本 / Run 精确授权 / 自定义节点包授予投影 |
 | `flow-backend` | `policy.rs`（评估器，纯函数）、freeze 策略快照、G3 状态机、审批 wait 折叠、`permissions.*` RPC |
 | `flow-domain` | DefinitionData/Node 独立 permissions 字段与 checksum/兼容校验；`WaitKind::Approval`、`journal_state` 审批与 run 授权折叠 |

@@ -7,7 +7,7 @@
 ### 11.1 方法面
 
 `flow-rpc/src/journal_v2.rs` 注册 **85 个普通方法** + 2 组订阅（`run.subscribe`/`run.event`/`run.unsubscribe` 与 `services.subscribe`/`services.event`/`services.unsubscribe`）。
-所有方法共用一个入口：`flow_dto::rpc::Method` 目录和 `admit_call` 准入门。
+所有方法共用一个入口：`flow_rpc_contract::Method` 目录和 `admit_call` 准入门。
 
 方法按访问性质分两张清单——`READ_METHODS` 39 项 / `WRITE_METHODS` 46 项。
 **09 权限模型引入了分档**：`FLOW_JOURNAL_TOKEN` 恒为隐式 admin key；

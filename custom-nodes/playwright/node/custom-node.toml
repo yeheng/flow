@@ -7,7 +7,7 @@
 # - 协议快筛用 protocol（握手仍是权威裁决）。
 #
 # playwright 节点 = 一次浏览器自动化：脚本（JS 函数体）在 Node + Playwright
-# 里执行，输出 `{status, browser, duration_ms, logs, result}` 落 journal。
+# 里执行，输出 `{status, browser, headless, duration_ms, logs, result}` 落 journal。
 # 数值边界与插件实现（lib.rs TIMEOUT_* 常量）保持一致：声明与实现两处
 # 必须同改（这里改窄 = 发布期更早拒绝；改宽 = 运行期裸奔）。
 [custom_node]
