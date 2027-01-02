@@ -1451,12 +1451,33 @@ impl DispatchRunner {
                 // 派生或只存在于历史日志，不是执行器可请求的等待类别。
                 match wait.kind {
                     WaitRequestKind::Signal => {
-                        self.attempt
-                            .finish(
-                                EventKind::WaitRegistered,
-                                json!({"wait": Wait::Signal { output: wait.output.clone() }}),
-                            )
-                            .await?;
+                        let snapshot = self.snapshot().await?;
+                        if snapshot
+                            .execution
+                            .as_ref()
+                            .is_some_and(|e| e.regression.is_some())
+                            && !snapshot.signals.contains_key(&self.attempt.node_id)
+                        {
+                            let record = &snapshot.nodes[&self.attempt.node_id];
+                            self.attempt
+                                .finish(
+                                    EventKind::NodeFailed,
+                                    crate::journal_execution::failure_evidence(
+                                        "missing regression signal",
+                                        record.prepared.is_none(),
+                                        &snapshot.input,
+                                        &self.predecessors,
+                                    ),
+                                )
+                                .await?;
+                        } else {
+                            self.attempt
+                                .finish(
+                                    EventKind::WaitRegistered,
+                                    json!({"wait": Wait::Signal { output: wait.output.clone() }}),
+                                )
+                                .await?;
+                        }
                     }
                     WaitRequestKind::Child => {
                         let workflow_id = wait

@@ -12,6 +12,11 @@ use flow_journal::{Error, StoredValue};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::execution_snapshot::RevisionSelection;
+pub(crate) struct ReplayPlan {
+    pub snapshot: flow_domain::journal_state::ExecutionSnapshot,
+    pub candidate: RevisionSelection,
+}
 impl JournalBackend {
     /// 以 baseline 为基线启动一次回归候选 run。
     pub async fn run_regression(
@@ -38,6 +43,53 @@ impl JournalBackend {
         overrides: BTreeMap<String, OperationFixture>,
         request_id: &str,
     ) -> Result<CommandReceipt, JournalError> {
+        self.replay(
+            baseline,
+            workflow,
+            RevisionSelection::Published(version),
+            overrides,
+            request_id,
+        )
+        .await
+    }
+
+    /// Replay exactly one saved root. Child dependencies still use published revisions.
+    pub async fn run_draft_regression(
+        &self,
+        baseline: &str,
+        workflow: &str,
+        version: u64,
+        overrides: BTreeMap<String, OperationFixture>,
+        request_id: &str,
+    ) -> Result<CommandReceipt, JournalError> {
+        if overrides
+            .values()
+            .any(|f| !matches!(f.outcome, StoredValue::Inline(_)))
+        {
+            return Err(Error::Invalid("draft fixtures must be inline".into()).into());
+        }
+        self.replay(
+            baseline,
+            Some(workflow),
+            RevisionSelection::Saved(version),
+            overrides,
+            request_id,
+        )
+        .await
+    }
+
+    async fn replay(
+        &self,
+        baseline: &str,
+        workflow: Option<&str>,
+        candidate: RevisionSelection,
+        overrides: BTreeMap<String, OperationFixture>,
+        request_id: &str,
+    ) -> Result<CommandReceipt, JournalError> {
+        let version = match candidate {
+            RevisionSelection::Published(v) => v,
+            RevisionSelection::Saved(v) => Some(v),
+        };
         // 读面直接查库，看得到刚落盘、还没发布到内存的结束状态。先等在途提交发布完，
         // 免得调用方刚看到 baseline 结束，这里却说它没结束。
         self.inspect_committed(|_| Ok(())).await?;
@@ -45,6 +97,13 @@ impl JournalBackend {
             .run_snapshot(baseline)
             .await?
             .ok_or_else(|| Error::Invalid("baseline run not found".into()))?;
+        if matches!(candidate, RevisionSelection::Saved(_))
+            && (root.parent.is_some() || workflow != Some(root.workflow_id.as_str()))
+        {
+            return Err(
+                Error::Invalid("expected a root baseline from this workflow".into()).into(),
+            );
+        }
         if !root.terminal() {
             // baseline 必须已终结：未终结的 run 其外部结果与人工输入
             // 都不完整，录制出来的 fixture 会是假的。
@@ -166,7 +225,10 @@ impl JournalBackend {
             "manual",
             Some(&format!("regression:{baseline}")),
             Some(request_id),
-            Some(execution),
+            Some(ReplayPlan {
+                snapshot: execution,
+                candidate,
+            }),
             None,
             None,
             None,
@@ -185,6 +247,8 @@ impl JournalBackend {
     ) -> Result<Value, JournalError> {
         let mut differences = Vec::new();
         let mut truncated = false;
+        let mut issues = Vec::new();
+        let mut success = true;
         let mut complete = true;
         let mut visited = 0;
         let mut pairs = vec![(baseline.to_owned(), candidate.to_owned(), String::new())];
@@ -202,6 +266,34 @@ impl JournalBackend {
                 .await?
                 .ok_or_else(|| Error::Invalid("candidate run not found".into()))?;
             complete &= left.terminal() && right.terminal();
+            success &= right.status == flow_domain::journal_state::RunStatus::Succeeded;
+            if right
+                .execution
+                .as_ref()
+                .is_some_and(|s| s.regression.is_some())
+            {
+                for (id, record) in &right.nodes {
+                    let Some(message) = record.error.as_deref() else {
+                        continue;
+                    };
+                    let reason = if message.starts_with("missing regression signal") {
+                        "missing_signal"
+                    } else if message.starts_with("regression request differs") {
+                        "fingerprint_mismatch"
+                    } else if message.starts_with("missing regression fixture")
+                        || message.starts_with("regression outcome missing")
+                    {
+                        "missing_fixture"
+                    } else if message.contains("自定义节点包未注册") {
+                        "missing_plugin"
+                    } else {
+                        continue;
+                    };
+                    if issues.len() < 64 {
+                        issues.push(json!({"path":format!("{prefix}nodes.{id}"),"reason":reason}));
+                    }
+                }
+            }
             if left.status != right.status {
                 record_difference(
                     &mut differences,
@@ -271,8 +363,19 @@ impl JournalBackend {
                 }
             }
         }
+        let verification = if !complete {
+            "running"
+        } else if !issues.is_empty() {
+            "inconclusive"
+        } else if !success {
+            "failed"
+        } else if differences.is_empty() {
+            "passed"
+        } else {
+            "changed"
+        };
         Ok(
-            json!({"baseline":baseline,"candidate":candidate,"complete":complete,"passed":complete && differences.is_empty(),"differences":differences,"truncated":truncated}),
+            json!({"verification":verification,"issues":issues,"baseline":baseline,"candidate":candidate,"complete":complete,"passed":complete && differences.is_empty(),"differences":differences,"truncated":truncated}),
         )
     }
 }

@@ -43,6 +43,9 @@ pub enum Command {
     },
     /// Execute a candidate against recorded external outcomes; fail CI on differences.
     Regress {
+        /// Replay a saved root revision without publishing it.
+        #[arg(long, requires_all = ["workflow_id","version"])]
+        draft: bool,
         baseline: String,
         #[arg(long)]
         workflow_id: Option<String>,
@@ -458,6 +461,7 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
         }
 
         Command::Regress {
+            draft,
             baseline,
             workflow_id,
             version,
@@ -466,7 +470,11 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
             let receipt = call(
                 client,
                 &token,
-                "run.regress",
+                if draft {
+                    "run.regress_draft"
+                } else {
+                    "run.regress"
+                },
                 json!({"baseline":baseline,"workflow_id":workflow_id,"version":version}),
             )
             .await?;
