@@ -37,7 +37,7 @@ use flow_dispatcher::execution_protocol::message::{
 };
 use flow_dispatcher::execution_protocol::TransferKey;
 use flow_domain::model::Node;
-use flow_domain::{NodeType, Prepared, HTTP_METHODS};
+use flow_domain::{NodeType, Prepared};
 use flow_facts::value::ValueCodec;
 use flow_facts::StoredValue;
 
@@ -733,46 +733,17 @@ impl TaskRunner {
             .pointer("/_flow_execution/environment/config")
             .cloned()
             .unwrap_or(Value::Null);
-        let templates = serde_json::to_string(&node.params)?.contains("${");
-        let params = if !templates {
-            node.params.clone()
-        } else {
-            let mut params = node.params.clone();
-            let mut opaque = Vec::new();
-            // opaque 参数（script.code、condition.cases/expr）是 JS 承载字段，
-            // 不能进模板展开：展开后会改变用户代码语义，必须在展开后原样回填。
-            if let Some(map) = params.as_object_mut() {
-                for key in node.kind().map(NodeType::opaque_params).unwrap_or_default() {
-                    if let Some(value) = map.remove(key) {
-                        opaque.push((key.to_string(), value));
-                    }
-                }
-            }
-            let expanded = tokio::task::spawn_blocking({
-                let params = params.clone();
-                let input = inputs.input.clone();
-                let nodes = inputs.nodes.clone();
-                move || {
-                    flow_builtin_nodes::expand_templates_with_config(
-                        &params,
-                        &input,
-                        &nodes,
-                        Duration::from_secs(2),
-                        determinism,
-                        &config,
-                    )
-                }
+        let params = if serde_json::to_string(&node.params)?.contains("${") {
+            let node = node.clone();
+            let input = inputs.input.clone();
+            let nodes = inputs.nodes.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::evaluate::expand(&node, &input, &nodes, determinism, &config)
             })
             .await
-            .map_err(|e| TaskError::Invalid(e.to_string()))?
-            .map_err(|e| TaskError::Invalid(e.to_string()))?;
-            let mut expanded = expanded;
-            if let Some(map) = expanded.as_object_mut() {
-                for (key, value) in opaque {
-                    map.insert(key, value);
-                }
-            }
-            expanded
+            .map_err(|e| TaskError::Invalid(e.to_string()))??
+        } else {
+            node.params.clone()
         };
         let stored_params = store_value(audit, &self.journal_id, &params, INPUT_BUDGET).await?;
         if matches!(stored_params, StoredValue::Ref(_)) {
@@ -878,46 +849,11 @@ impl TaskRunner {
                 // 逐字段解析：run 输入里已有（非 null）的值优先，否则用字段默认值；
                 // 有字段两者皆无 → 挂起等用户填写，交付的对象成为本节点输出
                 let params = materialize_prepared_params(self, prepared).await?;
-                // 建图期已校验 fields 为数组；走到这里还不是数组，只可能是
-                // ${} 模板展开出了非数组——不能静默放空，按业务错误失败
-                let Some(fields) = params["fields"].as_array() else {
-                    return Err(TaskError::Business(
-                        "input 节点的 fields 必须是数组（模板展开后亦然）".into(),
-                    ));
-                };
-                let run_input = inputs.input.as_object();
-                let mut resolved = serde_json::Map::new();
-                let mut waiting = false;
-                for field in fields {
-                    // 缺 key 的字段无法交付，静默跳过（不算「待填写」）：
-                    // 否则一个坏字段会让节点永远挂起。
-                    let Some(key) = field.get("key").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    // null 视为未提供：JSON 里 null 与「没这个键」语义相同。
-                    let value = run_input
-                        .and_then(|o| o.get(key))
-                        .filter(|v| !v.is_null())
-                        .or_else(|| field.get("default"));
-                    match value {
-                        Some(v) => {
-                            resolved.insert(key.to_string(), v.clone());
-                        }
-                        // 缺字段只记「待填写」，不提前返回：其余字段能解析
-                        // 的先解析，交付对象才是完整的。
-                        None => waiting = true,
-                    }
-                }
-                if !waiting {
+                if let Some(resolved) = crate::evaluate::resolve_input(&params, &inputs.input)? {
                     logger.info("输入字段已齐，直接放行");
                     return Ok(ResultOutcome::Success {
-                        output: store_value(
-                            audit,
-                            &self.journal_id,
-                            &Value::Object(resolved),
-                            INPUT_BUDGET,
-                        )
-                        .await?,
+                        output: store_value(audit, &self.journal_id, &resolved, INPUT_BUDGET)
+                            .await?,
                         branch: None,
                     });
                 }
@@ -1048,29 +984,19 @@ impl TaskRunner {
                 .await?,
             );
         }
-        let script = flow_builtin_nodes::script::ScriptTask::from_prepared(
-            kind,
-            &params_value,
-            input,
-            Value::Object(nodes),
-            self.determinism(),
-        )
-        .ok_or_else(|| TaskError::Invalid(format!("unsupported compute node kind: {kind:?}")))?;
-        let result = tokio::task::spawn_blocking(move || {
-            flow_builtin_nodes::script::execute_script(&script, &logger)
+        let determinism = self.determinism();
+        let (result, branch) = tokio::task::spawn_blocking(move || {
+            crate::evaluate::compute(
+                kind,
+                &params_value,
+                input,
+                Value::Object(nodes),
+                determinism,
+                &logger,
+            )
         })
         .await
-        .map_err(|e| TaskError::Business(e.to_string()))?
-        .map_err(|e| TaskError::Business(e.to_string()))?;
-        // 条件节点：旧版单条件由宿主 truthy 判定选 true/false 端口，多分支
-        // 按脚本带回的命中下标取分支 id（全不命中走兜底端口），输出是命中
-        // 分支的值；脚本节点不带分支。
-        let (result, branch) = if kind == NodeType::Condition {
-            flow_builtin_nodes::condition_outcome(&params_value, result)
-                .map_err(TaskError::Invalid)?
-        } else {
-            (result, None)
-        };
+        .map_err(|e| TaskError::Business(e.to_string()))??;
         let output = store_value(audit, &self.journal_id, &result, 8 * 1024 * 1024).await?;
         Ok(ResultOutcome::Success { output, branch })
     }
@@ -1081,13 +1007,7 @@ impl TaskRunner {
     /// 旧运行快照可能没有该字段。
     fn determinism(&self) -> Option<flow_builtin_nodes::JsDeterminism> {
         let context = self.task.node.get("_flow_execution")?;
-        // 种子先摘要再取前 8 位十六进制：把任意长度字符串压成 u32，
-        // 且分布均匀（直接截断字符串前缀会偏向短串）。
-        let digest = flow_facts::codec::digest(context["seed"].as_str()?.as_bytes());
-        Some(flow_builtin_nodes::JsDeterminism {
-            clock_ms: context["clock_ms"].as_i64()?,
-            seed: u32::from_str_radix(&digest[..8], 16).ok()?,
-        })
+        crate::evaluate::determinism(context)
     }
 
     /// 取一个 transfer 的装配字节，必要时等主进程送来。
@@ -1189,62 +1109,7 @@ impl TaskRunner {
                 &mut budget,
             )
             .await?;
-        if kind == NodeType::Email {
-            // 收件人列表压平成一行，仅用于日志展示；实际请求体由
-            // email_request 构造。
-            let recipients = match &params["to"] {
-                Value::Array(list) => list
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                other => other.as_str().unwrap_or("").to_owned(),
-            };
-            logger.info(format!("→ email to {recipients}"));
-            // 这里取的是密钥**名称**（secret_ref），不是密钥值：值要等
-            // 授权许可回传，密钥材料绝不进节点参数与审计。
-            let name = params["api_key"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| TaskError::Business("api_key secret reference required".into()))?
-                .to_owned();
-            let (url, body) = flow_builtin_nodes::email_request(&params)
-                .map_err(|e| TaskError::Business(e.message))?;
-            // 改写成统一形态的 HTTP 请求：邮件服务只是「一个 HTTP 端点 +
-            // bearer 凭据」，复用同一条授权与 Outcome 路径。
-            params = json!({
-                "method": "POST",
-                "url": url,
-                "body": body,
-                "timeout_ms": params["timeout_ms"],
-                "credential": {"scheme": "bearer", "secret_ref": name},
-            });
-        }
-        if kind == NodeType::Llm {
-            // 原生模型节点固定 POST（请求体是供应商 JSON）。
-            params["method"] = json!("POST");
-        }
-        let method = params["method"].as_str().unwrap_or("GET").to_uppercase();
-        // 方法白名单：不在清单内即拒绝，不做「猜测意图」——发出去的
-        // 方法一旦猜错，副作用后果无法撤回。
-        if !HTTP_METHODS.contains(&method.as_str()) {
-            return Err(TaskError::Invalid("invalid HTTP method".into()));
-        }
-        let url = params["url"]
-            .as_str()
-            .ok_or_else(|| TaskError::Business("HTTP URL missing".into()))?
-            .to_owned();
-        let mut request = json!({
-            "method": method,
-            "url": url,
-            "headers": params.get("headers").cloned().unwrap_or(json!({})),
-            "body": params.get("body").cloned().unwrap_or(Value::Null),
-            "proxy": params.get("proxy").cloned().unwrap_or(Value::Null),
-            "credential": params.get("credential").cloned().unwrap_or(Value::Null),
-        });
-        if kind == NodeType::Llm {
-            request["adapter"] = json!("llm");
-        }
+        let (method, url, request) = crate::evaluate::egress_request(kind, &mut params, logger)?;
         if self.is_regression() {
             // 回归模式：零外部调用，只放行与录制基线逐字节一致的请求。
             let outcome = self.fixture_outcome(&request)?;
