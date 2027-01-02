@@ -11,7 +11,7 @@ import type {
   Position,
   WorkflowSummary,
 } from "../types";
-import { commit, commitParams, resetHistory } from "./history";
+import { commit, commitParams, endParamEdit, resetHistory } from "./history";
 import { deepCloneJson } from "./clone";
 import { validateCapabilities } from "./capabilities";
 import { layeredPositions } from "./layout";
@@ -658,21 +658,24 @@ export async function save(): Promise<boolean> {
   return (await saveSnapshot()) !== null;
 }
 
+export function validateForSave(): boolean {
+  const [first] = validateNow();
+  if (!first) return true;
+  validationUi.open = true;
+  toast.error(first.message);
+  return false;
+}
+
 async function saveSnapshot(token?: number): Promise<SavedWorkflow | null> {
-  if (!editor.workflowId || saving.value) return null;
-  // 保存前过前端预校验：有错不打 RPC（服务端 validate 仍是最终裁决）
-  const errs = validateNow();
-  if (errs.length > 0) {
-    validationUi.open = true;
-    toast.error(errs[0].message);
-    return null;
-  }
+  if (!editor.workflowId || saving.value || !validateForSave()) return null;
   const workflowId = editor.workflowId;
   const baseVersion = editor.version;
   // 会话令牌：publish 复用外层传入的同一枚。用 mark()（只捕获不作废他人）：
   // 保存不应作废同一刻在飞的加载；切换工作流（invalidate）仍作废保存的写回
   const sessionToken = token ?? session.mark();
   const definition = deepCloneJson(flowToDefinition());
+  // 在请求发出时划分撤销记录，保存期间的新输入不能并入该快照。
+  endParamEdit();
   saving.value = true;
   try {
     // 软冲突检测：另一标签页/会话可能在我们加载后保存了新版本。
@@ -957,7 +960,7 @@ const issues = computed(() => {
   const permissions = editor.definitionOptions.permissions;
   if (permissions) {
     for (const message of validateCapabilities(permissions.allow)) {
-      errors.push({ permission: true, message: `工作流权限：${message}` });
+      errors.push({ target: "permissions", message: `工作流权限：${message}` });
     }
   }
   return errors;
@@ -966,6 +969,7 @@ watch(
   issues,
   (errors) => {
     validationErrors.value = errors;
+    if (!errors.length) validationUi.open = false;
   },
   { immediate: true },
 );

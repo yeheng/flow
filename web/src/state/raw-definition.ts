@@ -1,5 +1,5 @@
-import { jsonEqual } from "./diff";
-import type { Definition, DefinitionEdge, DefinitionNode } from "../types";
+import { edgeId, jsonEqual } from "./diff";
+import type { Definition, DefinitionNode } from "../types";
 
 export function parseRawDefinition(text: string): Definition {
   const document = JSON.parse(text);
@@ -76,7 +76,6 @@ export function extractDefinition(text: string) {
   throw new Error("回复中没有完整的工作流 JSON");
 }
 
-const edgeId = (edge: DefinitionEdge) => JSON.stringify([edge.from, edge.port ?? null, edge.to]);
 function indexed(d: Definition) {
   const nodes = new Map(d.nodes.map((n) => [n.id, n]));
   const edges = new Map(d.edges.map((e) => [edgeId(e), e]));

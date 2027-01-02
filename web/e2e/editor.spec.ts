@@ -385,6 +385,7 @@ test("本地暂存允许恢复未完成的 JSON，明确保存后清除", async 
   await page.reload();
   await page.getByRole("button", { name: "恢复到 JSON" }).click();
   await expect(page.locator(".json-pane [role=alert]")).toBeVisible();
+  await expect(page.getByRole("button", { name: "试运行", exact: true })).toBeDisabled();
   await code.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");

@@ -15,7 +15,7 @@ import { confirmDialog } from "../state/modal";
 import { fmtTime } from "../state/time";
 import { toast } from "../state/toast";
 import { copyWithToast } from "../state/clipboard";
-import { diffDefinitions, isEmptyDiff, type DefinitionDiff } from "../state/diff";
+import { diffDefinitions, edgeId, isEmptyDiff, type DefinitionDiff } from "../state/diff";
 import type { Definition, VersionMeta } from "../types";
 import AppButton from "../components/AppButton.vue";
 import DataTable from "../components/data-table/DataTable.vue";
@@ -26,16 +26,24 @@ const props = defineProps<{ workflowId: string }>();
 const router = useRouter();
 
 const versions = ref<VersionMeta[]>([]);
+// workflow.versions 按版本号倒序，第一条已发布记录即当前正式版。
+const publishedVersion = computed(() => versions.value.find((v) => v.status === "published")?.version ?? null);
 const versionSearch = ref("");
 const versionPage = ref(1);
 const versionPageSize = 10;
 const versionQuery = computed(() => versionSearch.value.trim().toLowerCase());
+function statusLabel(item: VersionMeta) {
+  return item.status === "published" ? "已发布" : "草稿";
+}
 const filteredVersions = computed(() =>
   versions.value.filter((item) => {
     if (!versionQuery.value) return true;
+    if (versionQuery.value === "当前发布") return item.version === publishedVersion.value;
     return (
+      `v${item.version}` === versionQuery.value ||
       String(item.version).includes(versionQuery.value) ||
       item.checksum.toLowerCase().includes(versionQuery.value) ||
+      statusLabel(item).includes(versionQuery.value) ||
       item.status.toLowerCase().includes(versionQuery.value)
     );
   }),
@@ -62,6 +70,14 @@ const publishing = ref(false);
 /** version → definition 缓存：diff 与发布共用，避免重复拉取 */
 const defCache = new Map<string, Definition>();
 const diff = ref<DefinitionDiff | null>(null);
+const diffError = ref("");
+const changeGroups = computed(() => {
+  if (!diff.value) return [];
+  const groups = diff.value.nodesChanged.map(({ id, changes }) => ({ title: `节点「${id}」`, changes }));
+  if (diff.value.workflowChanges.length)
+    groups.unshift({ title: "工作流设置", changes: diff.value.workflowChanges });
+  return groups;
+});
 let diffGen = 0;
 const scope = staleGuard();
 const loads = staleGuard();
@@ -69,12 +85,6 @@ const loads = staleGuard();
 const workflowName = computed(
   () => editor.workflows.find((w) => w.workflow_id === props.workflowId)?.name ?? "",
 );
-
-/** 与后端 latest_published 的 MAX(version) 语义一致 */
-const publishedVersion = computed(() => {
-  const published = versions.value.filter((v) => v.status === "published");
-  return published.length > 0 ? Math.max(...published.map((v) => v.version)) : null;
-});
 
 async function load(): Promise<void> {
   const workflowId = props.workflowId;
@@ -91,9 +101,11 @@ async function load(): Promise<void> {
     return;
   }
   loaded.value = true;
-  // 默认对比最新两版：A 基线版本= 次新，B 对比版本= 最新
+  // 草稿默认对照正式版，便于发布前一次看清多次保存的累积变更。
   compareB.value = versions.value[0]?.version ?? null;
-  compareA.value = versions.value[1]?.version ?? compareB.value;
+  compareA.value = publishedVersion.value && publishedVersion.value !== compareB.value
+    ? publishedVersion.value
+    : versions.value[1]?.version ?? null;
 }
 
 async function definitionOf(version: number, workflowId = props.workflowId): Promise<Definition> {
@@ -113,9 +125,8 @@ async function recomputeDiff(): Promise<void> {
   const b = compareB.value;
   // 先清空旧 diff：切换版本期间不展示过期对比结果
   diff.value = null;
-  if (a === null || b === null) {
-    return;
-  }
+  diffError.value = "";
+  if (a === null || b === null || a === b) return;
   try {
     const [defA, defB] = await Promise.all([
       definitionOf(a, workflowId),
@@ -124,7 +135,7 @@ async function recomputeDiff(): Promise<void> {
     if (gen !== diffGen) return;
     diff.value = diffDefinitions(defA, defB);
   } catch (e) {
-    if (gen === diffGen) toast.error(`加载版本定义失败：${errText(e)}`);
+    if (gen === diffGen) diffError.value = errText(e);
   }
 }
 
@@ -144,6 +155,8 @@ watch(
     loads.invalidate();
     diffGen++;
     publishing.value = false;
+    versionSearch.value = "";
+    versionPage.value = 1;
     versions.value = [];
     error.value = "";
     loaded.value = false;
@@ -178,26 +191,24 @@ async function loadToEditor(version: number): Promise<void> {
  * 因此「发布旧版」= 复制旧版定义为新草稿 → 发布新版本。
  */
 async function publishFromVersion(version: number): Promise<void> {
-  if (publishing.value) return;
+  if (publishing.value || version === publishedVersion.value) return;
   const workflowId = props.workflowId;
   const token = scope.mark();
   publishing.value = true;
   try {
-    if (
-      !(await confirmDialog(
-        `将以 v${version} 的内容生成一个新版本并发布（不是把已发布指针拨回 v${version}）。继续？`,
-      )) ||
-      scope.stale(token)
-    )
-      return;
+    const message = version === versions.value[0]?.version
+      ? `确认将草稿 v${version} 发布为正式版？`
+      : `确认以 v${version} 的内容发布新版本？历史版本会保留。`;
+    if (!(await confirmDialog(message)) || scope.stale(token)) return;
     const def = await definitionOf(version, workflowId);
     if (scope.stale(token)) return;
     const newVersion = await api.updateWorkflow(workflowId, def);
     await api.publishWorkflow(workflowId, newVersion);
     void refreshWorkflows();
     if (scope.stale(token)) return;
-    toast.success(`已发布 v${newVersion}（内容同 v${version}）`);
-    defCache.clear();
+    toast.success(newVersion === version ? `已发布 v${version}` : `已发布 v${newVersion}（内容同 v${version}）`);
+    versionSearch.value = "";
+    versionPage.value = 1;
     await load();
   } catch (e) {
     if (!scope.stale(token)) toast.error(errText(e));
@@ -206,10 +217,19 @@ async function publishFromVersion(version: number): Promise<void> {
   }
 }
 
+const fieldLabels = new Map([
+  ["permissions", "权限"],
+  ["runs_on", "执行代理"],
+  ["semantics", "执行语义"],
+  ["input_schema", "输入约束"],
+  ["output_schema", "输出约束"],
+  ["type", "节点类型"],
+  ["name", "节点名称"],
+]);
+
 function fmtVal(v: unknown): string {
-  if (v === undefined) return "（空）";
-  const s = JSON.stringify(v);
-  return s.length > 80 ? s.slice(0, 80) + "…" : s;
+  if (v === undefined) return "（未设置）";
+  return JSON.stringify(v, null, 2);
 }
 
 function fmtEdge(e: { from: string; to: string; port?: string }): string {
@@ -233,18 +253,14 @@ async function copyChecksum(checksum: string): Promise<void> {
       <WorkflowSubnav :workflow-id="workflowId" />
     </template>
 
-    <div v-if="error" role="alert" class="error-banner">
-      <span>加载版本失败：{{ error }}</span>
-      <AppButton @click="load()">重试</AppButton>
-    </div>
-
     <DataTable
       v-model:search="versionSearch"
       v-model:page="versionPage"
       search-label="搜索版本"
-      search-placeholder="搜索版本号或校验和"
+      search-placeholder="搜索版本号、状态或校验和"
+      :error="error && '加载版本失败：' + error"
       :loading="!loaded"
-      :empty-text="error ? '' : versionQuery ? '没有匹配的版本' : '该工作流还没有保存过版本'"
+      :empty-text="versionQuery ? '没有匹配的版本' : '该工作流还没有保存过版本'"
       :page-size="versionPageSize"
       :total="filteredVersions.length"
       @retry="load()"
@@ -269,7 +285,7 @@ async function copyChecksum(checksum: string): Promise<void> {
           </td>
           <td>
             <span class="badge" :class="v.status === 'published' ? 'run-succeeded' : ''">
-              {{ v.status === "published" ? "已发布" : "草稿" }}
+              {{ statusLabel(v) }}
             </span>
           </td>
           <td class="mono muted">
@@ -286,7 +302,7 @@ async function copyChecksum(checksum: string): Promise<void> {
           <td class="actions">
             <AppButton v-if="publishedVersion && publishedVersion !== v.version" variant="link" @click="comparePublished(v.version)">与发布版比较</AppButton>
             <AppButton variant="link" @click="loadToEditor(v.version)">加载到编辑器</AppButton>
-            <AppButton variant="link" :disabled="publishing" @click="publishFromVersion(v.version)">
+            <AppButton v-if="v.version !== publishedVersion" variant="link" :disabled="publishing" @click="publishFromVersion(v.version)">
               以此版本发布
             </AppButton>
           </td>
@@ -315,7 +331,12 @@ async function copyChecksum(checksum: string): Promise<void> {
         </label>
       </div>
 
-      <template v-if="diff">
+      <div v-if="diffError" role="alert" class="error-banner">
+        <span>加载版本对比失败：{{ diffError }}</span>
+        <AppButton @click="recomputeDiff()">重试</AppButton>
+      </div>
+      <p v-else-if="compareA === compareB" class="wf-empty">请选择两个不同的版本</p>
+      <template v-else-if="diff">
         <p v-if="isEmptyDiff(diff)" class="wf-empty">两个版本内容一致（位置变化不算变更）</p>
         <template v-else>
           <div v-if="diff.nodesAdded.length" class="diff-group">
@@ -326,23 +347,19 @@ async function copyChecksum(checksum: string): Promise<void> {
             <h4 class="diff-removed">删除节点（{{ diff.nodesRemoved.length }}）</h4>
             <div v-for="id in diff.nodesRemoved" :key="id" class="diff-item mono">− {{ id }}</div>
           </div>
-          <div v-if="diff.nodesChanged.length" class="diff-group">
-            <h4>变更节点（{{ diff.nodesChanged.length }}）</h4>
-            <div v-for="n in diff.nodesChanged" :key="n.id" class="diff-node">
-              <div class="mono">{{ n.id }}</div>
-              <div v-for="c in n.changes" :key="c.field" class="diff-item">
-                <span class="muted">{{ c.field }}：</span>
-                <span class="diff-removed mono">{{ fmtVal(c.from) }}</span>
-                →
-                <span class="diff-added mono">{{ fmtVal(c.to) }}</span>
-              </div>
+          <div v-for="group in changeGroups" :key="group.title" class="diff-node">
+            <h4>{{ group.title }}</h4>
+            <div v-for="c in group.changes" :key="c.field" class="diff-item">
+              <strong>{{ fieldLabels.get(c.field) ?? c.field }}</strong>
+              <div class="diff-value diff-removed mono">v{{ compareA }} − {{ fmtVal(c.from) }}</div>
+              <div class="diff-value diff-added mono">v{{ compareB }} + {{ fmtVal(c.to) }}</div>
             </div>
           </div>
           <div v-if="diff.edgesAdded.length" class="diff-group">
             <h4 class="diff-added">新增边（{{ diff.edgesAdded.length }}）</h4>
             <div
               v-for="e in diff.edgesAdded"
-              :key="`${e.from}${e.to}${e.port}`"
+              :key="edgeId(e)"
               class="diff-item mono"
             >
               + {{ fmtEdge(e) }}
@@ -352,7 +369,7 @@ async function copyChecksum(checksum: string): Promise<void> {
             <h4 class="diff-removed">删除边（{{ diff.edgesRemoved.length }}）</h4>
             <div
               v-for="e in diff.edgesRemoved"
-              :key="`${e.from}${e.to}${e.port}`"
+              :key="edgeId(e)"
               class="diff-item mono"
             >
               − {{ fmtEdge(e) }}
@@ -397,7 +414,7 @@ async function copyChecksum(checksum: string): Promise<void> {
   margin-bottom: 14px;
 }
 
-.diff-group h4 {
+.diff-section h4 {
   margin: 0 0 6px;
   font-size: 12px;
   font-weight: 600;
@@ -423,5 +440,11 @@ async function copyChecksum(checksum: string): Promise<void> {
   padding: 2px 0;
   font-size: 12px;
   word-break: break-all;
+}
+
+.diff-value {
+  white-space: pre-wrap;
+  max-height: 16rem;
+  overflow: auto;
 }
 </style>

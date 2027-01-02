@@ -3,7 +3,7 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import { nodeValidationError, selectedNode, setConditionCases } from "../state/editor";
 import { editableCases, type ConditionCase } from "../state/condition";
 import { useModalFocusTrap } from "../state/modal-a11y";
-import { commitParams } from "../state/history";
+import { commitParams, endParamEdit } from "../state/history";
 import { openOverlay, overlaysOf, type OverlayEntry } from "../state/overlays";
 import { isDesktop } from "../platform";
 import PlaywrightSetup from "./PlaywrightSetup.vue";
@@ -39,6 +39,7 @@ watch(
   [open, () => node.value?.id],
   async ([isOpen], [, prevId], onCleanup) => {
     if (!isOpen) {
+      endParamEdit();
       const el = prevFocus.value;
       prevFocus.value = null;
       el?.focus();

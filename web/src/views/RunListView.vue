@@ -43,7 +43,11 @@ const sourceFilter = ref(initialFilters.source);
 const search = ref(typeof route.query.q === "string" ? route.query.q : "");
 const results = computed(() => {
   const q = search.value.trim().toLowerCase();
-  return q ? runs.value.filter(r => [r.id, r.workflow_id, workflowNames.value.get(r.workflow_id)].some(s => s?.toLowerCase().includes(q))) : runs.value;
+  if (!q) return runs.value;
+  return runs.value.filter((r) =>
+    q === `v${r.workflow_version}` ||
+    [r.id, r.workflow_id, workflowNames.value.get(r.workflow_id)].some((s) => s?.toLowerCase().includes(q)),
+  );
 });
 const hasMore = ref(false);
 const loadingMore = ref(false);
@@ -247,7 +251,7 @@ watch(() => props.workflowId, resetAndRefresh);
     <DataTable
       v-model:search="search"
       search-label="搜索已加载的运行"
-      search-placeholder="在已加载记录中搜索名称 / ID"
+      search-placeholder="搜索已加载的名称、ID 或版本号"
       :loading="!loaded && runs.length === 0"
       :error="loadError ? (runs.length ? '刷新失败，显示上次同步的记录 · ' : '加载运行记录失败：') + loadError : ''"
       :empty-text="search ? '已加载记录中无匹配项' : '暂无运行记录'"
@@ -268,7 +272,7 @@ watch(() => props.workflowId, resetAndRefresh);
       </template>
       <template #head>
         <tr>
-          <th v-if="!workflowId">工作流</th>
+          <th>{{ workflowId ? "版本" : "工作流" }}</th>
           <th>状态</th>
           <th>来源</th>
           <th>开始时间</th>
@@ -277,8 +281,8 @@ watch(() => props.workflowId, resetAndRefresh);
         </tr>
       </template>
         <tr v-for="r in results" :key="r.id">
-          <td v-if="!workflowId" class="wf-cell">
-            <RunPreview :run="r" :name="workflowNames.get(r.workflow_id) ?? r.workflow_id" />
+          <td :class="{ 'wf-cell': !workflowId }">
+            <RunPreview v-if="!workflowId" :run="r" :name="workflowNames.get(r.workflow_id) ?? r.workflow_id" />
             <span class="muted">v{{ r.workflow_version }}</span>
           </td>
           <td>

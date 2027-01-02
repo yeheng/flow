@@ -1,7 +1,7 @@
 import type { Definition, DefinitionEdge } from "../types";
 
 export interface FieldChange {
-  /** 变更位置：type / name / params.<key> */
+  /** 工作流或节点字段，参数用 params.<key> */
   field: string;
   from: unknown;
   to: unknown;
@@ -13,6 +13,7 @@ export interface NodeChange {
 }
 
 export interface DefinitionDiff {
+  workflowChanges: FieldChange[];
   /** 节点 id 列表（b 相对 a） */
   nodesAdded: string[];
   nodesRemoved: string[];
@@ -21,8 +22,8 @@ export interface DefinitionDiff {
   edgesRemoved: DefinitionEdge[];
 }
 
-function edgeKey(e: DefinitionEdge): string {
-  return `${e.from}->${e.to}#${e.port ?? ""}`;
+export function edgeId(edge: DefinitionEdge): string {
+  return JSON.stringify([edge.from, edge.port ?? null, edge.to]);
 }
 
 /** JSON 值深比较（键序无关） */
@@ -38,48 +39,53 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   );
 }
 
-/**
- * 结构化定义 diff：a 为基线（旧），b 为目标（新）。
- * 节点按 id 配对，字段级对比 type/name/params（params 逐键深比较）；
- * position 只是画布布局，不算变更。
- */
-export function diffDefinitions(a: Definition, b: Definition): DefinitionDiff {
-  const aNodes = new Map(a.nodes.map((n) => [n.id, n]));
-  const bNodes = new Map(b.nodes.map((n) => [n.id, n]));
+function changedFields(a: Record<string, unknown>, b: Record<string, unknown>, prefix = "") {
+  const changes: FieldChange[] = [];
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const from = Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined;
+    const to = Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined;
+    if (!jsonEqual(from, to)) changes.push({ field: prefix + key, from, to });
+  }
+  return changes;
+}
 
-  const nodesAdded = b.nodes.filter((n) => !aNodes.has(n.id)).map((n) => n.id);
-  const nodesRemoved = a.nodes.filter((n) => !bNodes.has(n.id)).map((n) => n.id);
+/** 节点按 id 配对，忽略画布坐标。 */
+export function diffDefinitions(a: Definition, b: Definition): DefinitionDiff {
+  const { nodes: aNodes, edges: aEdges, ...aOptions } = a;
+  const { nodes: bNodes, edges: bEdges, ...bOptions } = b;
+  const workflowChanges = changedFields(aOptions, bOptions);
+  const oldNodes = new Map(aNodes.map((n) => [n.id, n]));
+  const newIds = new Set(bNodes.map((n) => n.id));
+
+  const nodesAdded = bNodes.filter((n) => !oldNodes.has(n.id)).map((n) => n.id);
+  const nodesRemoved = aNodes.filter((n) => !newIds.has(n.id)).map((n) => n.id);
 
   const nodesChanged: NodeChange[] = [];
-  for (const bn of b.nodes) {
-    const an = aNodes.get(bn.id);
+  for (const bn of bNodes) {
+    const an = oldNodes.get(bn.id);
     if (!an) continue;
-    const changes: FieldChange[] = [];
-    if (an.type !== bn.type) changes.push({ field: "type", from: an.type, to: bn.type });
-    if ((an.name ?? "") !== (bn.name ?? "")) {
-      changes.push({ field: "name", from: an.name ?? "", to: bn.name ?? "" });
-    }
-    const aParams = (an.params ?? {}) as Record<string, unknown>;
-    const bParams = (bn.params ?? {}) as Record<string, unknown>;
-    for (const key of new Set([...Object.keys(aParams), ...Object.keys(bParams)])) {
-      if (!jsonEqual(aParams[key], bParams[key])) {
-        changes.push({ field: `params.${key}`, from: aParams[key], to: bParams[key] });
-      }
-    }
+    const { position: _a, params: aParams, ...aFields } = an;
+    const { position: _b, params: bParams, ...bFields } = bn;
+    aFields.name ??= "";
+    bFields.name ??= "";
+    const changes = changedFields(aFields, bFields).concat(
+      changedFields(aParams ?? {}, bParams ?? {}, "params."),
+    );
     if (changes.length > 0) nodesChanged.push({ id: bn.id, changes });
   }
 
-  const aEdges = new Map(a.edges.map((e) => [edgeKey(e), e]));
-  const bEdges = new Map(b.edges.map((e) => [edgeKey(e), e]));
-  const edgesAdded = b.edges.filter((e) => !aEdges.has(edgeKey(e)));
-  const edgesRemoved = a.edges.filter((e) => !bEdges.has(edgeKey(e)));
+  const oldEdges = new Set(aEdges.map(edgeId));
+  const newEdges = new Set(bEdges.map(edgeId));
+  const edgesAdded = bEdges.filter((e) => !oldEdges.has(edgeId(e)));
+  const edgesRemoved = aEdges.filter((e) => !newEdges.has(edgeId(e)));
 
-  return { nodesAdded, nodesRemoved, nodesChanged, edgesAdded, edgesRemoved };
+  return { workflowChanges, nodesAdded, nodesRemoved, nodesChanged, edgesAdded, edgesRemoved };
 }
 
 /** diff 是否为空（两个版本内容一致） */
 export function isEmptyDiff(d: DefinitionDiff): boolean {
   return (
+    d.workflowChanges.length === 0 &&
     d.nodesAdded.length === 0 &&
     d.nodesRemoved.length === 0 &&
     d.nodesChanged.length === 0 &&

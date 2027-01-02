@@ -73,6 +73,7 @@ async function discard() {
 }
 defineExpose({
   apply,
+  shape,
   replaceDraft: (value: string) => {
     raw.value = value;
   },

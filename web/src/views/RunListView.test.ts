@@ -152,6 +152,19 @@ describe("run list 大值降级", () => {
 });
 
 describe("run list workflow 模式页头与互跳", () => {
+  it("单个工作流也能查看和搜索已加载的运行版本", async () => {
+    vi.mocked(api.listRuns).mockResolvedValue([
+      run("one", "wf-a"), { ...run("ten", "wf-a"), workflow_version: 10 },
+    ]);
+    const w = create({ workflowId: "wf-a" });
+    await flushPromises();
+    expect(w.get("thead").text()).toContain("版本");
+    expect(w.get("tbody").text()).toContain("v10");
+    await w.get('input[type="search"]').setValue("v1");
+    expect(w.findAll("tbody tr")).toHaveLength(1);
+    expect(w.get("tbody td").text()).toBe("v1");
+  });
+
   it("页头显示工作流名（缺失回退 id），五个子页出口一致且当前是运行", async () => {
     editor.workflows.push(workflow("wf-a", "订单流程"));
     routeState.path = "/workflows/wf-a/runs";

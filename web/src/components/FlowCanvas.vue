@@ -275,6 +275,13 @@ function selectOnlyNode(id: string): void {
   editor.selectedNodeId = id;
 }
 
+defineExpose({
+  locateNode(id: string) {
+    selectOnlyNode(id);
+    void fitView({ nodes: [id], maxZoom: 1.25 });
+  },
+});
+
 function nodeMenu(node: EditorNode): MenuEntry[] {
   const entries: MenuEntry[] = [
     {

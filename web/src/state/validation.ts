@@ -7,7 +7,7 @@ import type { NodeTypeDesc } from "../types";
 export interface ValidationError {
   /** 能定位到具体节点的错误带 nodeId，用于画布标红与点击定位 */
   nodeId?: string;
-  permission?: true;
+  target?: "params" | "permissions";
   message: string;
 }
 
@@ -23,20 +23,20 @@ export function validateNode(node: EditorNode): ValidationError[] {
   const nodePerms = node.data?.permissions;
   if (nodePerms?.mode === "restrict") {
     for (const msg of validateCapabilities(nodePerms.allow)) {
-      errors.push({ nodeId: node.id, permission: true, message: `节点「${node.id}」权限：${msg}` });
+      errors.push({ nodeId: node.id, target: "permissions", message: `节点「${node.id}」权限：${msg}` });
     }
   }
   // condition 的必填有两种写法（多分支 cases / 旧版单条件 expr）：按它自己的规则校验
   if (desc.type === "condition") {
     const problem = conditionCasesError(node.data.params);
-    if (problem) errors.push({ nodeId: node.id, message: `节点「${node.id}」${problem}` });
+    if (problem) errors.push({ nodeId: node.id, target: "params", message: `节点「${node.id}」${problem}` });
   } else {
     // required 参数非空（undefined / null / 空串视为缺失）
     for (const key of desc.params_schema.required ?? []) {
       const v = node.data.params[key];
       if (v === undefined || v === null || v === "") {
         const label = desc.params_schema.properties?.[key]?.["x-label"] ?? key;
-        errors.push({ nodeId: node.id, message: `节点「${node.id}」缺少必填参数 ${label}` });
+        errors.push({ nodeId: node.id, target: "params", message: `节点「${node.id}」缺少必填参数 ${label}` });
       }
     }
   }

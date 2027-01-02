@@ -62,13 +62,84 @@ test("权限页保存失败时保留未完成的画布和关页提醒，明确�
   await expect(page.getByText("恢复到 JSON")).toHaveCount(0);
 });
 
+test("窄屏试运行先提示连线错误，点击直接选中待连接节点", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("locate"), "return 1;");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/workflows/" + id);
+  await page.locator('.vue-flow__node[data-id="n"]').click();
+  await page.keyboard.press("Delete");
+  await page.getByRole("button", { name: "试运行", exact: true }).click();
+  const issue = page.locator(".validation-item").filter({ hasText: "不可达" });
+  await expect(issue).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".modal")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await issue.click();
+  await expect(page.locator(".params-modal")).toHaveCount(0);
+  await expect(page.locator('.vue-flow__node.selected[data-id="e"]')).toBeInViewport();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.locator(".validation-badge")).toHaveCount(0);
+  await expect(page.locator(".wf-dirty")).toHaveCount(0);
+});
+
+test("保存时缺少必填参数，点击错误可直接回到对应节点的参数面板", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("required"), "return 1;");
+  await page.goto("/workflows/" + id);
+  await page.locator('.vue-flow__node[data-id="n"]').dblclick();
+  await page.locator(".params-modal .monaco-editor").first().click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator(".validation-item").filter({ hasText: "缺少必填参数" }).click();
+  await expect(page.locator(".params-modal .params-invalid")).toContainText("JS 函数体");
+  await expect(page.locator('.vue-flow__node.selected[data-id="n"]')).toHaveCount(1);
+});
+
+test("再次编辑同一字段可逐次撤销到保存点，重做恢复输入", async ({ page }) => {
+  const { id } = await seedWorkflow(uniq("undo"), "return 1;");
+  await page.goto("/workflows/" + id);
+  const save = page.getByRole("button", { name: "保存", exact: true });
+  const publish = page.getByRole("button", { name: "发布", exact: true });
+  await expect(save).toBeDisabled();
+  await expect(publish).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText("v1 已保存", { exact: true })).toBeVisible();
+  const node = page.locator('.vue-flow__node[data-id="n"]');
+  async function rename(name: string) {
+    await node.dblclick();
+    await page.locator("#node-name").fill(name);
+    await page.keyboard.press("Escape");
+    await expect(node).toContainText(name);
+  }
+  await rename("第一次");
+  await save.click();
+  await expect(page.locator(".editor-title")).toContainText("v2");
+  await expect(save).toBeDisabled();
+  await expect(publish).toBeEnabled();
+  await rename("第二次");
+  await rename("第三次");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(node).toContainText("第二次");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(node).toContainText("第一次");
+  await expect(page.locator(".wf-dirty")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(node).toContainText("第二次");
+  await expect(save).toBeEnabled();
+});
+
 test("试运行保存不可变草稿，不改变自动化发布版本", async ({ page }) => {
   const { id } = await seedWorkflow(uniq("preview"), "return 1;");
   await page.goto("/workflows/" + id);
   await editScript(page);
-  await page.getByRole("button", { name: "运行", exact: true }).click();
+  await page.getByRole("button", { name: "试运行", exact: true }).click();
   await page.getByText("保存并试运行", { exact: true }).click();
   await expect(page.locator(".run-monitor .run-phase")).toHaveText("成功");
+  const run = page.getByRole("button", { name: "试运行 v2", exact: true });
+  await expect(page.locator(".editor-actions")).toContainText("正式版 v1");
+  await run.click();
+  await expect(page.getByRole("dialog")).toContainText("试运行 v2？");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
   const wf = await rpc<{ version: number; published_version: number }>("workflow.get.view", {
     workflow_id: id,
   });
@@ -77,6 +148,16 @@ test("试运行保存不可变草稿，不改变自动化发布版本", async ({
     workflow_id: id,
   });
   expect(runs.map((run) => run.workflow_version)).toEqual([2]);
+  await page.locator(".workflow-subnav").getByText("运行").click();
+  await expect(page.locator("tbody tr td").first()).toHaveText("v2");
+  await page.locator(".workflow-subnav").getByText("版本").click();
+  await expect(page.locator(".diff-section")).toContainText("return 42;");
+  await page.getByLabel("搜索版本").fill("草稿");
+  await page.getByRole("button", { name: "以此版本发布" }).click();
+  await expect(page.getByRole("dialog")).toContainText("将草稿 v2 发布为正式版");
+  await page.getByRole("button", { name: "确定", exact: true }).click();
+  await expect(page.locator(".row-published")).toContainText("v2");
+  await expect(page.locator("tbody tr")).toHaveCount(2);
 });
 
 test("放弃修改后重开画布，回滚发布后运行新版本", async ({ page }) => {

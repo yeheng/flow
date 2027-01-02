@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { dirty, editor, markSaved, publish, save, selectWorkflow, validateNow } from "./editor";
 import * as api from "../api/flow";
 import { RpcError } from "../rpc/client";
+import { commitParams, redo, resetHistory, undo } from "./history";
 
 vi.mock("../api/flow", () => ({
   getWorkflow: vi.fn(),
@@ -20,6 +21,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  resetHistory();
   editor.workflowId = "a";
   editor.version = 0;
   editor.publishedVersion = null;
@@ -75,20 +77,28 @@ it("does not hide read failures for an existing version", async () => {
   expect(api.updateWorkflow).not.toHaveBeenCalled();
 });
 
-it("keeps edits made during a save dirty and sends an immutable snapshot", async () => {
+it("undo stops at the saved snapshot even when the same field changes during save", async () => {
   const pending = deferred<number>();
   vi.mocked(api.updateWorkflow).mockReturnValue(pending.promise);
+  commitParams("start:__name__");
+  editor.nodes[0]!.data.name = "saved";
   const saving = save();
+  commitParams("start:__name__");
   editor.nodes[0]!.data.name = "changed during save";
   expect(api.updateWorkflow).toHaveBeenCalledWith(
     "a",
     expect.objectContaining({
-      nodes: expect.arrayContaining([expect.objectContaining({ id: "start", name: "start" })]),
+      nodes: expect.arrayContaining([expect.objectContaining({ id: "start", name: "saved" })]),
     }),
   );
   pending.resolve(1);
   expect(await saving).toBe(true);
   expect(dirty.value).toBe(true);
+  undo();
+  expect(editor.nodes[0].data.name).toBe("saved");
+  expect(dirty.value).toBe(false);
+  redo();
+  expect(editor.nodes[0].data.name).toBe("changed during save");
 });
 
 it("saves the captured canvas even when a different workflow opens during the read", async () => {

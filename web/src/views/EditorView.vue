@@ -18,6 +18,7 @@ import {
   save,
   saving,
   selectWorkflow,
+  validateForSave,
   validationErrors,
   validationUi,
 } from "../state/editor";
@@ -53,6 +54,7 @@ const rawMode = ref(false);
 const { rawDraft, status: draftStatus, recovery, forget, take, leaveWorkflow } = useDrafts();
 const rawPending = computed(() => rawDraft.value !== null);
 const rawEditor = ref<InstanceType<typeof RawWorkflowEditor> | null>(null);
+const canvas = ref<InstanceType<typeof FlowCanvas> | null>(null);
 const applyingDraft = ref(false);
 let disposed = false;
 onUnmounted(() => {
@@ -111,20 +113,41 @@ async function applyRawDraft(): Promise<boolean> {
   }
 }
 
+const needsSave = computed(() => rawPending.value || dirty.value || !editor.version);
+const oldVersion = computed(() => editor.version > 0 && editor.version < latestVersion.value);
+const previewNeeded = computed(() => needsSave.value || editor.version !== editor.publishedVersion);
+const runLabel = computed(() => {
+  if (needsSave.value) return "试运行";
+  return `${previewNeeded.value ? "试运行" : "运行"} v${editor.version}`;
+});
+const runHint = computed(() => {
+  if (needsSave.value) return "保存并试运行，不改变正式版本";
+  return previewNeeded.value ? "仅试运行，不改变正式版本" : `运行当前发布版本 v${editor.version}`;
+});
+
 async function saveEditor(action: () => Promise<unknown> = save): Promise<void> {
   if (saving.value || publishing.value) return;
-  if (await applyRawDraft()) await action();
+  if (!(await applyRawDraft())) return;
+  if (action === save && !needsSave.value && !oldVersion.value) {
+    toast.info(`v${editor.version} 已保存`);
+    return;
+  }
+  await action();
 }
 
-const previewNeeded = computed(() => rawPending.value || dirty.value || !editor.publishedVersion || editor.version !== editor.publishedVersion);
 async function runCanvas() {
   if (!ready.value || monitor.starting || pendingReceipt.value) return;
   if (!previewNeeded.value) return startRun();
+  if (!rawPending.value && needsSave.value && !validateForSave()) return;
   const id = editor.workflowId;
-  if (!(await confirmDialog("保存并试运行当前草稿？不会更改正式发布版本。脚本、文件写入和网络请求会真实执行。", { confirmText: "保存并试运行" }))) return;
+  const action = needsSave.value ? "保存并试运行" : runLabel.value;
+  if (!(await confirmDialog(
+    `${action}？不会更改正式发布版本。脚本、文件写入和网络请求会真实执行。`,
+    { confirmText: action },
+  ))) return;
   if (!ready.value || editor.workflowId !== id || !(await applyRawDraft())) return;
-  if ((dirty.value || !editor.version) && !(await save())) return;
-  if (ready.value && editor.workflowId === id && !dirty.value) await startRun(true);
+  if (needsSave.value && !(await save())) return;
+  if (ready.value && editor.workflowId === id && !needsSave.value) await startRun(true);
 }
 
 async function setRawMode(next: boolean): Promise<void> {
@@ -382,13 +405,13 @@ async function openPermissions(nodeId?: string): Promise<void> {
   }
 }
 
-function locateError(error: ValidationError): void {
-  if (error.permission) void openPermissions(error.nodeId);
-  else if (error.nodeId) {
-    editor.selectedNodeId = error.nodeId;
-    openOverlay("params", { nodeId: error.nodeId });
-  }
+async function locateError(error: ValidationError): Promise<void> {
   validationUi.open = false;
+  if (error.target === "permissions") return openPermissions(error.nodeId);
+  if (!error.nodeId) return;
+  if (rawMode.value) await setRawMode(false);
+  canvas.value?.locateNode(error.nodeId);
+  if (error.target === "params") openOverlay("params", { nodeId: error.nodeId });
 }
 
 /** 一键存为业务节点：把当前工作流打包成 sub_workflow 单节点业务节点（分类「子流程」） */
@@ -442,7 +465,7 @@ const legacyPermissions = computed(
       <span class="editor-title" :title="editor.workflowName || editor.workflowId || undefined">
         <span class="editor-title-name">{{ editor.workflowName || editor.workflowId }}</span>
         <span v-if="editor.version" class="muted">v{{ editor.version }}</span>
-        <span v-if="editor.version > 0 && editor.version < latestVersion" class="muted">
+        <span v-if="oldVersion" class="muted">
           （基于旧版本，最新 v{{ latestVersion }}）
         </span>
         <span v-if="dirty || rawPending" class="wf-dirty">（未保存）</span>
@@ -468,7 +491,7 @@ const legacyPermissions = computed(
         >
       </div>
       <AppButton class="tool-toggle" :aria-expanded="toolsExpanded" @click="toolsExpanded=!toolsExpanded">
-        {{toolsExpanded ? "收起" : "更多"}}{{!toolsExpanded && validationErrors.length ? " · "+validationErrors.length+" 错误" : ""}}
+        {{toolsExpanded ? "收起" : "更多"}}
       </AppButton>
       <div class="editor-group" role="group" aria-label="编辑">
         <AppButton title="撤销 (⌘Z)" :disabled="rawPending || !history.canUndo" @click="undo()"
@@ -497,52 +520,52 @@ const legacyPermissions = computed(
         >
           存为业务节点
         </AppButton>
-        <span ref="validationAnchor" class="validation-anchor">
+      </div>
+      </div>
+      <div class="editor-group" role="group" aria-label="运行">
+        <div v-if="!rawPending && validationErrors.length" ref="validationAnchor">
           <button
-            v-if="validationErrors.length > 0"
             class="validation-badge"
+            :aria-expanded="validationUi.open"
             @click="validationUi.open = !validationUi.open"
           >
             {{ validationErrors.length }} 处错误
           </button>
-          <div v-if="validationUi.open && validationErrors.length > 0" class="validation-popover">
+          <div v-if="validationUi.open" class="validation-popover">
             <button
               v-for="(err, i) in validationErrors"
               :key="i"
               type="button"
               class="validation-item"
-              :class="{ clickable: !!err.nodeId || err.permission }"
+              :disabled="!err.nodeId && !err.target"
               @click="locateError(err)"
             >
               {{ err.message }}
             </button>
           </div>
-        </span>
-      </div>
-      </div>
-      <div class="editor-group" role="group" aria-label="运行">
-        <span v-if="!editor.publishedVersion || dirty || rawPending || editor.version !== editor.publishedVersion" class="text-[var(--warn)] text-xs">
-          {{ editor.publishedVersion ? "修改待发布" : "未发布草稿" }}
+        </div>
+        <span v-if="previewNeeded" class="text-[var(--warn)] text-xs">
+          {{ editor.publishedVersion ? "正式版 v" + editor.publishedVersion : "未发布草稿" }}
         </span>
         <AppButton
           title="保存 (⌘S)"
-          :disabled="applyingDraft || saving || publishing"
+          :disabled="applyingDraft || saving || publishing || (!needsSave && !oldVersion)"
           @click="saveEditor()"
         >
           {{ saving ? "保存中…" : "保存" }}
         </AppButton>
-        <AppButton :disabled="applyingDraft || saving || publishing" @click="saveEditor(publish)">
+        <AppButton :disabled="applyingDraft || saving || publishing || (!previewNeeded && !oldVersion)" @click="saveEditor(publish)">
           {{ publishing ? "发布中…" : "发布" }}
         </AppButton>
         <AppButton
           variant="primary"
-          aria-label="运行"
-          :aria-description="previewNeeded ? '仅试运行当前草稿，不发布' : '运行当前发布版本'"
-          :title="previewNeeded ? '保存并试运行草稿，不改变正式版本' : '运行当前发布版本'"
-          :disabled="!!pendingReceipt || monitor.starting || saving || publishing || applyingDraft"
+          :aria-label="previewNeeded ? runLabel : '运行'"
+          :aria-description="runHint"
+          :title="runHint"
+          :disabled="!!pendingReceipt || monitor.starting || saving || publishing || applyingDraft || rawEditor?.shape.invalid"
           @click="runCanvas"
         >
-          <Play />{{ previewNeeded ? "试运行" : "运行 v" + editor.publishedVersion }}
+          <Play />{{ runLabel }}
         </AppButton>
         <AppButton
           :title="runDrawerOpen ? '收起运行控制台' : '展开运行控制台'"
@@ -600,7 +623,7 @@ const legacyPermissions = computed(
             />
           </aside>
           <section class="center">
-            <FlowCanvas :assistant-open="chatOpen" />
+            <FlowCanvas ref="canvas" :assistant-open="chatOpen" />
           </section>
         </div>
         <section
@@ -818,6 +841,7 @@ aside.left.collapsed {
 }
 
 .editor-actions {
+  position: relative;
   padding: 8px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -869,12 +893,6 @@ aside.left.collapsed {
     flex: none;
   }
   .editor-actions .editor-group:last-child {flex-wrap:wrap}
-  .validation-popover {
-    position: fixed;
-    top: 110px;
-    right: 14px;
-    max-width: 90vw;
-  }
 }
 @container (max-width: 760px) {
   .editor-tools { flex-basis:100%; padding:0; flex-wrap:wrap; }
@@ -901,10 +919,6 @@ aside.left.collapsed {
 }
 
 /* 校验错误徽章与列表 popover */
-.validation-anchor {
-  position: relative;
-}
-
 .validation-badge {
   color: var(--danger);
   border-color: var(--danger);
@@ -913,10 +927,10 @@ aside.left.collapsed {
 .validation-popover {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  right: 8px;
   z-index: 50;
-  width: 320px;
-  max-height: 260px;
+  width: min(320px, 100% - 16px);
+  max-height: min(260px, 40vh);
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border2);
@@ -927,6 +941,8 @@ aside.left.collapsed {
 
 .validation-item {
   display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
   width: 100%;
   text-align: left;
   padding: 6px 8px;
@@ -938,19 +954,12 @@ aside.left.collapsed {
   color: var(--text2);
 }
 
-.validation-item:not(.clickable) {
+.validation-item:disabled {
   cursor: default;
+  opacity: 1;
 }
 
-.validation-item:not(.clickable):hover {
-  background: none;
-}
-
-.validation-item.clickable {
-  cursor: pointer;
-}
-
-.validation-item.clickable:hover {
+.validation-item:enabled:hover {
   background: var(--surface2);
   color: var(--text);
 }

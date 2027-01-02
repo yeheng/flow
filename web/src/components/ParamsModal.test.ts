@@ -5,7 +5,7 @@ import type { NodeTypeDesc } from "../types";
 
 // CodeEditor 只在 code widget 分支渲染；本测试的 schema 不含 code，stub 掉避免 jsdom 加载 Monaco
 vi.mock("./CodeEditor.vue", () => ({ default: defineComponent({ template: "<div />" }) }));
-vi.mock("../state/history", () => ({ commitParams: vi.fn() }));
+vi.mock("../state/history", () => ({ commitParams: vi.fn(), endParamEdit: vi.fn() }));
 vi.mock("../state/editor", async () => {
   const { ref } = await import("vue");
   return {

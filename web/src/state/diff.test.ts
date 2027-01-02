@@ -73,6 +73,41 @@ describe("diffDefinitions", () => {
     expect(isEmptyDiff(diffDefinitions(a, b))).toBe(true);
   });
 
+  it("工作流权限、执行环境、语义和输入输出约束单独变化时也有差异", () => {
+    const base = def([]);
+    const settings = {
+      permissions: { version: 1, mode: "plan", allow: [] },
+      runs_on: { tags: ["mac"] },
+      semantics: 2,
+      input_schema: { required: ["id"] },
+      output_schema: { type: "number" },
+    };
+    for (const [field, to] of Object.entries(settings)) {
+      const next = { ...base, [field]: to };
+      const diff = diffDefinitions(base, next);
+      expect(isEmptyDiff(diff)).toBe(false);
+      expect(diff.workflowChanges).toEqual([{ field, from: undefined, to }]);
+      expect(diffDefinitions(next, base).workflowChanges).toEqual([{ field, from: to, to: undefined }]);
+    }
+  });
+
+  it("节点权限收紧即使参数不变也应显示", () => {
+    const a = def([{ id: "n" }]);
+    const b = def([{ id: "n" }]);
+    b.nodes[0].permissions = { mode: "restrict", allow: [] };
+    expect(diffDefinitions(a, b).nodesChanged).toEqual([
+      { id: "n", changes: [{ field: "permissions", from: undefined, to: b.nodes[0].permissions }] },
+    ]);
+  });
+
+  it("节点 ID 包含分隔符时能区分不同连线", () => {
+    const a = def([], [{ from: "a->b", to: "c" }]);
+    const b = def([], [{ from: "a", to: "b->c" }]);
+    const diff = diffDefinitions(a, b);
+    expect(diff.edgesAdded).toEqual(b.edges);
+    expect(diff.edgesRemoved).toEqual(a.edges);
+  });
+
   it("边增删按 from/to/port 配对", () => {
     const a = def(
       [],

@@ -58,6 +58,10 @@ function pushPast(s: Snapshot): void {
 /** 参数合并会话标记：同一 node+field 的连续输入只入一次栈；任何其他变更都会重置 */
 let lastParamTag: string | null = null;
 
+export function endParamEdit(): void {
+  lastParamTag = null;
+}
+
 /** 结构变更（增删节点/边、连线、粘贴、自动布局）入口：动手前调用 */
 export function commit(): void {
   pushPast(takeSnapshot());
