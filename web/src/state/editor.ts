@@ -534,7 +534,7 @@ function cleanParams(params: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function nodeDefinition(n: EditorNode): Definition["nodes"][number] {
+export function nodeDefinition(n: EditorNode): Definition["nodes"][number] {
   const def: Definition["nodes"][number] = {
     id: n.id, type: n.data.nodeType.type, name: n.data.name,
     position: { x: Math.round(n.position.x / CANVAS_SNAP_GRID) * CANVAS_SNAP_GRID,
@@ -546,7 +546,7 @@ function nodeDefinition(n: EditorNode): Definition["nodes"][number] {
   return def;
 }
 const sourcePortCounts = computed(() => new Map(editor.nodes.map((n) => [n.id, nodeSourcePorts(n.data).length])));
-function edgeDefinition(e: EditorEdge): DefinitionEdge {
+export function edgeDefinition(e: EditorEdge): DefinitionEdge {
   const edge: DefinitionEdge = { from: e.source, to: e.target };
   if ((sourcePortCounts.value.get(e.source) ?? 0) > 1) edge.port = e.sourceHandle ?? undefined;
   return edge;

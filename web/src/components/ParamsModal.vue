@@ -15,6 +15,8 @@ export interface ParamsPayload {
   nodeId: string;
 }
 
+import NodeDebugPanel from "./debug/NodeDebugPanel.vue";
+const debugging=ref(false)
 const node = selectedNode;
 const data = computed(() => node.value?.data ?? null);
 const desc = computed(() => data.value?.nodeType ?? null);
@@ -38,6 +40,7 @@ const prevFocus = ref<HTMLElement | null>(null);
 watch(
   [open, () => node.value?.id],
   async ([isOpen], [, prevId], onCleanup) => {
+    debugging.value=false;
     if (!isOpen) {
       endParamEdit();
       const el = prevFocus.value;
@@ -123,7 +126,7 @@ function editPermissions(): void {
   <div v-if="open" class="params-overlay" @click.self="close">
     <div
       ref="dialogEl"
-      class="params-modal"
+      class="params-modal" :class="{debugging}"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -135,6 +138,7 @@ function editPermissions(): void {
         </span>
         <button class="params-close" title="关闭 (Esc)" @click="close">×</button>
       </header>
+      <div class="params-columns">
       <div class="params-body">
         <template v-if="node && data && desc">
           <p v-if="invalidMsg" role="alert" class="params-invalid">{{ invalidMsg }}</p>
@@ -196,7 +200,10 @@ function editPermissions(): void {
           </fieldset>
         </template>
       </div>
+      <NodeDebugPanel v-if="debugging && node" :key="node.id" :node="node" />
+      </div>
       <footer class="params-footer">
+        <AppButton :aria-expanded="debugging" @click="debugging=!debugging">{{debugging?"收起调试":"调试当前节点"}}</AppButton>
         <span class="muted params-hint">修改应用到画布，发布后用于新运行；⌘Z 可撤销</span>
         <AppButton @click="editPermissions">编辑节点权限</AppButton>
         <AppButton variant="primary" @click="close">完成</AppButton>
@@ -264,6 +271,14 @@ function editPermissions(): void {
   background: var(--surface2);
 }
 
+.params-columns{display:grid;min-height:0;grid-template-columns:minmax(0,1fr)}
+.params-modal.debugging{width:min(1320px,96vw);height:86vh}
+.debugging .params-columns{flex:1;grid-template-columns:minmax(0,1.2fr) minmax(320px,1fr)}
+@media(max-width:760px){
+.debugging .params-columns{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr 1fr}
+.params-footer{flex-wrap:wrap}
+.params-footer .params-hint{display:none}
+}
 .params-body {
   padding: 14px 16px;
   overflow-y: auto;
