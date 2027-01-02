@@ -74,7 +74,7 @@ function create(props: { workflowId?: string } = {}) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   editor.workflows.splice(0);
   routeState.path = "";
   routeState.query = {};
@@ -85,6 +85,95 @@ afterEach(() => {
 });
 
 describe("run list refresh", () => {
+  it("运行结束后从运行中筛选移除，空结果不再显示旧的取消按钮", async () => {
+    routeState.query = { status: "running" };
+    vi.mocked(api.listRuns)
+      .mockResolvedValueOnce([{ ...run("live", "wf"), status: "running" }])
+      .mockResolvedValueOnce([]);
+    const w = create();
+    await flushPromises();
+    expect(w.get("tbody").text()).toContain("取消");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(w.get("tbody").text()).toContain("暂无运行记录");
+    expect(w.get("tbody").text()).not.toContain("取消");
+  });
+
+  it("翻页慢于轮询时仍能翻到底，下一次刷新不会重新显示加载更多", async () => {
+    const page = Array.from({ length: 51 }, (_, i) => run("run-" + i, "wf"));
+    const pending = deferred<RunRecord[]>();
+    vi.mocked(api.listRuns)
+      .mockResolvedValueOnce(page)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(page);
+    const w = create({ workflowId: "wf" });
+    await flushPromises();
+    await w.get(".load-more button").trigger("click");
+    expect(api.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ beforeRunId: "run-49" }));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(api.listRuns).toHaveBeenCalledTimes(2);
+    pending.resolve(page.slice(50));
+    await flushPromises();
+    expect(w.findAll("tbody tr")).toHaveLength(51);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(w.findAll("tbody tr")).toHaveLength(51);
+    expect(w.find(".load-more").exists()).toBe(false);
+  });
+
+  it("连续刷新只替换用户已请求的范围，新运行不会让首页一直增长", async () => {
+    const page = Array.from({ length: 51 }, (_, i) => run("run-" + i, "wf"));
+    vi.mocked(api.listRuns).mockResolvedValueOnce(page)
+      .mockResolvedValueOnce([run("new", "wf"), ...page.slice(0, 50)]);
+    const w = create({ workflowId: "wf" });
+    await flushPromises();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(w.findAll("tbody tr")).toHaveLength(50);
+    expect(w.get("tbody tr .copy-id").attributes("title")).toBe("new");
+    expect(w.find(".load-more").exists()).toBe(true);
+  });
+
+  it("轮询期间点击加载更多使用刷新后的游标", async () => {
+    const page = Array.from({ length: 51 }, (_, i) => run("run-" + i, "wf"));
+    const poll = deferred<RunRecord[]>();
+    vi.mocked(api.listRuns).mockResolvedValueOnce(page)
+      .mockReturnValueOnce(poll.promise).mockResolvedValueOnce(page.slice(49));
+    const w = create({ workflowId: "wf" });
+    await flushPromises();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await w.get(".load-more button").trigger("click");
+    poll.resolve([run("new", "wf"), ...page.slice(0, 50)]);
+    await flushPromises();
+    expect(api.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ beforeRunId: "run-48" }));
+    expect(w.findAll("tbody tr")).toHaveLength(52);
+    expect(w.find(".load-more").exists()).toBe(false);
+  });
+
+  it("超过服务端单页上限后，刷新跨页衔接并更新末尾的运行", async () => {
+    routeState.query = { q: "last-run" };
+    const rows = Array.from({ length: 500 }, (_, i) => run("run-" + i, "wf"));
+    rows.push({ ...run("last-run", "wf"), status: "running" });
+    vi.mocked(api.listRuns).mockImplementation(async ({ beforeRunId, limit } = {}) => {
+      const start = beforeRunId ? rows.findIndex((r) => r.id === beforeRunId) + 1 : 0;
+      return rows.slice(start, start + Math.min(limit ?? 50, 500));
+    });
+    const w = create({ workflowId: "wf" });
+    await flushPromises();
+    for (let i = 0; i < 10; i++) {
+      await w.get(".load-more button").trigger("click");
+      await flushPromises();
+    }
+    expect(w.get("tbody").text()).toContain("运行中");
+    rows[500] = run("last-run", "wf");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(api.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ beforeRunId: "run-498", limit: 3 }));
+    expect(w.get("tbody").text()).toContain("成功");
+    expect(w.find(".load-more").exists()).toBe(false);
+  });
+
   it("筛选切换丢弃在途旧响应，旧筛选数据不残留", async () => {
     const first = deferred<RunRecord[]>();
     const second = deferred<RunRecord[]>();
@@ -136,6 +225,38 @@ describe("run list refresh", () => {
 });
 
 describe("run list 大值降级", () => {
+  it("翻页超限时一次加载完整可见范围，不混用两种排序的游标", async () => {
+    const page = Array.from({ length: 51 }, (_, i) => run("run-" + i, "wf"));
+    vi.mocked(api.listRuns).mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(new RpcError(-32021, "RESPONSE_TOO_LARGE"));
+    vi.mocked(api.listRunsLite).mockResolvedValueOnce({ runs: page, hasMore: false, scanned: true });
+    const w = create({ workflowId: "wf" });
+    await flushPromises();
+    await w.get(".load-more button").trigger("click");
+    await flushPromises();
+    expect(api.listRunsLite).toHaveBeenCalledWith(expect.objectContaining({ limit: 100 }));
+    expect(vi.mocked(api.listRunsLite).mock.calls[0][0]?.beforeRunId).toBeUndefined();
+    expect(w.findAll("tbody tr")).toHaveLength(51);
+    expect(w.find(".load-more").exists()).toBe(false);
+  });
+
+  it("快照扫描本身超限时停止重试，切换工作流恢复正常查询", async () => {
+    const large = new RpcError(-32021, "RESPONSE_TOO_LARGE");
+    vi.mocked(api.listRuns).mockRejectedValueOnce(large).mockResolvedValueOnce([run("ok", "wf-b")]);
+    vi.mocked(api.listRunsLite).mockRejectedValueOnce(large).mockResolvedValueOnce({
+      runs: [], hasMore: false, scanned: true,
+    });
+    const w = create({ workflowId: "wf-a" });
+    await flushPromises();
+    expect(api.listRunsLite).toHaveBeenCalledTimes(1);
+    expect(w.get('[role="alert"]').text()).toContain("重试");
+    await w.setProps({ workflowId: "wf-b" });
+    await flushPromises();
+    expect(api.listRuns).toHaveBeenCalledTimes(2);
+    expect(w.find(".degraded-hint").exists()).toBe(false);
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
   it("物化列表超预算 → 切原始快照扫描，展示降级提示", async () => {
     vi.mocked(api.listRuns).mockRejectedValueOnce(new RpcError(-32021, "RESPONSE_TOO_LARGE"));
     vi.mocked(api.listRunsLite).mockResolvedValueOnce({

@@ -257,6 +257,8 @@ export async function startRun(
 }
 
 export interface ListRunsOptions {
+  /** 只取列表元数据，input/output 返回 null。 */
+  summaryOnly?: boolean;
   workflowId?: string;
   status?: string;
   /** 触发来源过滤：manual / schedule / webhook / sub_workflow */
@@ -268,6 +270,7 @@ export interface ListRunsOptions {
 
 export async function listRuns(opts: ListRunsOptions = {}): Promise<RunRecord[]> {
   const params: Record<string, unknown> = {};
+  if (opts.summaryOnly) params.summary_only = true;
   if (opts.workflowId !== undefined) params.workflow_id = opts.workflowId;
   if (opts.status !== undefined) params.status = opts.status;
   if (opts.source !== undefined) params.source = opts.source;
@@ -315,9 +318,7 @@ export async function getRunRaw(runId: string): Promise<RawRunSnapshot> {
 }
 
 /**
- * 降级运行列表：raw run.list 只有键升序，无过滤/降序，扫描最近 RAW_SCAN_PAGES
- * 页取最新 limit 条匹配行。仅在物化列表超预算时使用；scanned=false 表示被
- * 扫描上限截断（更旧数据未知）。
+ * 降级时按键升序扫描前 RAW_SCAN_PAGES 页。scanned=false 时可能缺少最新记录。
  */
 export async function listRunsLite(
   opts: ListRunsOptions = {},
@@ -349,7 +350,6 @@ export async function listRunsLite(
       beforeRunId: opts.beforeRunId,
     },
     limit,
-    complete,
   );
   return { runs: selected.rows.map(rawRunToRecord), hasMore: selected.hasMore, scanned: complete };
 }

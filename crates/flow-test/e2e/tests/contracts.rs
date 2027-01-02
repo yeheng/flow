@@ -749,7 +749,10 @@ async fn run_list_filters_by_status_and_paginates_by_cursor() {
     let mut runs = Vec::new();
     for _ in 0..3 {
         let resp = f
-            .call("run.start", json!({"workflow_id": f.workflow}))
+            .call(
+                "run.start",
+                json!({"workflow_id": f.workflow, "input":{"n":1}}),
+            )
             .await;
         let run_id = resp["result"]["run_id"].as_str().unwrap().to_string();
         f.wait_finished(&run_id).await;
@@ -795,6 +798,21 @@ async fn run_list_filters_by_status_and_paginates_by_cursor() {
     let p2 = page2["result"]["runs"].as_array().unwrap();
     assert_eq!(p2.len(), 1, "{page2}");
     assert_ne!(p2[0]["id"], cursor, "第二页必须更旧");
+    assert_eq!(p2[0]["input"], json!({"n":1}));
+    assert_eq!(p2[0]["output"], 7);
+    let summary = f
+        .call(
+            "run.list",
+            json!({"workflow_id": f.workflow, "status": "succeeded", "limit": 1,
+                   "before_run_id": cursor, "summary_only": true}),
+        )
+        .await;
+    let mut expected = p2[0].clone();
+    expected["input"] = Value::Null;
+    expected["output"] = Value::Null;
+    assert_eq!(summary["result"]["runs"], json!([expected]));
+    let bad = f.call("run.list", json!({"summary_only":"true"})).await;
+    assert_eq!(bad["error"]["code"], -32602);
     let page3 = f
         .call(
             "run.list",

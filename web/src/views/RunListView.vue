@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import * as api from "../api/flow";
 import { errText } from "../rpc/client";
@@ -51,20 +51,15 @@ const results = computed(() => {
 });
 const hasMore = ref(false);
 const loadingMore = ref(false);
-/** 首次拉取完成后置 true；过滤条件变化时保持 true，表区直接展示新结果而不闪空态 */
+/** 首次拉取完成前不展示空态。 */
 const loaded = ref(false);
-/** 轮询失败只在 ok→error 跳变时 toast，避免每 3s 重复弹错 */
-const pollFailed = ref(false);
-/** 最近一次刷新的错误：表区无数据时升级为横幅（否则"暂无运行记录"是假空态） */
+/** 刷新失败保留上次结果，使用表格的错误提示与重试。 */
 const loadError = ref<string | null>(null);
 /** 正在取消的 run id：只禁用对应行的取消按钮 */
 const cancellingId = ref<string | null>(null);
-/**
- * 降级列表：物化列表（run.list.view）超 8MB 预算时走原始快照扫描
- * （无过滤/降序服务端不支持，只保留手动刷新）。
- */
+/** 列表超出读取预算时改为手动刷新原始快照。 */
 const degraded = ref(false);
-/** 降级扫描被上限截断：更旧数据未知 */
+/** 原始快照按键升序扫描，截断时可能缺少最新记录。 */
 const degradedScanTruncated = ref(false);
 /** 轮询在途守卫：断线重连等慢响应场景下请求不叠加 */
 let refreshing = false;
@@ -75,112 +70,101 @@ const workflowNames = computed(() => new Map(editor.workflows.map((w) => [w.work
 const STATUS_OPTIONS = RUN_STATUS_OPTIONS;
 const SOURCE_OPTIONS = RUN_SOURCE_OPTIONS;
 
-
 /** 请求代际：筛选/工作流变化时作废在飞响应（staleGuard，全站同一份原语） */
 const listStale = staleGuard();
 /** 请求在途时又收到刷新：等它结束后按最新条件补拉一次，避免丢刷新 */
 let pendingRefresh = false;
 
-function currentQuery(): {
-  workflowId?: string;
-  status?: string;
-  source?: string;
-} {
-  return {
-    workflowId: props.workflowId,
-    status: statusFilter.value || undefined,
-    source: sourceFilter.value || undefined,
-  };
-}
-
-/** 筛选/工作流变化：丢弃在途响应与已翻页数据，从第一页重拉 */
 function resetAndRefresh(): void {
   listStale.invalidate();
   runs.value = [];
   hasMore.value = false;
+  loadingMore.value = false;
   loaded.value = false;
+  loadError.value = null;
+  degraded.value = false;
+  degradedScanTruncated.value = false;
   void refresh();
 }
 
-/** 页面激活期间每 3 秒轮询首页（页面不可见自动暂停）；降级扫描时 stop 切手动刷新 */
-const { stop: stopPolling } = usePolling(refresh, 3000);
+// 轮询让位给用户请求，慢请求期间不积压下一轮。
+usePolling(() => {
+  if (!refreshing && !degraded.value) void refresh();
+}, 3000);
 
-/** 轮询只刷首页（最新的 PAGE_SIZE 条），已翻出的旧页保持不动。
- * 多取一条探测是否还有更旧数据，避免「总数恰好整除页大小」时 hasMore 假阳性 */
+function loadMore(): void {
+  loadingMore.value = true;
+  void refresh();
+}
+
 async function refresh(): Promise<void> {
   if (refreshing) {
     pendingRefresh = true;
     return;
   }
-  const gen = listStale.begin();
+  const gen = listStale.mark();
+  const append = loadingMore.value && hasMore.value;
+  const query = {
+    workflowId: props.workflowId,
+    status: statusFilter.value || undefined,
+    source: sourceFilter.value || undefined,
+  };
+  const count = Math.max(PAGE_SIZE, runs.value.length);
+  let switching = false;
   refreshing = true;
-  let switched = false;
   try {
-    let page: RunRecord[];
-    if (degraded.value) {
-      const lite = await api.listRunsLite({ ...currentQuery(), limit: PAGE_SIZE });
+    if (!degraded.value) {
+      // 按已加载范围替换，清除已不符合筛选的运行。每次最多 500 条，留一条探测下一页。
+      const size = append ? PAGE_SIZE : count;
+      const page: RunRecord[] = [];
+      let cursor = append ? nextCursor(runs.value) : null;
+      while (page.length < size) {
+        const limit = Math.min(size - page.length, 499);
+        const probe = await api.listRuns({
+          ...query,
+          summaryOnly: true,
+          beforeRunId: cursor ?? undefined,
+          limit: limit + 1,
+        });
+        if (listStale.stale(gen)) return;
+        page.push(...probe.slice(0, limit));
+        if (probe.length <= limit || page.length === size) {
+          hasMore.value = probe.length > limit;
+          break;
+        }
+        cursor = nextCursor(page);
+      }
+      runs.value = append ? mergeRunPage(runs.value, page) : page;
+    } else {
+      // 旧服务端的原始快照与产品列表排序不同，不能混用游标。
+      const limit = append ? count + PAGE_SIZE : count;
+      const lite = await api.listRunsLite({ ...query, limit });
       if (listStale.stale(gen)) return;
-      page = lite.runs;
+      runs.value = lite.runs;
       hasMore.value = lite.hasMore;
       degradedScanTruncated.value = !lite.scanned;
-    } else {
-      const probe = await api.listRuns({ ...currentQuery(), limit: PAGE_SIZE + 1 });
-      if (listStale.stale(gen)) return;
-      page = probe.slice(0, PAGE_SIZE);
-      hasMore.value = probe.length > PAGE_SIZE;
     }
-    runs.value = mergeRunPage(page, runs.value);
-    pollFailed.value = false;
     loadError.value = null;
   } catch (e) {
     if (listStale.stale(gen)) return;
-    if (isResponseTooLarge(e)) {
-      // 物化列表整页超预算（列表里的大值运行）：切原始快照降级路径重拉
+    if (!degraded.value && isResponseTooLarge(e)) {
       degraded.value = true;
-      switched = true;
+      switching = true;
       pendingRefresh = true;
-      stopPolling();
-    } else {
-      loadError.value = errText(e);
-      if (!pollFailed.value) toast.error(errText(e));
-      pollFailed.value = true;
+      return;
     }
+    if (append) toast.error(errText(e));
+    else loadError.value = errText(e);
   } finally {
     refreshing = false;
-    if (!listStale.stale(gen) && !switched) loaded.value = true;
+    if (!listStale.stale(gen) && !switching) {
+      loaded.value = true;
+      if (append || !hasMore.value) loadingMore.value = false;
+    }
     if (pendingRefresh) {
       pendingRefresh = false;
       void refresh();
     }
-  }
-}
-
-async function loadMore(): Promise<void> {
-  const cursor = nextCursor(runs.value);
-  if (!cursor || loadingMore.value) return;
-  const gen = listStale.mark();
-  loadingMore.value = true;
-  try {
-    if (degraded.value) {
-      const lite = await api.listRunsLite({ ...currentQuery(), beforeRunId: cursor, limit: PAGE_SIZE });
-      if (listStale.stale(gen)) return;
-      hasMore.value = lite.hasMore;
-      runs.value = mergeRunPage(runs.value, lite.runs);
-      degradedScanTruncated.value = !lite.scanned;
-    } else {
-      const probe = await api.listRuns({
-        ...currentQuery(),
-        beforeRunId: cursor,
-        limit: PAGE_SIZE + 1,
-      });
-      if (listStale.stale(gen)) return;
-      hasMore.value = probe.length > PAGE_SIZE;
-      runs.value = mergeRunPage(runs.value, probe.slice(0, PAGE_SIZE));
-    }
-  } catch (e) {
-    if (!listStale.stale(gen)) toast.error(errText(e));
-  } finally {
-    loadingMore.value = false;
   }
 }
 
@@ -227,11 +211,13 @@ watch(
   },
 );
 
-onMounted(async () => {
-  if (editor.workflows.length === 0) await refreshWorkflows();
-  await refresh();
-  // 降级模式是全量扫描，只保留手动刷新（轮询由 usePolling 统一管理）
-  if (degraded.value) stopPolling();
+onMounted(() => {
+  if (editor.workflows.length === 0) void refreshWorkflows();
+  void refresh();
+});
+onUnmounted(() => {
+  listStale.invalidate();
+  pendingRefresh = false;
 });
 
 watch(() => props.workflowId, resetAndRefresh);
@@ -322,11 +308,11 @@ watch(() => props.workflowId, resetAndRefresh);
       <template #footer>
         <p v-if="degraded" class="degraded-hint">
           列表含超大值，已降级为原始快照扫描（手动刷新；单次最多扫描 8192 条）。
-          <AppButton variant="link" @click="resetAndRefresh">刷新</AppButton>
-          <template v-if="degradedScanTruncated"> · 扫描被截断，更旧数据未知</template>
+          <AppButton variant="link" @click="refresh">刷新</AppButton>
+          <template v-if="degradedScanTruncated"> · 扫描被截断，可能缺少最新记录</template>
         </p>
         <div v-if="hasMore" class="load-more">
-          <AppButton :disabled="loadingMore" @click="loadMore">加载更多</AppButton>
+          <AppButton :disabled="loadingMore" @click="loadMore">{{ loadingMore ? "加载中…" : "加载更多" }}</AppButton>
         </div>
       </template>
     </DataTable>

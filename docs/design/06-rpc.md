@@ -45,6 +45,8 @@ key 管理 v1 = `flow.toml` 的 `[[api_keys]]`（改文件约 1 秒生效，不�
 
 旧 `plugins.*` 方法名兼容相同参数与返回结构。`plugin_id` 表示自定义节点包 ID。
 
+`run.list.view` 默认返回完整运行记录。列表可传布尔参数 `summary_only: true`，此时服务端跳过输入输出正文的物化，返回的 `input`、`output` 均为 `null`。筛选、排序和 `before_run_id` 游标与完整查询相同。需要正文时使用 `run.get.view`。
+
 ### 11.2 幂等：`request_id`
 
 每个写方法接受调用方提供的 `request_id`（1..=128 字节）：

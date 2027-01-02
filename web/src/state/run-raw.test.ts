@@ -85,7 +85,7 @@ describe("selectRawRuns", () => {
     ids.map((id) => raw({ run_id: id, ...patch }));
 
   it("取最新 limit 条并降序，hasMore 指向更旧的匹配行", () => {
-    const result = selectRawRuns([rows(["r1", "r2", "r3", "r4", "r5"])], {}, 3, true);
+    const result = selectRawRuns([rows(["r1", "r2", "r3", "r4", "r5"])], {}, 3);
     expect(result.rows.map((r) => r.run_id)).toEqual(["r5", "r4", "r3"]);
     expect(result.hasMore).toBe(true);
   });
@@ -96,14 +96,14 @@ describe("selectRawRuns", () => {
       rows(["r3", "r4"]),
       rows(["r5", "r6"], { status: "failed" }),
     ];
-    const result = selectRawRuns(pages, { status: "failed", beforeRunId: "r6" }, 10, true);
+    const result = selectRawRuns(pages, { status: "failed", beforeRunId: "r6" }, 10);
     expect(result.rows.map((r) => r.run_id)).toEqual(["r5", "r2", "r1"]);
     expect(result.hasMore).toBe(false);
   });
 
-  it("扫描被截断时 hasMore 为真", () => {
-    const result = selectRawRuns([rows(["r1", "r2"])], {}, 10, false);
-    expect(result.hasMore).toBe(true);
+  it("已扫描的匹配行刚好填满一页时不再提示加载更多", () => {
+    const result = selectRawRuns([rows(["r1", "r2"])], {}, 2);
+    expect(result.hasMore).toBe(false);
     expect(result.rows.map((r) => r.run_id)).toEqual(["r2", "r1"]);
   });
 });

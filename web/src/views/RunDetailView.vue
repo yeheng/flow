@@ -110,7 +110,7 @@ async function loadCandidates(): Promise<void> {
   candidatesLoading.value = true;
   candidatesLoaded = true;
   try {
-    const runs = await api.listRuns({ workflowId: current.workflow_id, limit: 500 });
+    const runs = await api.listRuns({ workflowId: current.workflow_id, limit: 500, summaryOnly: true });
     candidates.value = runs.filter((r) => regressionBaseline(r.source_detail) === current.id);
   } catch (e) {
     candidatesLoaded = false;

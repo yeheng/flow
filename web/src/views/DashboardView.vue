@@ -122,7 +122,7 @@ async function refresh(): Promise<void> {
   void refreshApprovals();
   try {
     if (editor.workflows.length === 0) editor.workflows = await api.listWorkflows();
-    [stats.value, runs.value] = await Promise.all([api.runStats(), api.listRuns({ limit: 10 })]);
+    [stats.value, runs.value] = await Promise.all([api.runStats(), api.listRuns({ limit: 10, summaryOnly: true })]);
     error.value = "";
     hasData.value = true;
     updated.value = new Date().toLocaleTimeString();

@@ -57,14 +57,14 @@ export interface RawPageFilter {
   workflowId?: string;
   status?: string;
   source?: string;
-  /** 只要比它更旧的（run.list.view 的 before_run_id 同义） */
+  /** 仅保留键小于游标的行 */
   beforeRunId?: string;
 }
 
 export interface RawPageResult {
-  /** 降序（最新在前），最多 limit 条 */
+  /** 按键降序，最多 limit 条 */
   rows: RawRunSnapshot[];
-  /** 向前还有更旧的匹配行 */
+  /** 已扫描范围内还有未展示的匹配行 */
   hasMore: boolean;
 }
 
@@ -75,16 +75,11 @@ function matches(raw: RawRunSnapshot, filter: RawPageFilter): boolean {
   return true;
 }
 
-/**
- * 从升序扫描的多页原始行中选出「最新的 limit 条匹配行」。
- * raw run.list 只有键升序 + after 游标，没有过滤/降序，降级列表只能整段
- * 扫描后取尾部；complete=false 表示被扫描上限截断（比可见页更旧的数据未知）。
- */
+/** 按键升序扫描后取尾部，截断时未扫描的行不在「加载更多」范围内。 */
 export function selectRawRuns(
   pages: RawRunSnapshot[][],
   filter: RawPageFilter,
   limit: number,
-  complete: boolean,
 ): RawPageResult {
   const kept: RawRunSnapshot[] = [];
   let matched = 0;
@@ -105,6 +100,6 @@ export function selectRawRuns(
   kept.reverse();
   return {
     rows: kept,
-    hasMore: matched > kept.length || !(cursorReached || complete),
+    hasMore: matched > kept.length,
   };
 }

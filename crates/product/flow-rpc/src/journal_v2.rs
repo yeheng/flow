@@ -1390,7 +1390,12 @@ async fn run_list_view(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObje
             return Err(invalid("invalid run source"));
         }
     }
-    let runs = flow_backend::journal_views::list_runs(
+    let summary_only = match p.get("summary_only") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid("summary_only must be boolean")),
+    };
+    let runs = flow_backend::journal_views::list_runs_view(
         b,
         p["workflow_id"].as_str(),
         p["status"].as_str(),
@@ -1399,6 +1404,7 @@ async fn run_list_view(b: &JournalBackend, p: &Value) -> Result<Value, ErrorObje
         // 页大小夹在 1..=500：0 会让「按默认页大小」与「显式传 0」无法
         // 区分，上限则防止一次拉走整库。
         p["limit"].as_i64().unwrap_or(50).clamp(1, 500),
+        summary_only,
     )
     .await
     .map_err(view_failure)?;

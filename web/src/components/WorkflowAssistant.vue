@@ -54,6 +54,7 @@ async function inspectRun() {
     if (!question.value)
       question.value = "根据运行摘要分析原因，说明与历史运行的差异，并给出可审核的最小修改。";
     const [prior] = await api.listRuns({
+      summaryOnly: true,
       workflowId: run.workflow_id,
       status: "succeeded",
       beforeRunId: id,

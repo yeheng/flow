@@ -309,17 +309,15 @@ pub async fn list_workflows(backend: &JournalBackend) -> Result<Vec<WorkflowSumm
         .collect()
 }
 
-/// 把一个 run 的当前记录翻译成产品面 DTO（含输入/输出正文）。
-fn run_record(root: &std::path::Path, upper: u64, run: &JournalRun) -> Result<RunRecord> {
-    let materialize =
-        |value: &StoredValue| flow_journal::value::materialize(root, upper, value, VALUE_BUDGET);
+/// 列表只需元数据时不打开输入、输出引用的文件。
+fn run_summary(run: &JournalRun) -> Result<RunRecord> {
     Ok(RunRecord {
         id: run.run_id.clone(),
         workflow_id: run.workflow_id.clone(),
         workflow_version: run.workflow_version as i64,
         status: run.status,
-        input: materialize(&run.input)?,
-        output: run.output.as_ref().map(materialize).transpose()?,
+        input: Value::Null,
+        output: None,
         error: run.error.clone(),
         source: run.source.clone(),
         source_detail: run.source_detail.clone(),
@@ -370,9 +368,22 @@ async fn materialize_runs(
     }
     let root = backend.journal().root().to_path_buf();
     let upper = backend.journal().durable_lsn();
-    tokio::task::spawn_blocking(move || runs.iter().map(|r| run_record(&root, upper, r)).collect())
-        .await
-        .map_err(internal)?
+    tokio::task::spawn_blocking(move || {
+        let materialize = |value: &StoredValue| {
+            flow_journal::value::materialize(&root, upper, value, VALUE_BUDGET)
+        };
+        runs.iter()
+            .map(|run| {
+                Ok(RunRecord {
+                    input: materialize(&run.input)?,
+                    output: run.output.as_ref().map(materialize).transpose()?,
+                    ..run_summary(run)?
+                })
+            })
+            .collect()
+    })
+    .await
+    .map_err(internal)?
 }
 
 /// 按工作流/状态/来源分页列出 run。
@@ -383,6 +394,27 @@ pub async fn list_runs(
     source: Option<&str>,
     before_run_id: Option<&str>,
     limit: i64,
+) -> Result<Vec<RunRecord>> {
+    list_runs_view(
+        backend,
+        workflow_id,
+        status,
+        source,
+        before_run_id,
+        limit,
+        false,
+    )
+    .await
+}
+
+pub async fn list_runs_view(
+    backend: &JournalBackend,
+    workflow_id: Option<&str>,
+    status: Option<&str>,
+    source: Option<&str>,
+    before_run_id: Option<&str>,
+    limit: i64,
+    summary_only: bool,
 ) -> Result<Vec<RunRecord>> {
     let (_, values) = backend
         .store
@@ -395,15 +427,15 @@ pub async fn list_runs(
         })
         .await
         .map_err(storage)?;
-    materialize_runs(
-        backend,
-        values
-            .into_iter()
-            .map(serde_json::from_value)
-            .collect::<std::result::Result<_, _>>()
-            .map_err(internal)?,
-    )
-    .await
+    let runs = values
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(internal)?;
+    if summary_only {
+        return runs.iter().map(run_summary).collect();
+    }
+    materialize_runs(backend, runs).await
 }
 
 /// 统计 run 数量（按状态与工作流分组）。
