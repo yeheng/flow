@@ -678,6 +678,22 @@ async fn dispatch_admitted(
                 }
             }
         }
+        Method::NodeDebug | Method::NodeDebugCancel => {
+            if !caller.permission_admin {
+                return Err(invalid("node debug requires admin"));
+            }
+            let id = text(&p, "debug_id")?;
+            if method == Method::NodeDebugCancel {
+                return Ok(json!({"cancelled":b.cancel_debug(id)}));
+            }
+            if b.frozen() {
+                return Err(invalid("workspace frozen"));
+            }
+            return b
+                .debug_node(text(&p, "workflow_id")?, id, &p)
+                .await
+                .map_err(failure);
+        }
         Method::RunRegressDraft => {
             if !caller.permission_admin {
                 return Err(invalid("draft regression requires admin"));

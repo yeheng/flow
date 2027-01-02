@@ -17,6 +17,12 @@ use flow_node_runtime::runtime::{ChannelBootstrap, ExecutorConfig};
 /// 通道），`72`/`73` 握手被拒/超时，其余为会话期错误码（见
 /// [`flow_node_runtime::runtime::run_executor`]）。
 fn main() -> std::process::ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--debug-node-v1")
+    {
+        return flow_node_runtime::debug::run();
+    }
     // 主进程把 stdout 接到 null（协议帧不走 stdio）；诊断日志必须走 stderr，
     // 否则 tracing 默认的 stdout 会被丢进 /dev/null（挂死排查时不可见）。
     // 多执行器并存时用 PID 区分进程（测试的 nocapture 会汇合多个子进程 stderr）。

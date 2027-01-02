@@ -24,9 +24,10 @@ pub mod audit;
 pub mod custom_node_registry;
 #[cfg(feature = "custom-nodes")]
 mod custom_node_session;
+pub mod debug;
+mod evaluate;
 #[cfg(feature = "custom-nodes")]
 mod harness_agent;
-mod evaluate;
 pub mod observe;
 pub mod runtime;
 pub mod task;
