@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { rpc, seedWorkflow, uniq } from "./helpers";
 
 async function editScript(page: Page) {
-  await page.locator(".vue-flow__node").nth(1).dblclick();
+  await page.locator('.vue-flow__node[data-id="n"]').dblclick();
   await page.locator(".params-modal .code-editor .monaco-editor").first().click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("return 42;");

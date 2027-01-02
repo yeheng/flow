@@ -93,9 +93,46 @@ fn evaluate_job(job: &Value, logger: &NodeLogger) -> Result<Value, TaskError> {
             }
         },
         _ => {
-            result["status"] = json!("incomplete");
-            result["reason"] = json!("该节点需要模拟输出，不会进行真实调用");
-            return Ok(result);
+            // Only construct the request. Never instantiate a client or launch a plugin.
+            let request = match node.kind() {
+                Some(kind @ (NodeType::HttpCall | NodeType::Email | NodeType::Llm)) => {
+                    Some(evaluate::egress_request(kind, &mut params.clone(), logger)?.2)
+                }
+                Some(NodeType::Harness) if !node.is_harness_agent() => {
+                    let (command, args, workdir, timeout_ms, prompt) =
+                        flow_builtin_nodes::harness_request(&params)
+                            .map_err(|e| TaskError::Business(e.message))?;
+                    Some(
+                        json!({"command":command,"args":args,"workdir":workdir,"timeout_ms":timeout_ms.clamp(1,flow_engine::exec::HARNESS_TIMEOUT_MAX_MS),"prompt":prompt}),
+                    )
+                }
+                None if job.get("plugin").is_some() => Some(
+                    json!({"kind":"plugin_invoke","node_type":node.node_type,"plugin":job["plugin"],"params":params}),
+                ),
+                _ => None,
+            };
+            let mut matches = false;
+            if let Some(request) = request {
+                let fingerprint = flow_facts::codec::fingerprint(&request, INPUT_BUDGET)?;
+                matches = job["fingerprint"] == fingerprint;
+                result["request"] = request;
+                result["fingerprint"] = json!(fingerprint);
+            }
+            if let Some(mock) = job.get("mock_output") {
+                result["output_source"] = json!("mock");
+                mock.clone()
+            } else if matches && job.get("previous").is_some() {
+                result["output_source"] = json!("recorded");
+                job["previous"].clone()
+            } else {
+                result["status"] = json!("incomplete");
+                result["reason"] = if job.get("fingerprint").is_some() {
+                    json!("当前请求与历史记录不匹配或不支持重放，请填写模拟输出")
+                } else {
+                    json!("缺少可复用的响应，请填写模拟输出")
+                };
+                return Ok(result);
+            }
         }
     };
     result["output"] = output;

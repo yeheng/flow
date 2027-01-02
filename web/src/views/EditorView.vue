@@ -32,6 +32,7 @@ import { useDrafts } from "../state/drafts";
 import { selectedEnvironment } from "../state/environments";
 import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
+import { clearPins } from "../state/pinned-data";
 import RegressionPanel from "../components/RegressionPanel.vue";
 import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
@@ -137,6 +138,8 @@ async function saveEditor(action: () => Promise<unknown> = save): Promise<void> 
   await action();
 }
 
+onUnmounted(clearPins);
+watch([()=>editor.workflowId,selectedEnvironment],clearPins,{flush:"sync"});
 const regressionRevision=ref<{workflowId:string;version:number}|null>(null);
 async function simulateCanvas(){
  const id=editor.workflowId;

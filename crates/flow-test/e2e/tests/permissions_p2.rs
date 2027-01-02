@@ -505,6 +505,12 @@ async fn permission_block_change_requires_admin_and_records_actor() {
                 let admin = ctx.client().await;
                 let writer = flow_test_support::connect(ctx.addr(), writer_plain).await;
 
+                for method in ["node.debug","node.debug_cancel","run.regress_draft"] {
+                    let denied=flow_test_support::call_err(&writer,method,json!({"debug_id":"not-issued"})).await;
+                    assert_eq!(denied.code(),-32020,"{method}: {denied}");
+                    assert!(denied.message().contains("admin"));
+                }
+
                 // admin 建一个受管工作流（带权限块）。
                 let wf: Value = flow_test_support::call_json(
                     &admin,

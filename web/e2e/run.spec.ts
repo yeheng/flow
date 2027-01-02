@@ -8,7 +8,7 @@ test("运行链路：点运行 → RunPanel 终态 → 列表来源=手动 → �
   await page.goto(`/workflows/${wf.id}`);
 
   // 点运行：RunPanel 出现 run 条目与阶段徽章
-  await page.getByRole("button", { name: "运行" }).click();
+  await page.getByRole("button", { name: "运行", exact: true }).click();
   await expect(page.locator(".run-monitor .run-id")).toBeVisible();
   const runIdText = await page.locator(".run-monitor .run-id").innerText();
   const runPrefix = runIdText.replace(/^run /, "").replace(/…$/, "");

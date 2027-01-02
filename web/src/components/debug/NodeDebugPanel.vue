@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { pinOutput, pinned, unpin } from "../../state/pinned-data";
 import { client, errText } from "../../rpc/client";
 import { listRuns } from "../../api/flow";
 import { editor, edgeDefinition, nodeDefinition, type EditorNode } from "../../state/editor";
@@ -7,6 +8,8 @@ import { runStatusLabel, TERMINAL_RUN_STATUSES } from "../../state/labels";
 import type { RunRecord } from "../../types";
 import AppButton from "../AppButton.vue";
 interface Result {
+  request?: unknown;
+  output_source?: "mock" | "recorded";
   status: "succeeded" | "failed" | "incomplete";
   duration_ms: number;
   context_source: string;
@@ -27,6 +30,7 @@ const active = ref("");
 const history = ref("");
 const input = ref("{}");
 const parents = ref("{}");
+const mock = ref("");
 const clock = ref(Date.now());
 const error = ref("");
 const result = ref<Result>();
@@ -36,6 +40,40 @@ const draft = computed(() => nodeDefinition(props.node));
 const incoming = computed(() =>
   editor.edges.filter((e) => e.target === props.node.id).map(edgeDefinition),
 );
+const external = computed(
+  () => !["script", "start", "end", "condition", "input"].includes(draft.value.type),
+);
+const ownPin = computed(() => pinned(props.node.id, draft.value.type));
+const upstream = computed(() =>
+  incoming.value.flatMap((edge) => {
+    const src = editor.nodes.find((n) => n.id === edge.from);
+    const pin = src && pinned(src.id, src.data.nodeType.type, edge.port ?? undefined);
+    return pin ? [[edge.from, pin.data] as const] : [];
+  }),
+);
+function loadPins() {
+  try {
+    const current = JSON.parse(parents.value);
+    if (!current || Array.isArray(current) || typeof current !== "object") throw Error();
+    parents.value = pretty({ ...current, ...Object.fromEntries(upstream.value) });
+    error.value = "";
+  } catch {
+    error.value = "前驱输出应为 JSON 对象";
+  }
+}
+function pin() {
+  if (!result.value || stale.value || result.value.status !== "succeeded") return;
+  try {
+    pinOutput(props.node.id, {
+      type: draft.value.type,
+      data: result.value.output,
+      branch: result.value.branch,
+      origin: history.value || "手工输入",
+    });
+  } catch (e) {
+    error.value = errText(e);
+  }
+}
 const key = computed(() =>
   JSON.stringify([
     draft.value,
@@ -44,6 +82,8 @@ const key = computed(() =>
     input.value,
     parents.value,
     clock.value,
+    manualSeed.value,
+    mock.value,
   ]),
 );
 const stale = computed(() => last.value !== key.value);
@@ -98,6 +138,7 @@ async function run() {
       draft_node: draft.value,
       context,
       mode: "simulate",
+      ...(external.value && mock.value.trim() ? { mock_output: JSON.parse(mock.value) } : {}),
       incoming: incoming.value,
     });
     if (active.value !== id) return;
@@ -127,8 +168,21 @@ async function run() {
     <template v-if="!history">
       <label>工作流输入 · input<textarea v-model="input" rows="3" spellcheck="false" /></label>
       <label>前驱输出 · nodes<textarea v-model="parents" rows="3" spellcheck="false" /></label>
+      <button v-if="upstream.length" @click="loadPins">
+        填入固定的前驱输出（{{ upstream.length }}）
+      </button>
       <button @click="refreshClock">重置固定时钟与随机种子</button>
     </template>
+    <label v-if="external"
+      >模拟输出（可选 JSON）<textarea
+        v-model="mock"
+        rows="3"
+        placeholder="留空时仅使用匹配的历史结果"
+      />
+    </label>
+    <p v-if="ownPin">
+      已固定脱敏输出 · {{ ownPin.origin }} <button @click="unpin(node.id)">取消固定</button>
+    </p>
     <div>
       <AppButton v-if="active" @click="cancel">取消调试</AppButton>
       <AppButton v-else variant="primary" @click="run">执行当前节点</AppButton>
@@ -147,6 +201,20 @@ async function run() {
         · {{ result.duration_ms }} ms
       </h3>
       <p v-if="result.reason || result.error">{{ result.error || result.reason }}</p>
+      <p v-if="result.output_source">
+        {{
+          result.output_source === "mock"
+            ? "使用手工模拟值，未验证真实服务"
+            : "请求指纹匹配，已复用历史输出"
+        }}
+      </p>
+      <details v-if="result.request">
+        <summary>请求预览（未发送）</summary>
+        <pre>{{ pretty(result.request) }}</pre>
+      </details>
+      <AppButton v-if="result.status === 'succeeded' && !stale" @click="pin">{{
+        ownPin ? "更新固定输出" : "固定输出"
+      }}</AppButton>
       <p v-if="result.branch">命中分支 · {{ result.branch }}</p>
       <pre v-if="'output' in result" data-testid="debug-output">{{ pretty(result.output) }}</pre>
       <details v-if="'previous' in result">
