@@ -270,10 +270,18 @@ teardown 杀进程删目录。种子数据直接走 JSON-RPC WebSocket（`e2e/he
   来源筛选下拉；运行详情信息头显示来源，定时调度来源的 run 附「触发器」页链接。
 - **运行版本** 全局和单工作流运行记录都显示实际执行的版本号。输入 `v2` 可查找已加载记录中运行过该版本的条目。
 
+## 单节点调试与草稿验证
+
+管理端调用 `node.debug` 时指定 `debug_id`、`workflow_id`、`node_id`、`draft_node`、`mode: "simulate"`。手工上下文为 `{"kind":"manual","input":{},"predecessors":{}}`，历史上下文为 `{"kind":"history","run_id":"…"}`。传入 `incoming` 可按当前入边重新判断历史前驱。手工输入不读取历史环境，重置按钮会更新固定时间和种子。可用 `node.debug_cancel` 携带同一 debug_id 取消。每工作区最多 2 个会话，每次进程请求和响应各限 8 MiB，35 秒后终止。执行器没有操作许可通道。调试不创建 Run，结果只存于当前界面。
+
+外部节点可用顶层 `mock_output` 提供最终业务值。HTTP、邮件、LLM、命令和带冻结身份的动态插件可匹配历史请求指纹。Agent 和子流程不会递归启动。固定值由用户明确复制到手工输入，只用于单节点调试。
+
+`run.regress_draft` 要求管理员、同工作流根基线、明确的保存版本及稳定的 request_id。独立服务可用 `flow-cli journal regress RUN_ID --draft --workflow-id WORKFLOW_ID --version 2`。回归依赖 semantics 2，带 runs_on 的 Agent 委派暂不支持。断线查询 command.status 的作用域为 `run.start:manual:regression:RUN_ID:draft`。回归写入 Journal，保留原有 run.compare 的 passed（严格一致）并增加 verification 与 issues。草稿 CLI 仅在 verification 为 passed 时成功，两个相同的失败也不会视作验证通过。
+
 ## 回归运行与结果对比（P1）
 
 - 运行详情（终态）顶部「回归」：以当前 run 为基线，选择**同一工作流**的候选版本启动新 run
-  （`run.regress`）。候选复用基线记录的时钟/种子、人工输入与外部操作结果，不会重新发起
+  （正式版本用 `run.regress`，草稿用 `run.regress_draft`）。候选复用基线记录的时钟/种子、人工输入与外部操作结果，不会重新发起
   HTTP/harness 副作用；请求摘要与基线不一致的节点会显式失败。候选版本默认取最新已发布版本。
 - 回归候选的来源是 `manual` + `source_detail=regression:<baseline>`：详情头显示「回归自基线」，
   运行列表「来源」列带「回归」回链。

@@ -248,10 +248,24 @@ impl JournalBackend {
             .as_ref()
             .map(|e| e.config.clone())
             .unwrap_or_default();
+        if let Some(binding) = run
+            .plugin_bindings
+            .as_ref()
+            .and_then(|bindings| bindings.get(&node.node_type))
+        {
+            job["plugin"] = json!({"id":binding.plugin_id,"content_hash":binding.content_hash});
+        }
         if let Some(record) = record {
             if let Some(output) = &record.output {
                 job["previous"] = materialize(output)?;
                 job["previous_branch"] = json!(record.branch);
+                if let Some(fixture) = snapshot
+                    .regression
+                    .as_ref()
+                    .and_then(|r| r.fixtures.get(&snapshot.node_key(&node.id)))
+                {
+                    job["fingerprint"] = json!(fixture.fingerprint);
+                }
                 if let Some(op) = &record.operation {
                     if op.outcome.is_some() {
                         job["fingerprint"] = json!(op.fingerprint);

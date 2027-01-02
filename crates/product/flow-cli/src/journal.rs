@@ -493,6 +493,17 @@ pub async fn dispatch(client: &WsClient, command: Command) -> Result<(), CliErro
                 )
                 .await?;
                 if report["complete"] == true {
+                    if draft && report["verification"] != "passed" {
+                        println!("{}", serde_json::to_string_pretty(&report).map_err(error)?);
+                        return Err(CliError::RunFailed {
+                            run_id: candidate,
+                            status: report["verification"]
+                                .as_str()
+                                .unwrap_or("inconclusive")
+                                .to_owned(),
+                            error: Some("draft verification did not pass".into()),
+                        });
+                    }
                     return print_comparison(report, &candidate);
                 }
                 if tokio::time::Instant::now() >= deadline {

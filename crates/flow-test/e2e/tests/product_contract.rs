@@ -230,6 +230,21 @@ async fn regression_never_reissues_http_and_rejects_changed_requests() {
         b.compare_runs(&baseline, &candidate).await.unwrap()["passed"],
         true
     );
+    let mut debug = json!({"mode":"simulate","node_id":"h","draft_node":definition["nodes"][1],"context":{"kind":"history","run_id":baseline}});
+    let first = b.debug_node(&wf, "http", &debug).await.unwrap();
+    assert_eq!(first["output_source"], "recorded");
+    assert_eq!(first["output"], first["previous"]);
+    debug["draft_node"]["params"]["url"] = json!(format!("http://{addr}/other"));
+    assert_eq!(
+        b.debug_node(&wf, "http", &debug).await.unwrap()["status"],
+        "incomplete"
+    );
+    debug["mock_output"] = json!({"mocked":true});
+    assert_eq!(
+        b.debug_node(&wf, "http", &debug).await.unwrap()["output"]["mocked"],
+        true
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     let mut changed = definition;
     changed["nodes"][1]["params"]["url"] = json!(format!("http://{addr}/changed"));
     b.workflow_update(&wf, changed, None).await.unwrap();
@@ -802,11 +817,58 @@ async fn debug_uses_recorded_inputs_without_persisting_the_unsaved_node() {
     params["draft_node"] = json!({"type":"condition","id":"n","params":{"expr":"input.count > 2"}});
     let branch = b.debug_node(&wf, "test", &params).await.unwrap();
     assert_eq!(branch["branch"], "true");
+    let fresh = json!({"node_id":"fresh","mode":"simulate","draft_node":{"id":"fresh","type":"script","params":{"code":"return nodes.s.count;"}},"incoming":[{"from":"s","to":"fresh"}],"context":{"kind":"history","run_id":id}});
+    let rebuilt = b.debug_node(&wf, "fresh", &fresh).await.unwrap();
+    assert_eq!(rebuilt["context_source"], "reconstructed");
+    assert_eq!(rebuilt["output"], 7);
+    let mut inactive = fresh.clone();
+    inactive["incoming"][0]["port"] = json!("inactive");
+    assert!(b.debug_node(&wf, "inactive", &inactive).await.is_err());
+    let mut slow = params.clone();
+    slow["draft_node"] =
+        json!({"id":"n","type":"script","params":{"code":"while (true) {}","timeout_ms":10000}});
+    let (cancelled, ()) = tokio::join!(b.debug_node(&wf, "slow", &slow), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(b.cancel_debug("slow"));
+    });
+    assert!(cancelled.unwrap_err().to_string().contains("取消"));
+    assert!(!b.cancel_debug("slow"));
     params["mode"] = json!("live");
     assert!(b.debug_node(&wf, "test", &params).await.is_err());
     assert_eq!(
         b.run_snapshot(&id).await.unwrap().unwrap().workflow_version,
         1
     );
+    b.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn draft_replay_injects_only_recorded_signals_and_does_not_wait_for_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = JournalBackend::open(dir.path(), Default::default())
+        .await
+        .unwrap();
+    start(&b).await;
+    let wf = install(&b, script("return 1;")).await;
+    let id = run(&b, &wf, Value::Null).await;
+    until(&b, &id, Run::terminal).await;
+    let mut def = script("return 2;");
+    def["nodes"][1] = json!({"id":"n","type":"human_task"});
+    b.workflow_update(&wf, def, None).await.unwrap();
+    let candidate = b
+        .run_draft_regression(&id, &wf, 2, Default::default(), "signal")
+        .await
+        .unwrap()
+        .result;
+    let cid = candidate["run_id"].as_str().unwrap();
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        until(&b, cid, Run::terminal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    let report = b.compare_runs(&id, cid).await.unwrap();
+    assert_eq!(report["issues"][0]["reason"], "missing_signal");
     b.close().await.unwrap();
 }
