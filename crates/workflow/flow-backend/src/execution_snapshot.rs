@@ -3,12 +3,17 @@ use flow_domain::journal_state::ExecutionSnapshot;
 use flow_journal::{Error, StoredValue};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy)]
+pub(crate) enum RevisionSelection {
+    Published(Option<u64>),
+    Saved(u64),
+}
+
 impl JournalBackend {
     pub(crate) async fn freeze_execution(
         &self,
         workflow: &str,
-        version: Option<u64>,
-        preview: bool,
+        selection: RevisionSelection,
     ) -> Result<
         (
             u64,
@@ -20,14 +25,14 @@ impl JournalBackend {
     > {
         let _metadata = self.workflow_metadata.read().await;
         // A preview pins one saved root revision. Child workflows must still be published.
-        let root = if preview {
-            let version =
-                version.ok_or_else(|| Error::Invalid("preview requires version".into()))?;
-            self.definition_version(workflow, Some(version))
+        let root = match selection {
+            RevisionSelection::Saved(version) => self
+                .definition_version(workflow, Some(version))
                 .await?
-                .ok_or_else(|| Error::NotFound("preview version not found".into()))?
-        } else {
-            self.published_definition(workflow, version).await?
+                .ok_or_else(|| Error::NotFound("preview version not found".into()))?,
+            RevisionSelection::Published(version) => {
+                self.published_definition(workflow, version).await?
+            }
         };
         let selected = root.version;
         let root_key = format!("{workflow}@{selected}");

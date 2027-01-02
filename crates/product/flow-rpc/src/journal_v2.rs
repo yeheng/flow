@@ -678,6 +678,25 @@ async fn dispatch_admitted(
                 }
             }
         }
+        Method::RunRegressDraft => {
+            if !caller.permission_admin {
+                return Err(invalid("draft regression requires admin"));
+            }
+            b.run_draft_regression(
+                text(&p, "baseline")?,
+                text(&p, "workflow_id")?,
+                optional_version(&p)?
+                    .ok_or_else(|| invalid("draft regression requires version"))?,
+                p.get("fixtures")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(invalid)?
+                    .unwrap_or_default(),
+                request.ok_or_else(|| invalid("request_id required"))?,
+            )
+            .await
+        }
         Method::RunRegress => {
             b.run_regression_with_fixtures(
                 text(&p, "baseline")?,

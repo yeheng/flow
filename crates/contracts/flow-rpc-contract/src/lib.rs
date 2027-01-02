@@ -35,6 +35,10 @@ pub fn command_scope(method: &str, params: &Value) -> String {
         ),
         "run.start" if params["preview"] == true => "run.start:manual:preview".into(),
         "run.start" => "run.start:manual:".into(),
+        "run.regress_draft" => format!(
+            "run.start:manual:regression:{}:draft",
+            params["baseline"].as_str().unwrap_or("")
+        ),
         "run.regress" => format!(
             "run.start:manual:regression:{}",
             params["baseline"].as_str().unwrap_or("")
@@ -148,6 +152,7 @@ methods! {
         WorkflowPublish => "workflow.publish",
         WorkflowDelete => "workflow.delete",
         RunStart => "run.start",
+        RunRegressDraft => "run.regress_draft",
         RunRegress => "run.regress",
         RunCancel => "run.cancel",
         RunSignal => "run.signal",

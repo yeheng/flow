@@ -1108,11 +1108,27 @@ impl JournalBackend {
         source: &str,
         source_detail: Option<&str>,
         request_id: Option<&str>,
-        regression: Option<flow_domain::journal_state::ExecutionSnapshot>,
+        replay: Option<crate::regression::ReplayPlan>,
         correlation_id: Option<&str>,
         invocation_key_hash: Option<&str>,
         environment_id: Option<&str>,
     ) -> Result<CommandReceipt> {
+        use crate::execution_snapshot::RevisionSelection;
+        let selection = match &replay {
+            Some(plan) => {
+                if plan.snapshot.regression.is_none() {
+                    return Err(invalid("missing recorded regression").into());
+                }
+                plan.candidate
+            }
+            None if source == "manual" && source_detail == Some("preview") => {
+                RevisionSelection::Saved(
+                    version.ok_or_else(|| invalid("preview requires version"))?,
+                )
+            }
+            None => RevisionSelection::Published(version),
+        };
+        let regression = replay.map(|plan| plan.snapshot);
         let _environment_metadata = self.environment_metadata.read().await;
         let timer = flow_telemetry::Timer::start();
         let environment_id = environment_id.filter(|id| *id != "default");
@@ -1135,22 +1151,20 @@ impl JournalBackend {
         if let Some(hash) = invocation_key_hash {
             request["invocation_key_hash"] = json!(hash);
         }
-        let scope = flow_facts::command::run_start_scope(
+        let mut scope = flow_facts::command::run_start_scope(
             source,
             source_detail.unwrap_or(""),
             correlation_id.is_some(),
         );
+        if regression.is_some() && matches!(selection, RevisionSelection::Saved(_)) {
+            scope.push_str(":draft");
+        }
         if let Some(receipt) = deduped(self, &scope, request_id, &request).await? {
             return Ok(receipt);
         }
         let _plugin_catalog = self.custom_node_catalog_lock.read().await;
-        let (selected, frozen_definition, mut execution, plugin_types) = self
-            .freeze_execution(
-                workflow_id,
-                version,
-                source == "manual" && source_detail == Some("preview") && regression.is_none(),
-            )
-            .await?;
+        let (selected, frozen_definition, mut execution, plugin_types) =
+            self.freeze_execution(workflow_id, selection).await?;
         if regression.is_some()
             && execution
                 .as_ref()

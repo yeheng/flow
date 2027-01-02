@@ -23,6 +23,7 @@ export const WRITE_METHODS = new Set([
   "workflow.delete",
   "run.start",
   "run.regress",
+  "run.regress_draft",
   "run.cancel",
   "run.signal",
   "run.adjudicate",

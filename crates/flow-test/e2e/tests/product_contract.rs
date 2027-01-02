@@ -233,6 +233,30 @@ async fn regression_never_reissues_http_and_rejects_changed_requests() {
     let mut changed = definition;
     changed["nodes"][1]["params"]["url"] = json!(format!("http://{addr}/changed"));
     b.workflow_update(&wf, changed, None).await.unwrap();
+    let replay = || b.run_draft_regression(&baseline, &wf, 2, Default::default(), "draft-test");
+    let saved = replay().await.unwrap().result;
+    assert_eq!(saved, replay().await.unwrap().result);
+    assert_eq!(saved["workflow_version"], 2);
+    assert_eq!(
+        until(&b, saved["run_id"].as_str().unwrap(), Run::terminal)
+            .await
+            .status,
+        RunStatus::Failed
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let report = b
+        .compare_runs(&baseline, saved["run_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(report["verification"], "inconclusive");
+    assert!(b
+        .run_regression(&baseline, None, Some(2), "still-draft")
+        .await
+        .is_err());
+    assert!(b
+        .run_draft_regression(&baseline, "wrong", 2, Default::default(), "wrong")
+        .await
+        .is_err());
     b.workflow_publish(&wf, 2, None).await.unwrap();
     let candidate = b
         .run_regression(&baseline, None, Some(2), "different")
