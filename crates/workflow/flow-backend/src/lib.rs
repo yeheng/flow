@@ -30,6 +30,7 @@ mod journal_history;
 pub mod journal_import;
 pub mod journal_permissions;
 pub mod journal_views;
+mod node_debug;
 pub mod policy;
 pub mod projection_check;
 mod regression;

@@ -771,3 +771,42 @@ async fn actual_cli_regression_returns_success_and_difference_exit_codes() {
     server.stopped().await;
     b.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn debug_uses_recorded_inputs_without_persisting_the_unsaved_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = JournalBackend::open(dir.path(), Default::default())
+        .await
+        .unwrap();
+    start(&b).await;
+    let definition = script("return [input.count,Date.now(),Math.random()];");
+    let wf = install(&b, definition.clone()).await;
+    let id = run(&b, &wf, json!({"count":7})).await;
+    let baseline = until(&b, &id, Run::terminal).await;
+    assert_eq!(baseline.status, RunStatus::Succeeded);
+    let mut params = json!({"node_id":"n","mode":"simulate","draft_node":definition["nodes"][1],"context":{"kind":"history","run_id":id}});
+    let first = b.debug_node(&wf, "test", &params).await.unwrap();
+    assert_eq!(first["status"], "succeeded");
+    assert_eq!(first["context_source"], "prepared");
+    assert_eq!(first["output"], first["previous"]);
+    params["draft_node"]["params"]["code"] = json!("console.log('edited'); return input.count*2;");
+    let second = b.debug_node(&wf, "test", &params).await.unwrap();
+    assert_eq!(second["output"], 14);
+    assert_eq!(second["logs"][0]["message"], "edited");
+    assert!(b.debug_node("another", "test", &params).await.is_err());
+    params["context"] =
+        json!({"kind":"manual","input":{"count":9,"token":"secret-value"},"predecessors":{}});
+    let manual = b.debug_node(&wf, "test", &params).await.unwrap();
+    assert_eq!(manual["output"], 18);
+    assert!(!manual.to_string().contains("secret-value"));
+    params["draft_node"] = json!({"type":"condition","id":"n","params":{"expr":"input.count > 2"}});
+    let branch = b.debug_node(&wf, "test", &params).await.unwrap();
+    assert_eq!(branch["branch"], "true");
+    params["mode"] = json!("live");
+    assert!(b.debug_node(&wf, "test", &params).await.is_err());
+    assert_eq!(
+        b.run_snapshot(&id).await.unwrap().unwrap().workflow_version,
+        1
+    );
+    b.close().await.unwrap();
+}

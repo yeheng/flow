@@ -93,7 +93,9 @@ pub fn digest(token: &str) -> String {
 pub fn required_scope(method: &str) -> &'static str {
     match method {
         "run.approve" | "run.deny" => "approve",
-        "run.regress_draft"
+        "node.debug"
+        | "node.debug_cancel"
+        | "run.regress_draft"
         | "config.update"
         | "permissions.grant"
         | "custom_nodes.set_enabled"

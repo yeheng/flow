@@ -154,6 +154,7 @@ impl JournalView<'_> {
 /// 持久化与状态发布串成一段临界区，`state` 只保护同步内存访问，任何
 /// 跨 SQLite 查询或落盘等待都不得持有 `state`。
 pub struct JournalBackend {
+    pub(crate) debug_sessions: crate::node_debug::Sessions,
     /// 权威写者。本模块以外通过 [`Self::journal`] 读取身份和统计。
     journal: Journal,
     workflow_dispatcher: tokio::sync::OnceCell<crate::dispatcher_manager::DispatcherManager>,
@@ -454,6 +455,7 @@ impl JournalBackend {
             definitions: Mutex::new(std::collections::HashMap::new()),
             harness_agent: std::sync::OnceLock::new(),
             services: tokio::sync::Mutex::new(Default::default()),
+            debug_sessions: Default::default(),
             plugin_executor_program: std::sync::RwLock::new(None),
             custom_node_remote_manager: std::sync::RwLock::default(),
             plugin_ops: std::sync::Mutex::new(std::collections::BTreeSet::new()),

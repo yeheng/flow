@@ -88,6 +88,8 @@ macro_rules! methods {
 }
 methods! {
     read {
+        NodeDebug => "node.debug",
+        NodeDebugCancel => "node.debug_cancel",
         RunObservationsPage => "run.observations.page",
         RunAgentFacts => "run.agent_facts",
         CommandStatus => "command.status",
