@@ -217,6 +217,8 @@ export interface RunComparisonDifference {
 
 /** run.compare 返回：两侧都终结才 complete；差异为空才 passed */
 export interface RunComparison {
+  verification?: "passed" | "changed" | "failed" | "running" | "inconclusive";
+  issues?: {path:string;reason:string}[];
   baseline: string;
   candidate: string;
   complete: boolean;

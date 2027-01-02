@@ -88,3 +88,16 @@ test("回归：候选版本输出变化，对比给出差异", async ({ page }) 
   await expect(row).toContainText("手动");
   await expect(row.getByRole("link", { name: "回归", exact: true })).toBeVisible();
 });
+
+test("编辑器保存草稿后直接验证，普通运行仍使用正式版本", async ({page})=>{
+ const wf=await seedWorkflow(uniq("draft-replay"),"return 1;");
+ const {run_id}=await rpc<{run_id:string}>("run.start",{workflow_id:wf.id});
+ expect(await waitTerminal(run_id)).toBe("succeeded");
+ await rpc("workflow.update",{workflow_id:wf.id,definition:{nodes:[{id:"s",type:"start"},{id:"n",type:"script",params:{code:"return 2;"}},{id:"e",type:"end"}],edges:[{from:"s",to:"n"},{from:"n",to:"e"}]}});
+ await page.goto("/workflows/"+wf.id);
+ await page.getByRole("button",{name:"模拟运行",exact:true}).click();
+ await page.getByRole("button",{name:"开始验证"}).click();
+ await expect(page.getByRole("dialog",{name:"草稿回归"})).toContainText("结果有变化");
+ const live=await rpc<{workflow_version:number}>("run.start",{workflow_id:wf.id});
+ expect(live.workflow_version).toBe(wf.version);
+});

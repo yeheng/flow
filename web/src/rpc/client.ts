@@ -88,11 +88,11 @@ export class RpcClient {
       reply = await this.transport.call(method, wire);
     } catch (error) {
       if (
-        method === "run.start" &&
+        (method === "run.start" || method === "run.regress_draft" || method === "run.regress") &&
         requestId &&
         (!(error instanceof RpcError) || [-32000, -32001, -32603].includes(error.code))
       ) {
-        const scope = wire.preview === true ? "run.start:manual:preview" : "run.start:manual:";
+        const scope = method !== "run.start" ? `run.start:manual:regression:${wire.baseline}${method==="run.regress_draft"?":draft":""}` : wire.preview === true ? "run.start:manual:preview" : "run.start:manual:";
         const receipt = await this.call<{ result: T } | null>("command.status", {
           scope,
           request_id: requestId,

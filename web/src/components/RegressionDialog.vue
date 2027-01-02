@@ -45,8 +45,8 @@ function close(): void {
 const dialogEl = ref<HTMLElement | null>(null);
 useModalFocusTrap(dialogEl, ref(true));
 
-const publishedVersions = computed(() =>
-  versions.value.filter((v) => v.status === "published").sort((a, b) => b.version - a.version),
+const candidateVersions = computed(() =>
+  versions.value.slice().sort((a, b) => b.version - a.version),
 );
 const canSubmit = computed(() => !submitting.value && version.value !== null);
 
@@ -55,7 +55,7 @@ async function loadVersions(): Promise<void> {
   error.value = "";
   try {
     versions.value = await api.listVersions(workflowId);
-    version.value = publishedVersions.value[0]?.version ?? null;
+    version.value = candidateVersions.value.find(v=>v.status==="published")?.version ?? candidateVersions.value[0]?.version ?? null;
   } catch (e) {
     versions.value = [];
     version.value = null;
@@ -83,6 +83,7 @@ async function submit(): Promise<void> {
     const created = await api.startRegression(baseline.value.id, {
       workflowId,
       version: version.value,
+      ...(versions.value.find(v=>v.version===version.value)?.status==="draft"?{draft:true}:{}),
       ...(normalized.fixtures ? { fixtures: normalized.fixtures } : {}),
     });
     toast.success("已创建回归运行");
@@ -123,18 +124,18 @@ async function submit(): Promise<void> {
           <select
             id="regress-version"
             v-model.number="version"
-            :disabled="loadingVersions || publishedVersions.length === 0"
+            :disabled="loadingVersions || candidateVersions.length === 0"
           >
             <option v-if="loadingVersions" :value="null">加载中…</option>
-            <option v-for="v in publishedVersions" :key="v.version" :value="v.version">
-              v{{ v.version }} · 已发布
+            <option v-for="v in candidateVersions" :key="v.version" :value="v.version">
+              v{{ v.version }} · {{v.status==="published"?"已发布":"草稿（管理员）"}}
             </option>
           </select>
           <span
-            v-if="!loadingVersions && publishedVersions.length === 0"
+            v-if="!loadingVersions && candidateVersions.length === 0"
             class="muted regress-hint"
           >
-            目标工作流没有已发布版本，无法回归
+            目标工作流没有保存版本，无法回归
           </span>
         </div>
         <p class="muted regress-note">
