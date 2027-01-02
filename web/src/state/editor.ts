@@ -666,6 +666,13 @@ export function validateForSave(): boolean {
   return false;
 }
 
+/** Use the exact immutable revision returned by the write, even if another tab saves. */
+export async function ensureSavedRevision():Promise<SavedWorkflow|null>{
+ if(!editor.workflowId || saving.value || publishing.value) return null;
+ if(dirty.value || !editor.version) return saveSnapshot();
+ return validateForSave()?{workflowId:editor.workflowId,version:editor.version}:null;
+}
+
 async function saveSnapshot(token?: number): Promise<SavedWorkflow | null> {
   if (!editor.workflowId || saving.value || !validateForSave()) return null;
   const workflowId = editor.workflowId;

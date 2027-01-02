@@ -388,6 +388,7 @@ export async function startRegression(
   opts: {
     workflowId?: string;
     version?: number;
+    draft?: boolean;
     fixtures?: Record<string, { fingerprint: string; outcome: unknown }>;
   } = {},
 ): Promise<{ run_id: string; workflow_version: number }> {
@@ -408,7 +409,7 @@ export async function startRegression(
       ]),
     );
   }
-  return client.call("run.regress", params);
+  return client.call(opts.draft ? "run.regress_draft" : "run.regress", params);
 }
 
 function isStoredEnvelope(value: unknown): boolean {

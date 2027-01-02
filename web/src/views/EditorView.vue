@@ -9,6 +9,7 @@ import {
   dirty,
   editor,
   ensureNodeTypes,
+  ensureSavedRevision,
   ensureSecrets,
   latestVersion,
   pasteClipboard,
@@ -31,6 +32,7 @@ import { useDrafts } from "../state/drafts";
 import { selectedEnvironment } from "../state/environments";
 import { toast } from "../state/toast";
 import { SIDE_EFFECT_NODE_TYPES } from "../state/capabilities";
+import RegressionPanel from "../components/RegressionPanel.vue";
 import AppButton from "../components/AppButton.vue";
 import NavUser from "../components/layout/NavUser.vue";
 import WorkflowSubnav from "../components/layout/WorkflowSubnav.vue";
@@ -135,6 +137,14 @@ async function saveEditor(action: () => Promise<unknown> = save): Promise<void> 
   await action();
 }
 
+const regressionRevision=ref<{workflowId:string;version:number}|null>(null);
+async function simulateCanvas(){
+ const id=editor.workflowId;
+ if(!ready.value || !await applyRawDraft() || id!==editor.workflowId)return;
+ const revision=await ensureSavedRevision();
+ if(revision && ready.value && id===editor.workflowId && revision.workflowId===id) regressionRevision.value=revision;
+}
+watch(()=>editor.workflowId,()=>{regressionRevision.value=null});
 async function runCanvas() {
   if (!ready.value || monitor.starting || pendingReceipt.value) return;
   if (!previewNeeded.value) return startRun();
@@ -554,6 +564,7 @@ const legacyPermissions = computed(
         >
           {{ saving ? "保存中…" : "保存" }}
         </AppButton>
+        <AppButton title="保存当前版本并使用历史数据验证，不调用外部服务" :disabled="applyingDraft || saving || publishing || !ready" @click="simulateCanvas">模拟运行</AppButton>
         <AppButton :disabled="applyingDraft || saving || publishing || (!previewNeeded && !oldVersion)" @click="saveEditor(publish)">
           {{ publishing ? "发布中…" : "发布" }}
         </AppButton>
@@ -575,6 +586,7 @@ const legacyPermissions = computed(
         </AppButton>
       </div>
     </div>
+    <RegressionPanel v-if="regressionRevision" v-bind="regressionRevision" :stale="needsSave || editor.version!==regressionRevision.version" @close="regressionRevision=null" @locate="id=>{regressionRevision=null;locateError({nodeId:id,message:''})}" />
     <!-- legacy：无权限块的旧工作流（含副作用节点）不能启动新 run，引导去权限页 -->
     <div v-if="legacyPermissions" class="legacy-banner">
       工作流未声明权限（legacy）：含副作用节点的旧工作流不能启动新 run。
